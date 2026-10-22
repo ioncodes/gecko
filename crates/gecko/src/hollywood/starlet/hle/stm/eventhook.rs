@@ -1,4 +1,4 @@
-use crate::hollywood::ipc::{DeviceContext, IPC_HUNG, IosDevice};
+use crate::hollywood::starlet::hle::{DeviceContext, IPC_HUNG, IosDevice};
 
 pub struct EventHook;
 

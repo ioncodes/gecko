@@ -1,0 +1,135 @@
+pub mod hle;
+pub mod lle;
+
+use crate::savestate::{StateError, StateReader, StateWriter};
+use crate::{System, SystemId};
+
+pub enum Starlet {
+    Hle(hle::StarletHle),
+    Lle(lle::StarletLle),
+}
+
+impl Starlet {
+    pub fn new() -> Self {
+        Self::Hle(hle::StarletHle::new())
+    }
+
+    pub(crate) fn initialize(&mut self) {
+        match self {
+            Self::Hle(hle) => hle.initialize_devices(),
+            Self::Lle(lle) => lle.initialize(),
+        }
+    }
+
+    pub(crate) fn prepare_disc_boot(&mut self, game_code: [u8; 4], title_id: u64) {
+        match self {
+            Self::Hle(hle) => hle.prepare_disc_boot(game_code, title_id),
+            Self::Lle(lle) => lle.unimplemented(),
+        }
+    }
+
+    fn hle_mut(&mut self) -> &mut hle::StarletHle {
+        match self {
+            Self::Hle(hle) => hle,
+            Self::Lle(lle) => lle.unimplemented(),
+        }
+    }
+
+    pub fn set_wiimote_buttons(&mut self, buttons: u16) -> bool {
+        match self {
+            Self::Hle(hle) => hle.set_wiimote_buttons(buttons),
+            Self::Lle(lle) => lle.unimplemented(),
+        }
+    }
+
+    pub fn set_wiimote_shake(&mut self, active: bool) {
+        match self {
+            Self::Hle(hle) => hle.set_wiimote_shake(active),
+            Self::Lle(lle) => lle.unimplemented(),
+        }
+    }
+
+    pub fn set_widescreen(&mut self, widescreen: bool) {
+        match self {
+            Self::Hle(hle) => hle.set_widescreen(widescreen),
+            Self::Lle(lle) => lle.unimplemented(),
+        }
+    }
+
+    pub fn set_wiimote_options(&mut self, attached: bool, sideways: bool) {
+        match self {
+            Self::Hle(hle) => hle.set_wiimote_options(attached, sideways),
+            Self::Lle(lle) => lle.unimplemented(),
+        }
+    }
+
+    pub fn set_wiimote_accel(&mut self, accel: Option<[f32; 3]>) {
+        match self {
+            Self::Hle(hle) => hle.set_wiimote_accel(accel),
+            Self::Lle(lle) => lle.unimplemented(),
+        }
+    }
+
+    pub fn wiimote_rumble(&self) -> bool {
+        match self {
+            Self::Hle(hle) => hle.wiimote_rumble(),
+            Self::Lle(lle) => lle.unimplemented(),
+        }
+    }
+
+    pub fn set_nunchuk(&mut self, buttons: u8, stick_x: u8, stick_y: u8) -> bool {
+        match self {
+            Self::Hle(hle) => hle.set_nunchuk(buttons, stick_x, stick_y),
+            Self::Lle(lle) => lle.unimplemented(),
+        }
+    }
+
+    pub fn set_ir_pointer(&mut self, pointer: Option<(u16, u16)>) -> bool {
+        match self {
+            Self::Hle(hle) => hle.set_ir_pointer(pointer),
+            Self::Lle(lle) => lle.unimplemented(),
+        }
+    }
+
+    pub(crate) fn tick_wiimote(&mut self) {
+        match self {
+            Self::Hle(hle) => hle.tick_wiimote(),
+            Self::Lle(lle) => lle.unimplemented(),
+        }
+    }
+
+    pub fn save_state(&mut self, w: &mut StateWriter) {
+        match self {
+            Self::Hle(hle) => hle.save_state(w),
+            Self::Lle(lle) => lle.unimplemented(),
+        }
+    }
+
+    pub fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        match self {
+            Self::Hle(hle) => hle.load_state(r),
+            Self::Lle(lle) => lle.unimplemented(),
+        }
+    }
+}
+
+pub(crate) fn on_ppc_request<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
+    match &sys.starlet {
+        Starlet::Hle(_) => hle::on_ppc_request(sys),
+        Starlet::Lle(lle) => lle.unimplemented(),
+    }
+}
+
+pub(crate) fn on_ppc_ack<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
+    match &sys.starlet {
+        Starlet::Hle(_) => hle::schedule_drain(sys),
+        Starlet::Lle(lle) => lle.unimplemented(),
+    }
+}
+
+pub(crate) fn deliver_pending<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
+    match &sys.starlet {
+        Starlet::Hle(_) => hle::deliver_pending(sys),
+        Starlet::Lle(lle) => lle.unimplemented(),
+    }
+}

@@ -1,5 +1,5 @@
 use crate::flipper::pi::InterruptFlag;
-use crate::hollywood::ipc::{DeviceContext, IPC_EINVAL, IosDevice};
+use crate::hollywood::starlet::hle::{DeviceContext, IPC_EINVAL, IosDevice};
 use zerocopy::byteorder::big_endian::U32;
 use zerocopy::{FromBytes, Immutable, KnownLayout};
 

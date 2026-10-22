@@ -1,7 +1,7 @@
 pub mod host;
 pub mod nand;
 
-use crate::hollywood::ipc::{DeviceContext, IosDevice};
+use crate::hollywood::starlet::hle::{DeviceContext, IosDevice};
 use std::path::{Path, PathBuf};
 
 pub const IOCTL_GET_STATS: u32 = 0x2;

@@ -146,6 +146,7 @@ pub struct App {
     config: Config,
     cli_gcn_override: Option<PathBuf>,
     cli_wii_override: Option<PathBuf>,
+    starlet_lle: bool,
     games: Vec<Game>,
     search: String,
     search_lc: String,
@@ -169,7 +170,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn boot(cli_gcn: Option<PathBuf>, cli_wii: Option<PathBuf>) -> (Self, Task<Message>) {
+    pub fn boot(cli_gcn: Option<PathBuf>, cli_wii: Option<PathBuf>, starlet_lle: bool) -> (Self, Task<Message>) {
         let config_path = config::config_path();
         let config = config::load(&config_path);
         let setup = Setup::new(&config, cli_gcn.clone(), cli_wii.clone());
@@ -189,6 +190,7 @@ impl App {
             config,
             cli_gcn_override: cli_gcn,
             cli_wii_override: cli_wii,
+            starlet_lle,
             games,
             search: String::new(),
             search_lc: String::new(),
@@ -1143,7 +1145,7 @@ impl App {
     }
 
     fn launch_game(&self, game: Game) -> Task<Message> {
-        let state = PlayerState::new(&game, &self.config);
+        let state = PlayerState::new(&game, &self.config, self.starlet_lle);
         let (_, open) = window::open(window::Settings {
             size: iced::Size::new(960.0, 720.0),
             ..window::Settings::default()

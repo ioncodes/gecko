@@ -7,7 +7,7 @@ use backend_wgpu::sink::{Renderer, TargetAspect};
 use gecko::audio::EmptyAudioSink;
 use gecko::fps::{self, FpsShared};
 use gecko::gamecube::GameCube;
-use gecko::hollywood::ipc::usb;
+use gecko::hollywood::starlet::hle::usb;
 use gecko::wii::Wii;
 use gecko::{HostInput, system};
 use iced::keyboard::key::{Code, Physical};
@@ -19,6 +19,7 @@ use crate::keybinds::{Hotkey, Keymap};
 use crate::player::{audio, emu_thread, input};
 
 struct BootParams {
+    starlet_lle: bool,
     disc_path: PathBuf,
     format: Format,
     dsp_path: Option<PathBuf>,
@@ -71,7 +72,7 @@ impl std::fmt::Debug for PlayerState {
 }
 
 impl PlayerState {
-    pub fn new(game: &Game, config: &Config) -> Arc<Self> {
+    pub fn new(game: &Game, config: &Config, starlet_lle: bool) -> Arc<Self> {
         let aspect = config.aspect.target(game.platform);
         let neutral = match game.platform {
             Platform::Wii => HostInput::wii_neutral().with_wii_options(
@@ -93,6 +94,7 @@ impl PlayerState {
 
         Arc::new(Self {
             boot: Mutex::new(Some(BootParams {
+                starlet_lle,
                 disc_path: game.path.clone(),
                 format: game.format,
                 dsp_path: dsp,
@@ -336,7 +338,10 @@ fn player_thread(
         let game_id = gecko::jit::cache::dol_cache_id(&data);
         let dol = image::Dol::parse(data);
         match state.platform {
-            Platform::Wii => self::finish_boot(state, params, renderer, sink, Wii::with_image(&dol), game_id),
+            Platform::Wii => {
+                let emu = Wii::with_image_and_starlet_lle(&dol, params.starlet_lle);
+                self::finish_boot(state, params, renderer, sink, emu, game_id)
+            }
             Platform::Gcn => self::finish_boot(state, params, renderer, sink, GameCube::with_image(&dol), game_id),
         }
         return;
@@ -346,7 +351,10 @@ fn player_thread(
     let game_id = dvd.header().game_id();
 
     match state.platform {
-        Platform::Wii => self::finish_boot(state, params, renderer, sink, Wii::apploader_hle(dvd).build(), game_id),
+        Platform::Wii => {
+            let emu = Wii::apploader_hle(dvd).starlet_lle(params.starlet_lle).build();
+            self::finish_boot(state, params, renderer, sink, emu, game_id)
+        }
         Platform::Gcn => {
             let emu = self::build_gamecube(dvd, &params);
             self::finish_boot(state, params, renderer, sink, emu, game_id);

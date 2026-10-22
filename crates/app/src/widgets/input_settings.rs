@@ -1,5 +1,5 @@
 use gecko::flipper::si::pad;
-use gecko::hollywood::ipc::usb;
+use gecko::hollywood::starlet::hle::usb;
 use hostinput::mapping::{GcProfile, WiiProfile};
 use hostinput::{Button, InputConfig};
 use iced::widget::{button, column, container, pick_list, row, scrollable, text};

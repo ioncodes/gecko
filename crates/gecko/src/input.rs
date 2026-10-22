@@ -1,5 +1,5 @@
 use crate::flipper::si::pad;
-use crate::hollywood::ipc::usb;
+use crate::hollywood::starlet::hle::usb;
 use crate::{GC, SystemId, WII};
 use std::sync::{Arc, Mutex};
 

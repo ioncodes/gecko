@@ -63,6 +63,7 @@ pub fn boot(
     device: wgpu::Device,
     queue: wgpu::Queue,
     introspect: Arc<Mutex<Introspection>>,
+    starlet_lle: bool,
 ) -> BootResult {
     let dvd = image::load_dvd(disc_bytes);
 
@@ -76,7 +77,12 @@ pub fn boot(
     let sink = make_sink(gx, device, queue, introspect);
 
     let backend = if dvd.header().is_wii() {
-        Backend::Wii(finalize_wii(Wii::apploader_hle(dvd).build(), dsp_rom, coef_rom, sink))
+        Backend::Wii(finalize_wii(
+            Wii::apploader_hle(dvd).starlet_lle(starlet_lle).build(),
+            dsp_rom,
+            coef_rom,
+            sink,
+        ))
     } else {
         let emu = match ipl {
             Some(ipl) => {
@@ -105,12 +111,18 @@ pub fn boot_dol(
     device: wgpu::Device,
     queue: wgpu::Queue,
     introspect: Arc<Mutex<Introspection>>,
+    starlet_lle: bool,
 ) -> BootResult {
     let dol = Dol::parse(dol_bytes);
     let sink = make_sink(gx, device, queue, introspect);
 
     let backend = if wii {
-        Backend::Wii(finalize_wii(Wii::with_image(&dol), dsp_rom, coef_rom, sink))
+        Backend::Wii(finalize_wii(
+            Wii::with_image_and_starlet_lle(&dol, starlet_lle),
+            dsp_rom,
+            coef_rom,
+            sink,
+        ))
     } else {
         Backend::Gc(finalize_gc(GameCube::with_image(&dol), dsp_rom, coef_rom, sink))
     };

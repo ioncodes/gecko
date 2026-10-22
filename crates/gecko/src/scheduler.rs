@@ -95,7 +95,7 @@ impl Handler {
             Handler::DiTransferDone => crate::dvd::transfer_done_handler::<SYSTEM>,
             Handler::ViHalfLine => crate::flipper::vi::half_line_handler::<SYSTEM>,
             Handler::AramDma => crate::flipper::dsp::regs::aram_dma_handler::<SYSTEM>,
-            Handler::IpcDeliver => crate::starlet::deliver_pending::<SYSTEM>,
+            Handler::IpcDeliver => crate::hollywood::starlet::deliver_pending::<SYSTEM>,
             Handler::MemcardCmdDone0 => crate::flipper::exi::memcard_cmd_done::<0, SYSTEM>,
             Handler::MemcardCmdDone1 => crate::flipper::exi::memcard_cmd_done::<1, SYSTEM>,
             Handler::MemcardCmdDone2 => crate::flipper::exi::memcard_cmd_done::<2, SYSTEM>,
@@ -282,7 +282,7 @@ pub fn reseed_vsync<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
 
 #[inline(always)]
 pub const fn input_poll_interval(system: SystemId) -> u64 {
-    self::cpu_clock(system) / crate::hollywood::ipc::usb::REPORT_HZ
+    self::cpu_clock(system) / crate::hollywood::starlet::hle::usb::REPORT_HZ
 }
 
 /// Reschedules itself at the Wiimote's 200Hz (TODO VERIFY) report rate. Samples

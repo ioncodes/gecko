@@ -3,7 +3,7 @@ use egui::ViewportId;
 use gecko::HostInput;
 #[cfg(feature = "fps-counter")]
 use gecko::fps::{self, FpsShared};
-use gecko::hollywood::ipc::usb;
+use gecko::hollywood::starlet::hle::usb;
 use spin_sleep::SpinSleeper;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};

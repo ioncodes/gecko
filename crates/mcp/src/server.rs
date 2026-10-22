@@ -256,6 +256,7 @@ impl McpServer {
                 self.shared.device.clone(),
                 self.shared.queue.clone(),
                 self.shared.introspect.clone(),
+                self.shared.starlet_lle,
             )
         }))
         .map_err(|_| McpError::internal_error("emulator boot panicked", None))?;
@@ -597,10 +598,10 @@ impl McpServer {
             nunchuk_buttons: args.nunchuk_buttons.unwrap_or(0),
             nunchuk_stick_x: args
                 .nunchuk_stick_x
-                .unwrap_or(gecko::hollywood::ipc::usb::NUNCHUK_STICK_CENTER),
+                .unwrap_or(gecko::hollywood::starlet::hle::usb::NUNCHUK_STICK_CENTER),
             nunchuk_stick_y: args
                 .nunchuk_stick_y
-                .unwrap_or(gecko::hollywood::ipc::usb::NUNCHUK_STICK_CENTER),
+                .unwrap_or(gecko::hollywood::starlet::hle::usb::NUNCHUK_STICK_CENTER),
             ir_pointer: args.ir_x.zip(args.ir_y),
             accel: None,
         };

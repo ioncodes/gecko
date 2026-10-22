@@ -41,7 +41,7 @@ use gecko::audio::WavAudioSink;
 use gecko::audio::{AudioSink, EmptyAudioSink, MultiplexAudioSink};
 use gecko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
 use gecko::gamecube::GameCube;
-use gecko::hollywood::ipc::usb as wiimote;
+use gecko::hollywood::starlet::hle::usb as wiimote;
 use gecko::system::{self, System, SystemId};
 use gecko::wii::Wii;
 use image::Dol;
@@ -63,6 +63,13 @@ pub enum UserEvent {
     after_help = "Repository: https://github.com/ioncodes/gecko"
 )]
 struct Args {
+    #[arg(
+        long,
+        default_value_t = false,
+        help = "Use Starlet LLE instead of HLE (not implemented yet)"
+    )]
+    starlet_lle: bool,
+
     /// Path to the DOL file (GameCube homebrew by default)
     #[arg(long)]
     dol: Option<String>,
@@ -266,7 +273,7 @@ fn main() {
         let game_id = gecko::jit::cache::dol_cache_id(&data);
         let dol = Dol::parse(data);
         if args.wii {
-            let mut emulator = Wii::with_image(&dol);
+            let mut emulator = Wii::with_image_and_starlet_lle(&dol, args.starlet_lle);
             configure(&mut emulator, &args);
             run(emulator, present_mode, &args, Some(game_id));
         } else {
@@ -294,7 +301,7 @@ fn main() {
         let game_id = dvd.header().game_id();
         if dvd.header().is_wii() {
             tracing::info!("Detected Wii disc, booting via apploader HLE");
-            let builder = Wii::apploader_hle(dvd);
+            let builder = Wii::apploader_hle(dvd).starlet_lle(args.starlet_lle);
             #[cfg(feature = "scripting")]
             let builder = if let Some(ref path) = args.script {
                 let host = scripting::LuaHost::from_file(path).expect("failed to load script");

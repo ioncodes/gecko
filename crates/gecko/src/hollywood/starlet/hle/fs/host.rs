@@ -1,4 +1,4 @@
-use crate::hollywood::ipc::{DeviceContext, IPC_EINVAL, IosDevice};
+use crate::hollywood::starlet::hle::{DeviceContext, IPC_EINVAL, IosDevice};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};

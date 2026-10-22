@@ -1,4 +1,4 @@
-use crate::hollywood::ipc::{IPC_EINVAL, IosDevice};
+use crate::hollywood::starlet::hle::{IPC_EINVAL, IosDevice};
 
 pub const IOCTL_GET_DEVICE_STATUS: u32 = 11;
 pub const IOCTL_SEND_CMD: u32 = 7;

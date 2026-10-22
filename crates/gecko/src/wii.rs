@@ -35,13 +35,24 @@ const APPLOADER_RETURN_TRAP: u32 = 0x6900_0000;
 
 impl Wii {
     pub fn new(entrypoint: u32) -> Self {
+        Self::new_with_starlet_lle(entrypoint, false)
+    }
+
+    fn new_with_starlet_lle(entrypoint: u32, starlet_lle: bool) -> Self {
         let mut emu = Self::with_scheduler(entrypoint, Scheduler::new_wii());
-        emu.initialize_starlet_devices();
+        if starlet_lle {
+            emu.starlet = crate::hollywood::starlet::Starlet::Lle(crate::hollywood::starlet::lle::StarletLle::new());
+        }
+        emu.starlet.initialize();
         emu
     }
 
     pub fn with_image(exe: &impl Executable) -> Self {
-        let mut emu = Self::new(exe.entry_point());
+        Self::with_image_and_starlet_lle(exe, false)
+    }
+
+    pub fn with_image_and_starlet_lle(exe: &impl Executable, starlet_lle: bool) -> Self {
+        let mut emu = Self::new_with_starlet_lle(exe.entry_point(), starlet_lle);
         Self::setup_bats(&mut emu);
         Self::setup_msr_hid(&mut emu);
         // No disc / TMD available: default to IOS56, TODO
@@ -54,6 +65,7 @@ impl Wii {
     pub fn apploader_hle(dvd: Box<dyn image::Dvd>) -> ApploaderHleBuilder {
         ApploaderHleBuilder {
             dvd,
+            starlet_lle: false,
             #[cfg(feature = "hooks")]
             host: None,
         }
@@ -61,6 +73,7 @@ impl Wii {
 
     fn apploader_hle_run(
         dvd: Box<dyn image::Dvd>,
+        starlet_lle: bool,
         #[cfg(feature = "hooks")] host: Option<Box<dyn crate::hooks::Host<{ WII }> + Send>>,
     ) -> Self {
         assert!(dvd.header().is_wii(), "apploader HLE only supports Wii discs");
@@ -72,7 +85,7 @@ impl Wii {
         let apploader_version = String::from_utf8_lossy(&dvd.apploader().timestamp);
         tracing::info!("Apploader: {apploader_version}");
 
-        let mut emu = Self::new(0);
+        let mut emu = Self::new_with_starlet_lle(0, starlet_lle);
 
         Self::setup_bats(&mut emu);
         Self::setup_msr_hid(&mut emu);
@@ -265,19 +278,7 @@ impl Wii {
             crate::scheduler::reseed_vsync(emu);
         }
 
-        crate::hollywood::ipc::fs::nand::sync_setting_txt(&emu.starlet.host_fs_root, header.game_code);
-
-        let fs_root = emu.starlet.host_fs_root.clone();
-        emu.starlet.register(
-            "/shared2/sys/SYSCONF",
-            Box::new(crate::hollywood::ipc::sysconf::SysConf::for_game_code(
-                &fs_root,
-                header.game_code,
-            )),
-        );
-
-        // Create the booting title's content/data dirs so saves can be written.
-        crate::hollywood::ipc::fs::nand::ensure_title_dirs(&emu.starlet.host_fs_root, dvd.tmd_title_id());
+        emu.starlet.prepare_disc_boot(header.game_code, dvd.tmd_title_id());
 
         // Game ID dup.
         emu.mmio.phys_write_u32(0x0000_3180, game_id);
@@ -390,11 +391,17 @@ impl Wii {
 
 pub struct ApploaderHleBuilder {
     dvd: Box<dyn image::Dvd>,
+    starlet_lle: bool,
     #[cfg(feature = "hooks")]
     host: Option<Box<dyn crate::hooks::Host<{ WII }> + Send>>,
 }
 
 impl ApploaderHleBuilder {
+    pub fn starlet_lle(mut self, enabled: bool) -> Self {
+        self.starlet_lle = enabled;
+        self
+    }
+
     #[cfg(feature = "hooks")]
     pub fn lua_host(mut self, host: Box<dyn crate::hooks::Host<{ WII }> + Send>) -> Self {
         self.host = Some(host);
@@ -404,6 +411,7 @@ impl ApploaderHleBuilder {
     pub fn build(self) -> Wii {
         Wii::apploader_hle_run(
             self.dvd,
+            self.starlet_lle,
             #[cfg(feature = "hooks")]
             self.host,
         )

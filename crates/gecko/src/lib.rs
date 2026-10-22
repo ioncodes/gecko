@@ -22,7 +22,6 @@ pub mod paths;
 pub mod profile;
 pub mod savestate;
 pub mod scheduler;
-pub mod starlet;
 pub mod system;
 pub mod wii;
 

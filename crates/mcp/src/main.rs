@@ -18,6 +18,13 @@ use mcp::{boot, worker};
 struct Cli {
     #[arg(
         long,
+        default_value_t = false,
+        help = "Use Starlet LLE instead of HLE (not implemented yet)"
+    )]
+    starlet_lle: bool,
+
+    #[arg(
+        long,
         value_name = "PATH",
         help = "Disc image to load on startup (ISO/RVZ/ZIP)",
         conflicts_with = "dol"
@@ -93,6 +100,7 @@ fn main() -> Result<()> {
     let introspect = Arc::new(Mutex::new(Introspection::default()));
 
     let shared = Arc::new(Shared {
+        starlet_lle: cli.starlet_lle,
         state: Mutex::new(EmuState::new()),
         cv: Condvar::new(),
         gx: gx.clone(),
@@ -115,6 +123,7 @@ fn main() -> Result<()> {
             shared.device.clone(),
             shared.queue.clone(),
             shared.introspect.clone(),
+            shared.starlet_lle,
         ))
     } else if let Some(dvd_path) = cli.dvd.as_ref() {
         let bytes = std::fs::read(dvd_path).with_context(|| format!("read DVD {dvd_path:?}"))?;
@@ -127,6 +136,7 @@ fn main() -> Result<()> {
             shared.device.clone(),
             shared.queue.clone(),
             shared.introspect.clone(),
+            shared.starlet_lle,
         ))
     } else {
         None

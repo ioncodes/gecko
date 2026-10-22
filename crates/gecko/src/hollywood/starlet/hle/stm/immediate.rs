@@ -1,4 +1,4 @@
-use crate::hollywood::ipc::{DeviceContext, IPC_EINVAL, IosDevice};
+use crate::hollywood::starlet::hle::{DeviceContext, IPC_EINVAL, IosDevice};
 
 const IOCTL_VIDIMMING: u32 = 0x5001;
 

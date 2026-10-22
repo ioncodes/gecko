@@ -1,5 +1,5 @@
 use gecko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
-use gecko::hollywood::ipc::usb as wiimote;
+use gecko::hollywood::starlet::hle::usb as wiimote;
 use iced::keyboard::key::Code;
 
 use crate::keybinds::{GcKeys, WiiKeys};

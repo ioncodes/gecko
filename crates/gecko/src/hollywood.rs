@@ -3,6 +3,7 @@ pub mod gpio;
 pub mod ipc;
 pub mod irq;
 pub mod regs;
+pub mod starlet;
 
 #[derive(Clone, Copy)]
 pub struct Hollywood {

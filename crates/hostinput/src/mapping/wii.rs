@@ -2,7 +2,7 @@ use crate::device::PortInput;
 use crate::mapping::{self, PointerSource, WiiProfile};
 use crate::motion;
 use gecko::HostInput;
-use gecko::hollywood::ipc::usb;
+use gecko::hollywood::starlet::hle::usb;
 
 const STICK_DPAD_THRESHOLD: f32 = 0.5;
 

@@ -1,5 +1,5 @@
-use crate::hollywood::ipc::fs::nand;
-use crate::hollywood::ipc::{IPC_EINVAL, IosDevice};
+use crate::hollywood::starlet::hle::fs::nand;
+use crate::hollywood::starlet::hle::{IPC_EINVAL, IosDevice};
 use std::path::Path;
 
 const SYSCONF_SIZE: usize = 0x4000;

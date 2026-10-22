@@ -3,7 +3,7 @@ mod crypto;
 mod l2cap;
 mod wiimote;
 
-use crate::hollywood::ipc::{DeviceContext, IosDevice};
+use crate::hollywood::starlet::hle::{DeviceContext, IosDevice};
 pub(crate) use bluetooth::{WIIMOTE_ADDR, WIIMOTE_NAME};
 use std::collections::VecDeque;
 pub use wiimote::{

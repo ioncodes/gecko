@@ -15,13 +15,13 @@ use crate::flipper::vi::VideoInterface;
 use crate::fps::FpsCounter;
 use crate::gekko::Gekko;
 use crate::hollywood::Hollywood;
+use crate::hollywood::starlet::Starlet;
 #[cfg(feature = "hooks")]
 use crate::hooks::{HookFilters, HookFlags, HookState, Host};
 use crate::host::{EmptyRenderSink, RenderSink};
 use crate::input::InputSink;
 use crate::mmio::Mmio;
 use crate::scheduler::Scheduler;
-use crate::starlet::Starlet;
 use image::Executable;
 
 pub type SystemId = u8;

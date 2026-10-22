@@ -1,4 +1,4 @@
-use crate::hollywood::ipc::IosDevice;
+use crate::hollywood::starlet::hle::IosDevice;
 use crate::wii::ios::MemoryValues;
 
 pub const IOCTL_LAUNCH: u32 = 0x08;

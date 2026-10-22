@@ -62,11 +62,7 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for PpcCtrl {
 
         // dispatch via starlet
         if sys.hollywood.ipc.ppcctrl.execute() {
-            let cmd_paddr = sys.hollywood.ipc.ppcmsg.raw();
-            sys.hollywood.ipc.ppcctrl = sys.hollywood.ipc.ppcctrl.with_execute(false);
-            tracing::debug!(cmd_paddr = format!("{cmd_paddr:#010X}"), "PPC launched IPC command");
-
-            crate::starlet::dispatch_command(sys, cmd_paddr);
+            crate::hollywood::starlet::on_ppc_request(sys);
         }
 
         // PPC just ACKed a pending reply
@@ -79,7 +75,7 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for PpcCtrl {
                 "PPC acked"
             );
             crate::hollywood::irq::ack_ipc(sys);
-            crate::starlet::schedule_drain(sys);
+            crate::hollywood::starlet::on_ppc_ack(sys);
         }
     }
 }

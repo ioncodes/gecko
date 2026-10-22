@@ -1,10 +1,23 @@
+mod device;
+pub mod di;
+pub mod es;
+pub mod fs;
+pub mod net;
+pub mod sdio;
+pub mod stm;
+pub mod sysconf;
+pub mod usb;
+
+use self::fs::host::HostBackedFile;
 use crate::System;
-use crate::hollywood::ipc::fs::host::HostBackedFile;
-use crate::hollywood::ipc::{DeviceContext, IosDevice};
+use crate::hollywood::regs::ArmMsg;
 use crate::scheduler::microseconds_to_cycles;
 use crate::system::SystemId;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+
+pub use device::{DeviceContext, IPC_EINVAL, IPC_ENOENT, IPC_HUNG, IosDevice};
+pub(crate) use device::{vec_data, vec_len, vec_lens_match};
 
 const WIIMOTE_DEVICE_PATH: &str = "/dev/usb/oh1/57e/305";
 
@@ -34,7 +47,7 @@ enum FdEntry {
     Owned { path: String, dev: Box<dyn IosDevice> },
 }
 
-pub struct Starlet {
+pub struct StarletHle {
     devices: HashMap<String, Box<dyn IosDevice>>,
     handles: HashMap<i32, FdEntry>,
     next_fd: i32,
@@ -43,9 +56,9 @@ pub struct Starlet {
     delivery_scheduled: bool,
 }
 
-impl Starlet {
+impl StarletHle {
     pub fn new() -> Self {
-        Starlet {
+        StarletHle {
             devices: HashMap::new(),
             handles: HashMap::new(),
             next_fd: 1,
@@ -83,7 +96,7 @@ impl Starlet {
 
     fn fresh_fd(&mut self) -> i32 {
         let fd = self.next_fd;
-        self.next_fd = self.next_fd.checked_add(1).expect("Starlet fd overflow");
+        self.next_fd = self.next_fd.checked_add(1).expect("StarletHle fd overflow");
         fd
     }
 
@@ -171,14 +184,14 @@ impl Starlet {
     /// fds the device is dropped after close.
     pub fn close_fd(&mut self, fd: i32, ctx: &mut DeviceContext<'_>) -> i32 {
         let Some(entry) = self.handles.remove(&fd) else {
-            return crate::hollywood::ipc::IPC_EINVAL;
+            return IPC_EINVAL;
         };
 
         match entry {
             FdEntry::Owned { mut dev, .. } => dev.close(ctx),
             FdEntry::Shared(path) => match self.devices.get_mut(&path) {
                 Some(dev) => dev.close(ctx),
-                None => crate::hollywood::ipc::IPC_EINVAL,
+                None => IPC_EINVAL,
             },
         }
     }
@@ -192,47 +205,23 @@ impl System<{ crate::WII }> {
 
         self.scheduler.cancel(crate::scheduler::Handler::IpcDeliver);
 
-        let fs_root = self.starlet.host_fs_root.clone();
-        let sysconf = self.starlet.devices.remove("/shared2/sys/SYSCONF");
-        self.starlet = Starlet::new();
-        self.starlet.host_fs_root = fs_root;
+        let fs_root = self.starlet.hle_mut().host_fs_root.clone();
+        let sysconf = self.starlet.hle_mut().devices.remove("/shared2/sys/SYSCONF");
+        *self.starlet.hle_mut() = StarletHle::new();
+        self.starlet.hle_mut().host_fs_root = fs_root;
 
-        self.initialize_starlet_devices();
+        self.starlet.hle_mut().initialize_devices();
 
         if let Some(sysconf) = sysconf {
-            self.starlet.register("/shared2/sys/SYSCONF", sysconf);
+            self.starlet.hle_mut().register("/shared2/sys/SYSCONF", sysconf);
         }
 
         tracing::debug!(ios = imv.ios_number, "IOS reloaded");
     }
 
-    pub fn initialize_starlet_devices(&mut self) {
-        use crate::hollywood::ipc::{self, stm};
-
-        let fs_root = self.starlet.host_fs_root.clone();
-        ipc::fs::nand::ensure_skeleton(&fs_root);
-        ipc::fs::nand::ensure_wc24_files(&fs_root);
-
-        self.starlet.register("/dev/stm/immediate", Box::new(stm::Immediate));
-        self.starlet.register("/dev/stm/eventhook", Box::new(stm::EventHook));
-        self.starlet
-            .register("/dev/fs", Box::new(ipc::fs::FileSystem::new(fs_root.clone())));
-        self.starlet
-            .register("/shared2/sys/SYSCONF", Box::new(ipc::sysconf::SysConf::new(&fs_root)));
-        self.starlet
-            .register("/dev/di", Box::new(ipc::di::DiskInterface::new()));
-        self.starlet.register("/dev/es", Box::new(ipc::es::ETicketServices));
-        for path in ["/dev/net/kd/request", "/dev/net/kd/time"] {
-            self.starlet.register(path, Box::new(ipc::net::Wc24::new(&fs_root)));
-        }
-        self.starlet
-            .register(WIIMOTE_DEVICE_PATH, Box::new(ipc::usb::Bluetooth::new()));
-        self.starlet.register("/dev/sdio/slot0", Box::new(ipc::sdio::SdCard));
-    }
-
-    pub fn create_device_context(&mut self) -> (&mut Starlet, DeviceContext<'_>) {
+    fn create_device_context(&mut self) -> (&mut StarletHle, DeviceContext<'_>) {
         (
-            &mut self.starlet,
+            self.starlet.hle_mut(),
             DeviceContext {
                 mmio: &mut self.mmio,
                 scheduler: &mut self.scheduler,
@@ -245,44 +234,52 @@ impl System<{ crate::WII }> {
     }
 }
 
-pub fn dispatch_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd_paddr: u32) {
+pub(super) fn on_ppc_request<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
+    let cmd_paddr = sys.hollywood.ipc.ppcmsg.raw();
+    sys.hollywood.ipc.ppcctrl = sys.hollywood.ipc.ppcctrl.with_execute(false);
+    tracing::debug!(cmd_paddr = format!("{cmd_paddr:#010X}"), "PPC launched IPC command");
+    self::dispatch_command(sys, cmd_paddr);
+}
+
+fn dispatch_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd_paddr: u32) {
     assert!(SYSTEM == crate::WII, "Starlet dispatch reached on non-Wii system");
 
     let wii: &mut crate::Wii = unsafe { ::core::mem::transmute(sys) };
 
     let (result, reload_ios) = self::process_command(wii, cmd_paddr);
     if let Some(imv) = reload_ios {
-        crate::hollywood::ipc::deliver_ack(wii);
+        self::deliver_ack(wii);
         wii.reload_ios(imv);
         // libogc's relaunch request waits for two ACKs. Queue the second one separately so the PPC can observe and
         // clear the first.
-        wii.starlet.pending.push_back(PendingResponse::Ack);
+        wii.starlet.hle_mut().pending.push_back(PendingResponse::Ack);
         self::ensure_delivery_scheduled(wii, ACK_TO_NEXT_DELAY_US);
         return;
     }
 
-    if result == crate::hollywood::ipc::IPC_HUNG {
-        crate::hollywood::ipc::deliver_ack(wii);
+    if result == IPC_HUNG {
+        self::deliver_ack(wii);
         return;
     }
 
     wii.starlet
+        .hle_mut()
         .pending
         .push_back(PendingResponse::Reply { cmd_paddr, result });
 
     self::ensure_delivery_scheduled(wii, FINALIZE_DELAY_US);
 }
 
-pub fn schedule_drain<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
+pub(super) fn schedule_drain<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     self::ensure_delivery_scheduled::<SYSTEM>(sys, ACK_TO_NEXT_DELAY_US);
 }
 
 fn ensure_delivery_scheduled<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, delay_us: u64) {
-    if sys.starlet.delivery_scheduled {
+    if sys.starlet.hle_mut().delivery_scheduled {
         return;
     }
 
-    sys.starlet.delivery_scheduled = true;
+    sys.starlet.hle_mut().delivery_scheduled = true;
     sys.scheduler.schedule_in(
         microseconds_to_cycles(SYSTEM, delay_us),
         crate::scheduler::Handler::IpcDeliver,
@@ -298,8 +295,7 @@ const IOS_IOCTL: u32 = 6;
 const IOS_IOCTLV: u32 = 7;
 
 fn process_command(wii: &mut crate::Wii, cmd_paddr: u32) -> (i32, Option<&'static crate::wii::ios::MemoryValues>) {
-    use crate::hollywood::ipc::fs::FS_ENOENT;
-    use crate::hollywood::ipc::{IPC_EINVAL, IPC_ENOENT};
+    use self::fs::FS_ENOENT;
 
     let cmd = wii.mmio.phys_read_u32(cmd_paddr);
     let fd = wii.mmio.phys_read_u32(cmd_paddr + 0x08) as i32;
@@ -490,34 +486,34 @@ fn read_c_string(ctx: &mut DeviceContext<'_>, paddr: u32) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn bind_fd_context(starlet: &Starlet, ctx: &mut DeviceContext<'_>, fd: i32) -> String {
+fn bind_fd_context(starlet: &StarletHle, ctx: &mut DeviceContext<'_>, fd: i32) -> String {
     let device_path = starlet.device_path_for_fd(fd).unwrap_or_else(|| "<invalid>".to_owned());
     ctx.device_path = device_path.clone();
     device_path
 }
 
-pub(crate) fn deliver_pending<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
-    sys.starlet.delivery_scheduled = false;
+pub(super) fn deliver_pending<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
+    sys.starlet.hle_mut().delivery_scheduled = false;
 
     let ppcctrl = &sys.hollywood.ipc.ppcctrl;
-    let busy = match sys.starlet.pending.front() {
+    let busy = match sys.starlet.hle_mut().pending.front() {
         Some(PendingResponse::Ack) => ppcctrl.arm_response() || ppcctrl.arm_post_ack(),
         _ => ppcctrl.arm_response(),
     };
     if busy {
         tracing::trace!(
-            queue_len = sys.starlet.pending.len(),
+            queue_len = sys.starlet.hle_mut().pending.len(),
             "deliver_pending: waiting for PPC to consume the previous IPC signal"
         );
 
-        if !sys.starlet.pending.is_empty() {
+        if !sys.starlet.hle_mut().pending.is_empty() {
             self::ensure_delivery_scheduled::<SYSTEM>(sys, ACK_TO_NEXT_DELAY_US);
         }
 
         return;
     }
 
-    let Some(p) = sys.starlet.pending.pop_front() else {
+    let Some(p) = sys.starlet.hle_mut().pending.pop_front() else {
         tracing::trace!("deliver_pending: queue empty");
         return;
     };
@@ -527,23 +523,23 @@ pub(crate) fn deliver_pending<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) 
             tracing::trace!(
                 cmd_paddr = format!("{cmd_paddr:#010X}"),
                 result,
-                remaining = sys.starlet.pending.len(),
+                remaining = sys.starlet.hle_mut().pending.len(),
                 "deliver_pending"
             );
-            crate::hollywood::ipc::deliver_response(sys, cmd_paddr, result);
+            self::deliver_response(sys, cmd_paddr, result);
         }
         PendingResponse::Ack => {
-            tracing::trace!(remaining = sys.starlet.pending.len(), "deliver_pending: ack");
-            crate::hollywood::ipc::deliver_ack(sys);
+            tracing::trace!(remaining = sys.starlet.hle_mut().pending.len(), "deliver_pending: ack");
+            self::deliver_ack(sys);
         }
     }
 
-    if !sys.starlet.pending.is_empty() {
+    if !sys.starlet.hle_mut().pending.is_empty() {
         self::ensure_delivery_scheduled::<SYSTEM>(sys, ACK_TO_NEXT_DELAY_US);
     }
 }
 
-impl Starlet {
+impl StarletHle {
     pub fn save_state(&mut self, w: &mut crate::savestate::StateWriter) {
         w.i32(self.next_fd);
         w.bool(self.delivery_scheduled);
@@ -658,5 +654,67 @@ impl Starlet {
         }
 
         Ok(())
+    }
+}
+
+impl StarletHle {
+    pub(super) fn initialize_devices(&mut self) {
+        let fs_root = self.host_fs_root.clone();
+        fs::nand::ensure_skeleton(&fs_root);
+        fs::nand::ensure_wc24_files(&fs_root);
+
+        self.register("/dev/stm/immediate", Box::new(stm::Immediate));
+        self.register("/dev/stm/eventhook", Box::new(stm::EventHook));
+        self.register("/dev/fs", Box::new(fs::FileSystem::new(fs_root.clone())));
+        self.register("/shared2/sys/SYSCONF", Box::new(sysconf::SysConf::new(&fs_root)));
+        self.register("/dev/di", Box::new(di::DiskInterface::new()));
+        self.register("/dev/es", Box::new(es::ETicketServices));
+        for path in ["/dev/net/kd/request", "/dev/net/kd/time"] {
+            self.register(path, Box::new(net::Wc24::new(&fs_root)));
+        }
+        self.register(WIIMOTE_DEVICE_PATH, Box::new(usb::Bluetooth::new()));
+        self.register("/dev/sdio/slot0", Box::new(sdio::SdCard));
+    }
+}
+
+fn deliver_response<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd_paddr: u32, result: i32) {
+    let cmd_type = sys.mmio.phys_read_u32(cmd_paddr);
+    sys.mmio.phys_write_u32(cmd_paddr + 0x04, result as u32);
+    sys.mmio.phys_write_u32(cmd_paddr + 0x08, cmd_type);
+    sys.hollywood.ipc.armmsg = ArmMsg::from_raw(cmd_paddr);
+    sys.hollywood.ipc.ppcctrl = sys
+        .hollywood
+        .ipc
+        .ppcctrl
+        .with_arm_response(true)
+        .with_arm_post_ack(true);
+    tracing::debug!(
+        cmd_paddr = format!("{cmd_paddr:#010X}"),
+        cmd_type,
+        result,
+        irq_mask = sys.hollywood.irq.mask.raw(),
+        "deliver_response: posting reply"
+    );
+    crate::hollywood::irq::assert_ipc(sys);
+}
+
+fn deliver_ack<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
+    sys.hollywood.ipc.ppcctrl = sys.hollywood.ipc.ppcctrl.with_arm_post_ack(true);
+    tracing::debug!("deliver_ack: relaunch without reply");
+    crate::hollywood::irq::assert_ipc(sys);
+}
+
+impl StarletHle {
+    pub(super) fn prepare_disc_boot(&mut self, game_code: [u8; 4], title_id: u64) {
+        fs::nand::sync_setting_txt(&self.host_fs_root, game_code);
+
+        let fs_root = self.host_fs_root.clone();
+        self.register(
+            "/shared2/sys/SYSCONF",
+            Box::new(sysconf::SysConf::for_game_code(&fs_root, game_code)),
+        );
+
+        // Create the booting title's content/data dirs so saves can be written.
+        fs::nand::ensure_title_dirs(&self.host_fs_root, title_id);
     }
 }

@@ -23,6 +23,13 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug, Clone)]
 #[command(version, about = "Gecko: A humble GameCube/Wii emulator")]
 struct Args {
+    #[arg(
+        long,
+        default_value_t = false,
+        help = "Use Starlet LLE instead of HLE (not implemented yet)"
+    )]
+    starlet_lle: bool,
+
     #[arg(long)]
     gcn: Option<PathBuf>,
     #[arg(long)]
@@ -39,7 +46,7 @@ fn main() -> iced::Result {
     let args = Args::parse();
 
     iced::daemon(
-        move || app::App::boot(args.gcn.clone(), args.wii.clone()),
+        move || app::App::boot(args.gcn.clone(), args.wii.clone(), args.starlet_lle),
         app::App::update,
         app::App::view,
     )
