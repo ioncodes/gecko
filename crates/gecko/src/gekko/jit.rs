@@ -7,14 +7,48 @@ pub mod insn;
 pub mod runtime;
 pub mod translator;
 
-#[allow(dead_code, unused_variables, non_upper_case_globals, clippy::all)]
-pub mod lut {
-    include!(concat!(env!("OUT_DIR"), "/gekko_jit_lut.rs"));
-}
+pub struct Lut<const SYSTEM: SystemId>;
 
-#[allow(dead_code, unused_variables, non_upper_case_globals, clippy::all)]
-pub mod lut_wii {
-    include!(concat!(env!("OUT_DIR"), "/gekko_jit_lut_wii.rs"));
+impl<const SYSTEM: SystemId> Lut<SYSTEM> {
+    pub const TABLE: &[instruction::Handler<translator::JitTranslator>; instruction::OPCODE_COUNT] = crate::handler_table!(
+        crate::gekko::instruction, instruction::Handler<translator::JitTranslator>, SYSTEM, crate::gekko::jit::handlers;
+        groups {
+        branch { BX BCX BCLRX BCCTRX }
+        alu { ORI ORIS ADDX ADDI ADDIS XORI XORIS ANDI_DOT ANDIS_DOT SUBFX NEGX ADDCX SUBFCX ADDEX SUBFEX ADDZEX SUBFZEX ADDMEX SUBFMEX MULLWX DIVWUX DIVWX MULHWUX MULHWX SUBFIC ADDIC ADDIC_DOT MULLI }
+        rotate { RLWINMX RLWIMIX RLWNMX }
+        msr { MTMSR MFMSR RFI }
+        spr { MTSPR MFSPR }
+        segment { MTSR MFSR }
+        store_load { STW STWU STH STHU LWZ LWZU LBZ LBZU STB STBU LHZ LHZU LHA LHAU LMW STMW LWZX LBZX LHZX LHAX STWX STBX STHX LWZUX LBZUX LHZUX LHAUX STWUX STBUX STHUX LWBRX LHBRX STWBRX STHBRX }
+        store_load_fp { LFD LFDU STFD STFDU LFS LFSU STFS STFSU LFSX LFSUX LFDX LFDUX STFSX STFSUX STFDX STFDUX STFIWX }
+        store_load_psq { PSQ_L PSQ_LU PSQ_ST PSQ_STU PSQ_LX PSQ_LUX PSQ_STX PSQ_STUX }
+        compare { CMP CMPI CMPLI CMPL }
+        nop { ISYNC SYNC EIEIO DCBF DCBI DCBST DCBT DCBTST DCBA TLBIE TLBIA TLBSYNC TLBLD TLBLI }
+        dcbz { DCBZ DCBZ_L }
+        icbi { ICBI }
+        logical { ANDX ORX XORX NANDX NORX ANDCX ORCX EQVX SLWX SRWX SRAWX SRAWIX CNTLZWX EXTSHX EXTSBX }
+        cr_ops { MTCRF MFCR CRXOR CROR CRAND CREQV CRNOR CRNAND CRANDC CRORC MCRF }
+        fp_ops { MTFSFX MFFSX MTFSB0X MTFSB1X MTFSFIX MCRFS FMRX FNEGX FABSX FNABSX FRSPX FCTIWX FCTIWZX FCMPU FCMPO FADDX FSUBX FMULX FDIVX FMADDX FMSUBX FNMADDX FNMSUBX FADDSX FSUBSX FMULSX FDIVSX FMADDSX FMSUBSX FNMADDSX FNMSUBSX FSQRTSX FRESX FSQRTX FSELX FRSQRTEX }
+        ps_ops { PS_CMPU0 PS_CMPO0 PS_CMPU1 PS_CMPO1 PS_RES PS_RSQRTE PS_NEG PS_MR PS_NABS PS_ABS PS_MERGE00 PS_MERGE01 PS_MERGE10 PS_MERGE11 PS_SUM0 PS_SUM1 PS_MULS0 PS_MULS1 PS_MADDS0 PS_MADDS1 PS_DIV PS_SUB PS_ADD PS_SEL PS_MUL PS_MSUB PS_MADD PS_NMSUB PS_NMADD }
+        }
+        singles {
+        eciwx: ECIWX
+        ecowx: ECOWX
+        lswi: LSWI
+        lswx: LSWX
+        lwarx: LWARX
+        mcrxr: MCRXR
+        mfsrin: MFSRIN
+        mftb: MFTB
+        mtsrin: MTSRIN
+        sc: SC
+        stswi: STSWI
+        stswx: STSWX
+        stwcx_dot: STWCX_DOT
+        tw: TW
+        twi: TWI
+        }
+    );
 }
 
 use self::translator::FunctionBuilder;
@@ -28,6 +62,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 use rustc_hash::FxHashMap;
 
+use crate::gekko::instruction;
 use crate::system::{GC, System, SystemId, WII};
 
 use self::translator::GqrAssumptions;
@@ -1310,9 +1345,8 @@ impl<const SYSTEM: SystemId> Default for JitEngine<SYSTEM> {
 
 #[cfg(feature = "jit-stats")]
 fn decode_gekko_instr(raw: u32) -> String {
-    let bytes = raw.to_be_bytes();
-    match disasm::gekko::GekkoInstruction::decode(&bytes) {
-        Some((ins, _)) => format!("{ins}"),
+    match disasm::decode_gekko(raw) {
+        Some(ins) => format!("{ins}"),
         None => format!("<undecoded raw={:08X}>", raw),
     }
 }
@@ -1421,9 +1455,5 @@ pub fn dispatch<const SYSTEM: SystemId>(
     t: &mut translator::JitTranslator,
     instr: crate::gekko::instruction::Instruction,
 ) {
-    if SYSTEM == GC {
-        self::lut::dispatch(t, instr);
-    } else {
-        self::lut_wii::dispatch(t, instr);
-    }
+    instruction::dispatch(Lut::<SYSTEM>::TABLE, t, instr);
 }

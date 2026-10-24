@@ -1,8 +1,8 @@
 use crate::flipper::gx::draw::TextureFormat;
-use chapa::BitEnum;
 
 // GX compare function (shared by Z-mode and alpha compare)
-#[derive(Debug, PartialEq, BitEnum, Hash, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Hash, Eq)]
 pub enum CompareFunc {
     Never = 0,
     Less = 1,
@@ -11,11 +11,13 @@ pub enum CompareFunc {
     Greater = 4,
     NotEqual = 5,
     GreaterEqual = 6,
+    #[fallback]
     Always = 7,
 }
 
 // GX blend factor
-#[derive(Debug, PartialEq, BitEnum, Hash, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Hash, Eq)]
 pub enum BlendFactor {
     Zero = 0,
     One = 1,
@@ -24,15 +26,18 @@ pub enum BlendFactor {
     SrcAlpha = 4,
     InvSrcAlpha = 5,
     DstAlpha = 6,
+    #[fallback]
     InvDstAlpha = 7,
 }
 
 // GX alpha combine op
-#[derive(Debug, PartialEq, BitEnum, Hash, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Hash, Eq)]
 pub enum AlphaOp {
     And = 0,
     Or = 1,
     Xor = 2,
+    #[fallback]
     Xnor = 3,
 }
 
@@ -50,7 +55,8 @@ pub struct ZMode {
     pub update_enable: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, Hash, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub enum LogicOp {
     Clear = 0,
     And = 1,
@@ -67,6 +73,7 @@ pub enum LogicOp {
     InvertedCopy = 12,
     InvertedOr = 13,
     Nand = 14,
+    #[fallback]
     Set = 15,
 }
 
@@ -111,7 +118,8 @@ pub struct DstAlpha {
     pub enable: bool,
 }
 
-#[derive(Debug, PartialEq, BitEnum, Hash, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Hash, Eq)]
 pub enum PixelFormat {
     Rgb8Z24 = 0,
     Rgba6Z24 = 1,
@@ -120,6 +128,7 @@ pub enum PixelFormat {
     Y8 = 4,
     U8 = 5,
     V8 = 6,
+    #[fallback]
     Yuv420 = 7,
 }
 
@@ -184,9 +193,11 @@ pub struct AlphaCompare {
     pub op: AlphaOp,
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum TexCount {
-    S,  // 1D coordinate
+    S, // 1D coordinate
+    #[fallback]
     St, // 2D coordinate
 }
 
@@ -199,9 +210,11 @@ impl TexCount {
     }
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum NrmCount {
     Xyz, // 3 components (normal only)
+    #[fallback]
     Nbt, // 9 components (normal + binormal + tangent)
 }
 
@@ -214,9 +227,11 @@ impl NrmCount {
     }
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum PosCount {
     Xy,
+    #[fallback]
     Xyz,
 }
 
@@ -229,12 +244,14 @@ impl PosCount {
     }
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum ComponentFormat {
     U8,
     S8,
     U16,
     S16,
+    #[fallback]
     F32,
 }
 
@@ -248,19 +265,23 @@ impl ComponentFormat {
     }
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum ColorCount {
     Rgb,
+    #[fallback]
     Rgba,
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum ColorFormat {
     Rgb565,
     Rgb8,
     Rgbx8,
     Rgba4,
     Rgba6,
+    #[fallback]
     Rgba8,
 }
 
@@ -274,11 +295,13 @@ impl ColorFormat {
     }
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum AttributeType {
     None,
     Direct,
     Index8,
+    #[fallback]
     Index16,
 }
 
@@ -665,26 +688,32 @@ impl TxSetImage3 {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Hash, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub enum WrapMode {
     Clamp = 0,
     Repeat = 1,
+    #[fallback]
     Mirror = 2,
 }
 
-#[derive(Debug, PartialEq, Eq, Hash, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub enum MagFilter {
     Nearest = 0,
+    #[fallback]
     Linear = 1,
 }
 
-#[derive(Debug, PartialEq, Eq, Hash, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub enum MinFilter {
     Nearest = 0,
     NearestMipmapNearest = 1,
     NearestMipmapLinear = 2,
     Linear = 4,
     LinearMipmapNearest = 5,
+    #[fallback]
     LinearMipmapLinear = 6,
 }
 
@@ -694,7 +723,8 @@ impl MinFilter {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Hash, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub enum RasterChannel {
     Color0 = 0,
     Color1 = 1,
@@ -703,6 +733,7 @@ pub enum RasterChannel {
     Color0A0 = 4,
     Color1A1 = 5,
     ColorZero = 6,
+    #[fallback]
     Bump = 7,
 }
 
@@ -780,7 +811,8 @@ pub struct TxSetMode1 {
 }
 
 // TEV color combiner input select (SELA-SELD)
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum TevColorIn {
     PrevColor = 0x0,
     PrevAlpha = 0x1,
@@ -797,6 +829,7 @@ pub enum TevColorIn {
     One = 0xC,
     Half = 0xD,
     Konst = 0xE,
+    #[fallback]
     Zero = 0xF,
 }
 
@@ -823,27 +856,33 @@ impl std::fmt::Display for TevColorIn {
     }
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum TevBias {
     Zero = 0,
     AddHalf = 1,
     SubHalf = 2,
+    #[fallback]
     Compare = 3,
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum TevScale {
     Scale1 = 0,
     Scale2 = 1,
     Scale4 = 2,
+    #[fallback]
     Divide2 = 3,
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum TevRegId {
     TevPrev = 0,
     TevReg0 = 1,
     TevReg1 = 2,
+    #[fallback]
     TevReg2 = 3,
 }
 
@@ -892,7 +931,8 @@ pub struct TevColorEnv {
 }
 
 // TEV alpha combiner input select (SELA-SELD)
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum TevAlphaIn {
     PrevAlpha = 0,
     Reg0Alpha = 1,
@@ -901,6 +941,7 @@ pub enum TevAlphaIn {
     TexAlpha = 4,
     RasAlpha = 5,
     Konst = 6,
+    #[fallback]
     Zero = 7,
 }
 
@@ -952,9 +993,11 @@ pub struct TevAlphaEnv {
 }
 
 // TEV color register type
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum TevRegType {
     Color = 0,
+    #[fallback]
     Constant = 1,
 }
 
@@ -1000,39 +1043,48 @@ pub struct GenMode {
     pub z_freeze: bool,
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum IndTexFormat {
     Itf8 = 0,
     Itf5 = 1,
     Itf4 = 2,
+    #[fallback]
     Itf3 = 3,
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum IndTexBumpAlpha {
     Off = 0,
     S = 1,
     T = 2,
+    #[fallback]
     U = 3,
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum IndMtxIndex {
     Off = 0,
     Mtx0 = 1,
     Mtx1 = 2,
+    #[fallback]
     Mtx2 = 3,
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum IndMtxId {
     Indirect = 0,
     S = 1,
     T = 2,
+    #[fallback]
     Invalid = 3, // libogc?
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum IndTexWrap {
     Off = 0,
     W256 = 1,
@@ -1041,6 +1093,7 @@ pub enum IndTexWrap {
     W32 = 4,
     W16 = 5,
     W0 = 6,
+    #[fallback]
     W0Alt = 7,
 }
 
@@ -1151,11 +1204,13 @@ impl IndMtx {
     }
 }
 
-#[derive(BitEnum, Debug, PartialEq, Eq, Hash)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub enum CullMode {
     None = 0,
     Back = 1,
     Front = 2,
+    #[fallback]
     All = 3,
 }
 
@@ -1221,10 +1276,12 @@ impl MatrixIndex1 {
 }
 
 // Diffuse lighting function
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum DiffuseFn {
     None = 0,
     Signed = 1,
+    #[fallback]
     Clamp = 2,
 }
 
@@ -1282,27 +1339,34 @@ impl ChanCtrl {
 }
 
 // XF 0x1040-0x1047: Texture coordinate generation parameters
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum TexGenProjection {
-    St,  // 2x4 matrix (s, t output)
+    St, // 2x4 matrix (s, t output)
+    #[fallback]
     Stq, // 3x4 matrix (s, t, q output)
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum TexGenInputForm {
     Ab11, // (a, b, 1.0, 1.0)
+    #[fallback]
     Abc1, // (a, b, c, 1.0)
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum TexGenType {
     Regular = 0,
     EmbossMap = 1,
     Color0 = 2,
+    #[fallback]
     Color1 = 3,
 }
 
-#[derive(Debug, PartialEq, BitEnum)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq)]
 pub enum TexGenSrc {
     Pos = 0,
     Nrm = 1,
@@ -1316,6 +1380,7 @@ pub enum TexGenSrc {
     Tex4 = 9,
     Tex5 = 10,
     Tex6 = 11,
+    #[fallback]
     Tex7 = 12,
 }
 

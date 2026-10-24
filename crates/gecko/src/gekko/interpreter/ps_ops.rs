@@ -1,37 +1,36 @@
 use crate::gekko::condition::ConditionField;
-use crate::gekko::instruction::Instruction;
-use crate::gekko::lut::*;
+use crate::gekko::instruction::{Instruction, opcode};
 use crate::system::{System, SystemId};
 
 #[inline(always)]
-pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn ps_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
     if !ctx.check_fp_available() {
         return;
     }
 
     match OP {
-        OP_PS_ADD => {
+        opcode::PS_ADD => {
             let ps0 = (ctx.gekko.read_fpr(instr.ra()) + ctx.gekko.read_fpr(instr.rb())) as f32 as f64;
             let ps1 = (ctx.gekko.read_ps1(instr.ra()) + ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_SUB => {
+        opcode::PS_SUB => {
             let ps0 = (ctx.gekko.read_fpr(instr.ra()) - ctx.gekko.read_fpr(instr.rb())) as f32 as f64;
             let ps1 = (ctx.gekko.read_ps1(instr.ra()) - ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_MUL => {
+        opcode::PS_MUL => {
             let ps0 = (ctx.gekko.read_fpr(instr.ra()) * super::round_frc(ctx.gekko.read_fpr(instr.fc()))) as f32 as f64;
             let ps1 = (ctx.gekko.read_ps1(instr.ra()) * super::round_frc(ctx.gekko.read_ps1(instr.fc()))) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_DIV => {
+        opcode::PS_DIV => {
             let ps0 = (ctx.gekko.read_fpr(instr.ra()) / ctx.gekko.read_fpr(instr.rb())) as f32 as f64;
             let ps1 = (ctx.gekko.read_ps1(instr.ra()) / ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_MADD => {
+        opcode::PS_MADD => {
             let ps0 = ctx.gekko.read_fpr(instr.ra()).mul_add(
                 super::round_frc(ctx.gekko.read_fpr(instr.fc())),
                 ctx.gekko.read_fpr(instr.rb()),
@@ -42,7 +41,7 @@ pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
             ) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_MSUB => {
+        opcode::PS_MSUB => {
             let ps0 = ctx.gekko.read_fpr(instr.ra()).mul_add(
                 super::round_frc(ctx.gekko.read_fpr(instr.fc())),
                 -ctx.gekko.read_fpr(instr.rb()),
@@ -53,7 +52,7 @@ pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
             ) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_NMADD => {
+        opcode::PS_NMADD => {
             let t0 = ctx.gekko.read_fpr(instr.ra()).mul_add(
                 super::round_frc(ctx.gekko.read_fpr(instr.fc())),
                 ctx.gekko.read_fpr(instr.rb()),
@@ -66,7 +65,7 @@ pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
             let ps1 = super::neg_unless_nan(t1);
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_NMSUB => {
+        opcode::PS_NMSUB => {
             let t0 = ctx.gekko.read_fpr(instr.ra()).mul_add(
                 super::round_frc(ctx.gekko.read_fpr(instr.fc())),
                 -ctx.gekko.read_fpr(instr.rb()),
@@ -79,19 +78,19 @@ pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
             let ps1 = super::neg_unless_nan(t1);
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_MULS0 => {
+        opcode::PS_MULS0 => {
             let c0 = super::round_frc(ctx.gekko.read_fpr(instr.fc()));
             let ps0 = (ctx.gekko.read_fpr(instr.ra()) * c0) as f32 as f64;
             let ps1 = (ctx.gekko.read_ps1(instr.ra()) * c0) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_MULS1 => {
+        opcode::PS_MULS1 => {
             let c1 = super::round_frc(ctx.gekko.read_ps1(instr.fc()));
             let ps0 = (ctx.gekko.read_fpr(instr.ra()) * c1) as f32 as f64;
             let ps1 = (ctx.gekko.read_ps1(instr.ra()) * c1) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_MADDS0 => {
+        opcode::PS_MADDS0 => {
             let c0 = super::round_frc(ctx.gekko.read_fpr(instr.fc()));
             let ps0 = ctx
                 .gekko
@@ -103,7 +102,7 @@ pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
                 .mul_add(c0, ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_MADDS1 => {
+        opcode::PS_MADDS1 => {
             let c1 = super::round_frc(ctx.gekko.read_ps1(instr.fc()));
             let ps0 = ctx
                 .gekko
@@ -115,17 +114,17 @@ pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
                 .mul_add(c1, ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_SUM0 => {
+        opcode::PS_SUM0 => {
             let ps0 = (ctx.gekko.read_fpr(instr.ra()) + ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
             let ps1 = ctx.gekko.read_ps1(instr.fc());
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_SUM1 => {
+        opcode::PS_SUM1 => {
             let ps0 = ctx.gekko.read_fpr(instr.fc());
             let ps1 = (ctx.gekko.read_fpr(instr.ra()) + ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_MR => {
+        opcode::PS_MR => {
             ps_write(
                 ctx,
                 &instr,
@@ -133,7 +132,7 @@ pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
                 ctx.gekko.read_ps1(instr.rb()),
             );
         }
-        OP_PS_NEG => {
+        opcode::PS_NEG => {
             ps_write(
                 ctx,
                 &instr,
@@ -141,7 +140,7 @@ pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
                 -ctx.gekko.read_ps1(instr.rb()),
             );
         }
-        OP_PS_ABS => {
+        opcode::PS_ABS => {
             ps_write(
                 ctx,
                 &instr,
@@ -149,7 +148,7 @@ pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
                 ctx.gekko.read_ps1(instr.rb()).abs(),
             );
         }
-        OP_PS_NABS => {
+        opcode::PS_NABS => {
             ps_write(
                 ctx,
                 &instr,
@@ -157,7 +156,7 @@ pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
                 -ctx.gekko.read_ps1(instr.rb()).abs(),
             );
         }
-        OP_PS_MERGE00 => {
+        opcode::PS_MERGE00 => {
             ps_write(
                 ctx,
                 &instr,
@@ -165,7 +164,7 @@ pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
                 ctx.gekko.read_fpr(instr.rb()),
             );
         }
-        OP_PS_MERGE01 => {
+        opcode::PS_MERGE01 => {
             ps_write(
                 ctx,
                 &instr,
@@ -173,7 +172,7 @@ pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
                 ctx.gekko.read_ps1(instr.rb()),
             );
         }
-        OP_PS_MERGE10 => {
+        opcode::PS_MERGE10 => {
             ps_write(
                 ctx,
                 &instr,
@@ -181,7 +180,7 @@ pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
                 ctx.gekko.read_fpr(instr.rb()),
             );
         }
-        OP_PS_MERGE11 => {
+        opcode::PS_MERGE11 => {
             ps_write(
                 ctx,
                 &instr,
@@ -189,7 +188,7 @@ pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
                 ctx.gekko.read_ps1(instr.rb()),
             );
         }
-        OP_PS_SEL => {
+        opcode::PS_SEL => {
             let ps0 = if ctx.gekko.read_fpr(instr.ra()) >= 0.0 {
                 ctx.gekko.read_fpr(instr.fc())
             } else {
@@ -202,22 +201,22 @@ pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
             };
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_CMPU0 | OP_PS_CMPO0 => {
+        opcode::PS_CMPU0 | opcode::PS_CMPO0 => {
             let fa = ctx.gekko.read_fpr(instr.ra());
             let fb = ctx.gekko.read_fpr(instr.rb());
             ctx.gekko.cr.set_field(instr.crfd(), fp_compare(fa, fb));
         }
-        OP_PS_CMPU1 | OP_PS_CMPO1 => {
+        opcode::PS_CMPU1 | opcode::PS_CMPO1 => {
             let fa = ctx.gekko.read_ps1(instr.ra());
             let fb = ctx.gekko.read_ps1(instr.rb());
             ctx.gekko.cr.set_field(instr.crfd(), fp_compare(fa, fb));
         }
-        OP_PS_RES => {
+        opcode::PS_RES => {
             let ps0 = (1.0f32 / ctx.gekko.read_fpr(instr.rb()) as f32) as f64;
             let ps1 = (1.0f32 / ctx.gekko.read_ps1(instr.rb()) as f32) as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
-        OP_PS_RSQRTE => {
+        opcode::PS_RSQRTE => {
             let ps0 = (1.0f32 / (ctx.gekko.read_fpr(instr.rb()) as f32).sqrt()) as f64;
             let ps1 = (1.0f32 / (ctx.gekko.read_ps1(instr.rb()) as f32).sqrt()) as f64;
             ps_write(ctx, &instr, ps0, ps1);
@@ -240,12 +239,12 @@ fn ps_write<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: &Instructio
 #[inline(always)]
 fn fp_compare(a: f64, b: f64) -> ConditionField {
     if a.is_nan() || b.is_nan() {
-        ConditionField::new().with_so(true)
+        ConditionField::zeroed().with_so(true)
     } else if a < b {
-        ConditionField::new().with_lt(true)
+        ConditionField::zeroed().with_lt(true)
     } else if a > b {
-        ConditionField::new().with_gt(true)
+        ConditionField::zeroed().with_gt(true)
     } else {
-        ConditionField::new().with_eq(true)
+        ConditionField::zeroed().with_eq(true)
     }
 }

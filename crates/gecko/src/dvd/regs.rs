@@ -1,7 +1,6 @@
 use crate::dvd;
 use crate::mmio::traits::{MmioAccess, WriteMask};
 use crate::system::{System, SystemId};
-use chapa::BitEnum;
 
 // 0xCC006000  4  R/W  DISR - DI Status Register
 
@@ -190,15 +189,19 @@ crate::mmio_default_access!(DiDmaLengthRegister => System.di.dma_length);
 
 // 0xCC00601C  4  R/W  DICR - DI Control Register
 
-#[derive(BitEnum, Debug, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum TransferMode {
     Immediate = 0,
+    #[fallback]
     Dma = 1,
 }
 
-#[derive(BitEnum, Debug, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum AccessMode {
     Read = 0,
+    #[fallback]
     Write = 1,
 }
 

@@ -444,8 +444,8 @@ impl McpServer {
         for i in 0..count {
             let addr = args.addr.wrapping_add(i.wrapping_mul(4));
             let raw = read_u32(backend, addr, virt)?;
-            let text = disasm::gekko::GekkoInstruction::decode(&raw.to_be_bytes())
-                .map(|(insn, _)| insn.to_string())
+            let text = disasm::decode_gekko(raw)
+                .map(|insn| insn.to_string())
                 .unwrap_or_else(|| format!(".word {:#010X}", raw));
             lines.push(DisasmLine { addr, raw, text });
         }

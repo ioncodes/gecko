@@ -7,7 +7,7 @@ use cranelift_jit::JITModule;
 use cranelift_module::Module;
 use rustc_hash::FxHashMap;
 
-use crate::gekko::instruction::Instruction;
+use crate::gekko::instruction::{Instruction, opcode};
 use crate::gekko::jit::block::{BlockSpec, TermKind};
 use crate::gekko::jit::idle::{self, IdleClass};
 use crate::gekko::jit::{BlockEntry, ExternFuncs, abi};
@@ -1227,7 +1227,7 @@ pub(crate) fn emit_b<const SYSTEM: SystemId>(
     let target: u32 = if instr.aa() {
         instr.li() as u32
     } else {
-        pc.wrapping_add_signed(instr.li())
+        pc.wrapping_add_signed(instr.li() as i32)
     };
     if instr.lk() {
         let lr_val = builder.ins().iconst(types::I32, pc.wrapping_add(4) as i64);
@@ -1257,7 +1257,7 @@ pub(crate) fn emit_bc_with_chain<const SYSTEM: SystemId>(
     let taken_target: u32 = if instr.aa() {
         instr.bd() as u32
     } else {
-        pc.wrapping_add_signed(instr.bd())
+        pc.wrapping_add_signed(instr.bd() as i32)
     };
     let fall_target: u32 = pc.wrapping_add(4);
 
@@ -1380,7 +1380,7 @@ pub(crate) fn emit_bc<const SYSTEM: SystemId>(
     let target: u32 = if instr.aa() {
         instr.bd() as u32
     } else {
-        pc.wrapping_add_signed(instr.bd())
+        pc.wrapping_add_signed(instr.bd() as i32)
     };
     let target_v = builder.ins().iconst(types::I32, target as i64);
     let fall_v = builder.ins().iconst(types::I32, pc.wrapping_add(4) as i64);
@@ -1971,17 +1971,16 @@ pub(crate) enum LogicalOp {
 
 fn pointer_iter_loop_cycles_per_iter(instrs: &[u32]) -> i64 {
     use crate::gekko::cycles::{DEFAULT_CYCLES, cycles_for_op};
-    use crate::gekko::lut::{OP_DCBA, OP_DCBF, OP_DCBI, OP_DCBST, OP_DCBT, OP_DCBTST, OP_ICBI};
 
     let cache = instrs.first().copied().map(Instruction).map(|i| i.xo10()).unwrap_or(0);
     let cache_op = match cache {
-        86 => OP_DCBF,
-        470 => OP_DCBI,
-        54 => OP_DCBST,
-        278 => OP_DCBT,
-        246 => OP_DCBTST,
-        982 => OP_ICBI,
-        758 => OP_DCBA,
+        86 => opcode::DCBF,
+        470 => opcode::DCBI,
+        54 => opcode::DCBST,
+        278 => opcode::DCBT,
+        246 => opcode::DCBTST,
+        982 => opcode::ICBI,
+        758 => opcode::DCBA,
         _ => return 3 * DEFAULT_CYCLES,
     };
 
@@ -1990,22 +1989,21 @@ fn pointer_iter_loop_cycles_per_iter(instrs: &[u32]) -> i64 {
 
 fn terminator_op_cycles(terminator: TermKind, instr: Instruction) -> i64 {
     use crate::gekko::cycles::cycles_for_op;
-    use crate::gekko::lut::{OP_BCCTRX, OP_BCLRX, OP_BCX, OP_BX, OP_ISYNC, OP_MTMSR, OP_MTSPR, OP_RFI, OP_SC};
     let op = match terminator {
-        TermKind::Branch => OP_BX,
-        TermKind::BranchCond => OP_BCX,
+        TermKind::Branch => opcode::BX,
+        TermKind::BranchCond => opcode::BCX,
         TermKind::BranchToReg => {
             if instr.xo10() == 16 {
-                OP_BCLRX
+                opcode::BCLRX
             } else {
-                OP_BCCTRX
+                opcode::BCCTRX
             }
         }
-        TermKind::SystemCall => OP_SC,
-        TermKind::Rfi => OP_RFI,
-        TermKind::Mtmsr => OP_MTMSR,
-        TermKind::Mtspr => OP_MTSPR,
-        TermKind::Isync => OP_ISYNC,
+        TermKind::SystemCall => opcode::SC,
+        TermKind::Rfi => opcode::RFI,
+        TermKind::Mtmsr => opcode::MTMSR,
+        TermKind::Mtspr => opcode::MTSPR,
+        TermKind::Isync => opcode::ISYNC,
         TermKind::LengthCap => return crate::gekko::cycles::DEFAULT_CYCLES,
     };
     cycles_for_op(op)
@@ -2044,12 +2042,12 @@ fn terminator_static_taken_pc(spec: &BlockSpec) -> Option<u32> {
         TermKind::Branch => Some(if instr.aa() {
             instr.li() as u32
         } else {
-            pc.wrapping_add_signed(instr.li())
+            pc.wrapping_add_signed(instr.li() as i32)
         }),
         TermKind::BranchCond => Some(if instr.aa() {
             instr.bd() as u32
         } else {
-            pc.wrapping_add_signed(instr.bd())
+            pc.wrapping_add_signed(instr.bd() as i32)
         }),
         TermKind::LengthCap => Some(spec.end_pc()),
         _ => None,
@@ -2756,7 +2754,7 @@ pub(crate) fn emit_psq_x<const SYSTEM: SystemId>(
     let b = gpr_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
     let ea = builder.ins().iadd(base, b);
 
-    let easy = emit_gqr_type_zero_check::<SYSTEM>(builder, ctx_ptr, local, instr.i_22_24(), store);
+    let easy = emit_gqr_type_zero_check::<SYSTEM>(builder, ctx_ptr, local, instr.psq_ix(), store);
     let fast_block = builder.create_block();
     let slow_block = builder.create_block();
     let merge = builder.create_block();
@@ -2765,14 +2763,14 @@ pub(crate) fn emit_psq_x<const SYSTEM: SystemId>(
     builder.switch_to_block(fast_block);
     builder.seal_block(fast_block);
     if store {
-        if instr.w_21_21() {
+        if instr.psq_wx() {
             let ps0 = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.rd());
             emit_write_f32::<SYSTEM>(builder, ctx_ptr, ea, ps0, local.write_f32, local.cause_smc_write);
         } else {
             let pair = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.rd());
             emit_write_ps_pair::<SYSTEM>(builder, ctx_ptr, ea, pair, local.write_f32, local.cause_smc_write);
         }
-    } else if instr.w_21_21() {
+    } else if instr.psq_wx() {
         let ps0 = emit_read_f32::<SYSTEM>(builder, ctx_ptr, ea, local.read_f32);
         let one = builder.ins().f64const(1.0);
         let pair = build_pair(builder, ps0, one);
@@ -2791,8 +2789,8 @@ pub(crate) fn emit_psq_x<const SYSTEM: SystemId>(
             ctx_ptr,
             ea,
             instr.rd(),
-            instr.w_21_21(),
-            instr.i_22_24(),
+            instr.psq_wx(),
+            instr.psq_ix(),
             merge,
             local,
         );
@@ -2802,8 +2800,8 @@ pub(crate) fn emit_psq_x<const SYSTEM: SystemId>(
             ctx_ptr,
             ea,
             instr.rd(),
-            instr.w_21_21(),
-            instr.i_22_24(),
+            instr.psq_wx(),
+            instr.psq_ix(),
             merge,
             local,
         );
@@ -3509,9 +3507,9 @@ pub(crate) fn emit_psq_l<const SYSTEM: SystemId>(
     update: bool,
 ) {
     let base = gpr_load_or_zero::<SYSTEM>(builder, ctx_ptr, instr.ra());
-    let ea = builder.ins().iadd_imm(base, instr.d_20_31() as i64);
+    let ea = builder.ins().iadd_imm(base, instr.disp_psq() as i64);
 
-    let easy = emit_gqr_type_zero_check::<SYSTEM>(builder, ctx_ptr, local, instr.i_17_19(), false);
+    let easy = emit_gqr_type_zero_check::<SYSTEM>(builder, ctx_ptr, local, instr.psq_i(), false);
 
     let fast_block = builder.create_block();
     let slow_block = builder.create_block();
@@ -3520,7 +3518,7 @@ pub(crate) fn emit_psq_l<const SYSTEM: SystemId>(
 
     builder.switch_to_block(fast_block);
     builder.seal_block(fast_block);
-    if instr.w_16_16() {
+    if instr.psq_w() {
         let ps0 = emit_read_f32::<SYSTEM>(builder, ctx_ptr, ea, local.read_f32);
         let one = builder.ins().f64const(1.0);
         let pair = build_pair(builder, ps0, one);
@@ -3540,8 +3538,8 @@ pub(crate) fn emit_psq_l<const SYSTEM: SystemId>(
         ctx_ptr,
         ea,
         instr.rd(),
-        instr.w_16_16(),
-        instr.i_17_19(),
+        instr.psq_w(),
+        instr.psq_i(),
         merge,
         local,
     );
@@ -3564,9 +3562,9 @@ pub(crate) fn emit_psq_st<const SYSTEM: SystemId>(
     update: bool,
 ) {
     let base = gpr_load_or_zero::<SYSTEM>(builder, ctx_ptr, instr.ra());
-    let ea = builder.ins().iadd_imm(base, instr.d_20_31() as i64);
+    let ea = builder.ins().iadd_imm(base, instr.disp_psq() as i64);
 
-    let easy = emit_gqr_type_zero_check::<SYSTEM>(builder, ctx_ptr, local, instr.i_17_19(), true);
+    let easy = emit_gqr_type_zero_check::<SYSTEM>(builder, ctx_ptr, local, instr.psq_i(), true);
 
     let fast_block = builder.create_block();
     let slow_block = builder.create_block();
@@ -3575,7 +3573,7 @@ pub(crate) fn emit_psq_st<const SYSTEM: SystemId>(
 
     builder.switch_to_block(fast_block);
     builder.seal_block(fast_block);
-    if instr.w_16_16() {
+    if instr.psq_w() {
         let ps0 = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.rs());
         emit_write_f32::<SYSTEM>(builder, ctx_ptr, ea, ps0, local.write_f32, local.cause_smc_write);
     } else {
@@ -3593,8 +3591,8 @@ pub(crate) fn emit_psq_st<const SYSTEM: SystemId>(
         ctx_ptr,
         ea,
         instr.rs(),
-        instr.w_16_16(),
-        instr.i_17_19(),
+        instr.psq_w(),
+        instr.psq_i(),
         merge,
         local,
     );
@@ -4111,15 +4109,13 @@ pub(crate) fn emit_write_ps_pair<const SYSTEM: SystemId>(
     builder.seal_block(merge);
 }
 
-pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
+pub(crate) fn emit_ps_arith<const OP: usize, const SYSTEM: SystemId>(
     builder: &mut FunctionBuilder,
     ctx_ptr: Value,
     instr: Instruction,
 ) -> bool {
-    use crate::gekko::jit::lut;
-
     match OP {
-        lut::OP_PS_ADD => {
+        opcode::PS_ADD => {
             let a = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let b = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let s = builder.ins().fadd(a, b);
@@ -4127,7 +4123,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             true
         }
-        lut::OP_PS_SUB => {
+        opcode::PS_SUB => {
             let a = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let b = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let s = builder.ins().fsub(a, b);
@@ -4135,7 +4131,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             true
         }
-        lut::OP_PS_MUL => {
+        opcode::PS_MUL => {
             let a = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let c = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.fc());
             let c25 = pair_round_frc(builder, c);
@@ -4144,7 +4140,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             true
         }
-        lut::OP_PS_DIV => {
+        opcode::PS_DIV => {
             let a = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let b = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let q = builder.ins().fdiv(a, b);
@@ -4152,7 +4148,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             true
         }
-        lut::OP_PS_MADD => {
+        opcode::PS_MADD => {
             let a = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let c = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.fc());
             let b = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
@@ -4162,7 +4158,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             true
         }
-        lut::OP_PS_MSUB => {
+        opcode::PS_MSUB => {
             let a = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let c = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.fc());
             let b = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
@@ -4173,7 +4169,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             true
         }
-        lut::OP_PS_NMADD => {
+        opcode::PS_NMADD => {
             let a = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let c = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.fc());
             let b = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
@@ -4184,7 +4180,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), n);
             true
         }
-        lut::OP_PS_NMSUB => {
+        opcode::PS_NMSUB => {
             let a = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let c = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.fc());
             let b = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
@@ -4196,7 +4192,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), n);
             true
         }
-        lut::OP_PS_MULS0 => {
+        opcode::PS_MULS0 => {
             let c = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.fc());
             let c25 = round_frc_value(builder, c);
             let cs = builder.ins().splat(types::F64X2, c25);
@@ -4206,7 +4202,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             true
         }
-        lut::OP_PS_MULS1 => {
+        opcode::PS_MULS1 => {
             let c = ps1_load::<SYSTEM>(builder, ctx_ptr, instr.fc());
             let c25 = round_frc_value(builder, c);
             let cs = builder.ins().splat(types::F64X2, c25);
@@ -4216,7 +4212,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             true
         }
-        lut::OP_PS_MADDS0 => {
+        opcode::PS_MADDS0 => {
             let c = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.fc());
             let c25 = round_frc_value(builder, c);
             let cs = builder.ins().splat(types::F64X2, c25);
@@ -4227,7 +4223,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             true
         }
-        lut::OP_PS_MADDS1 => {
+        opcode::PS_MADDS1 => {
             let c = ps1_load::<SYSTEM>(builder, ctx_ptr, instr.fc());
             let c25 = round_frc_value(builder, c);
             let cs = builder.ins().splat(types::F64X2, c25);
@@ -4238,7 +4234,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             true
         }
-        lut::OP_PS_SUM0 => {
+        opcode::PS_SUM0 => {
             let a0 = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let b1 = ps1_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let s = builder.ins().fadd(a0, b1);
@@ -4247,7 +4243,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             ps_write::<SYSTEM>(builder, ctx_ptr, instr.rd(), r0, c1);
             true
         }
-        lut::OP_PS_SUM1 => {
+        opcode::PS_SUM1 => {
             let c0 = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.fc());
             let a0 = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let b1 = ps1_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
@@ -4256,7 +4252,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             ps_write::<SYSTEM>(builder, ctx_ptr, instr.rd(), c0, r1);
             true
         }
-        lut::OP_PS_SEL => {
+        opcode::PS_SEL => {
             use cranelift_codegen::ir::condcodes::FloatCC;
 
             let zero = builder.ins().f64const(0.0);
@@ -4269,7 +4265,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             true
         }
-        lut::OP_PS_RES => {
+        opcode::PS_RES => {
             let b = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let b32 = builder.ins().fvdemote(b);
             let one = builder.ins().f32const(1.0);
@@ -4279,7 +4275,7 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             true
         }
-        lut::OP_PS_RSQRTE => {
+        opcode::PS_RSQRTE => {
             let b = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let b32 = builder.ins().fvdemote(b);
             let s = builder.ins().sqrt(b32);
@@ -4290,64 +4286,64 @@ pub(crate) fn emit_ps_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             true
         }
-        lut::OP_PS_MR => {
+        opcode::PS_MR => {
             let v = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), v);
             true
         }
-        lut::OP_PS_NEG => {
+        opcode::PS_NEG => {
             let v = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let n = builder.ins().fneg(v);
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), n);
             true
         }
-        lut::OP_PS_ABS => {
+        opcode::PS_ABS => {
             let v = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let a = builder.ins().fabs(v);
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), a);
             true
         }
-        lut::OP_PS_NABS => {
+        opcode::PS_NABS => {
             let v = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let a = builder.ins().fabs(v);
             let n = builder.ins().fneg(a);
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), n);
             true
         }
-        lut::OP_PS_MERGE00 => {
+        opcode::PS_MERGE00 => {
             let a = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let b0 = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let v = builder.ins().insertlane(a, b0, 1);
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), v);
             true
         }
-        lut::OP_PS_MERGE01 => {
+        opcode::PS_MERGE01 => {
             let a = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let b1 = ps1_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let v = builder.ins().insertlane(a, b1, 1);
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), v);
             true
         }
-        lut::OP_PS_MERGE10 => {
+        opcode::PS_MERGE10 => {
             let p0 = ps1_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let p1 = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             ps_write::<SYSTEM>(builder, ctx_ptr, instr.rd(), p0, p1);
             true
         }
-        lut::OP_PS_MERGE11 => {
+        opcode::PS_MERGE11 => {
             let b = fpr_pair_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let a1 = ps1_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let v = builder.ins().insertlane(b, a1, 0);
             fpr_pair_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), v);
             true
         }
-        lut::OP_PS_CMPU0 | lut::OP_PS_CMPO0 => {
+        opcode::PS_CMPU0 | opcode::PS_CMPO0 => {
             let a = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let b = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             emit_fp_compare::<SYSTEM>(builder, ctx_ptr, instr.crfd(), a, b);
             true
         }
-        lut::OP_PS_CMPU1 | lut::OP_PS_CMPO1 => {
+        opcode::PS_CMPU1 | opcode::PS_CMPO1 => {
             let a = ps1_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let b = ps1_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             emit_fp_compare::<SYSTEM>(builder, ctx_ptr, instr.crfd(), a, b);
@@ -4392,29 +4388,27 @@ pub(crate) fn emit_fp_compare<const SYSTEM: SystemId>(
     cr_set_field::<SYSTEM>(builder, ctx_ptr, crfd, nibble);
 }
 
-pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
+pub(crate) fn emit_fp_arith<const OP: usize, const SYSTEM: SystemId>(
     builder: &mut FunctionBuilder,
     ctx_ptr: Value,
     instr: Instruction,
 ) -> bool {
-    use crate::gekko::jit::lut;
-
     let single = matches!(
         OP,
-        lut::OP_FADDSX
-            | lut::OP_FSUBSX
-            | lut::OP_FMULSX
-            | lut::OP_FDIVSX
-            | lut::OP_FMADDSX
-            | lut::OP_FMSUBSX
-            | lut::OP_FNMADDSX
-            | lut::OP_FNMSUBSX
-            | lut::OP_FSQRTSX
-            | lut::OP_FRESX
+        opcode::FADDSX
+            | opcode::FSUBSX
+            | opcode::FMULSX
+            | opcode::FDIVSX
+            | opcode::FMADDSX
+            | opcode::FMSUBSX
+            | opcode::FNMADDSX
+            | opcode::FNMSUBSX
+            | opcode::FSQRTSX
+            | opcode::FRESX
     );
 
     match OP {
-        lut::OP_FADDSX | lut::OP_FADDX => {
+        opcode::FADDSX | opcode::FADDX => {
             emit_fp_binop::<SYSTEM>(
                 builder,
                 ctx_ptr,
@@ -4426,7 +4420,7 @@ pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
             );
             return true;
         }
-        lut::OP_FSUBSX | lut::OP_FSUBX => {
+        opcode::FSUBSX | opcode::FSUBX => {
             emit_fp_binop::<SYSTEM>(
                 builder,
                 ctx_ptr,
@@ -4438,7 +4432,7 @@ pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
             );
             return true;
         }
-        lut::OP_FMULSX => {
+        opcode::FMULSX => {
             let a = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let c = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.fc());
             let c25 = round_frc_value(builder, c);
@@ -4447,7 +4441,7 @@ pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_store_paired::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             return true;
         }
-        lut::OP_FMULX => {
+        opcode::FMULX => {
             emit_fp_binop::<SYSTEM>(
                 builder,
                 ctx_ptr,
@@ -4459,7 +4453,7 @@ pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
             );
             return true;
         }
-        lut::OP_FDIVSX | lut::OP_FDIVX => {
+        opcode::FDIVSX | opcode::FDIVX => {
             emit_fp_binop::<SYSTEM>(
                 builder,
                 ctx_ptr,
@@ -4471,21 +4465,21 @@ pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
             );
             return true;
         }
-        lut::OP_FMADDSX
-        | lut::OP_FMADDX
-        | lut::OP_FMSUBSX
-        | lut::OP_FMSUBX
-        | lut::OP_FNMADDSX
-        | lut::OP_FNMADDX
-        | lut::OP_FNMSUBSX
-        | lut::OP_FNMSUBX => {
+        opcode::FMADDSX
+        | opcode::FMADDX
+        | opcode::FMSUBSX
+        | opcode::FMSUBX
+        | opcode::FNMADDSX
+        | opcode::FNMADDX
+        | opcode::FNMSUBSX
+        | opcode::FNMSUBX => {
             let is_add = matches!(
                 OP,
-                lut::OP_FMADDSX | lut::OP_FMADDX | lut::OP_FNMADDSX | lut::OP_FNMADDX
+                opcode::FMADDSX | opcode::FMADDX | opcode::FNMADDSX | opcode::FNMADDX
             );
             let neg = matches!(
                 OP,
-                lut::OP_FNMADDSX | lut::OP_FNMADDX | lut::OP_FNMSUBSX | lut::OP_FNMSUBX
+                opcode::FNMADDSX | opcode::FNMADDX | opcode::FNMSUBSX | opcode::FNMSUBX
             );
             let a = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let c = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.fc());
@@ -4505,7 +4499,7 @@ pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
             }
             return true;
         }
-        lut::OP_FSQRTSX | lut::OP_FSQRTX => {
+        opcode::FSQRTSX | opcode::FSQRTX => {
             let b = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let r = builder.ins().sqrt(b);
             let stored = if single { round_to_single(builder, r) } else { r };
@@ -4516,13 +4510,13 @@ pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
             }
             return true;
         }
-        lut::OP_FRESX => {
+        opcode::FRESX => {
             let b = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let r = f32_reciprocal(builder, b);
             fpr_store_paired::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             return true;
         }
-        lut::OP_FRSQRTEX => {
+        opcode::FRSQRTEX => {
             let b = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let s = builder.ins().sqrt(b);
             let one = builder.ins().f64const(1.0);
@@ -4530,7 +4524,7 @@ pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             return true;
         }
-        lut::OP_FSELX => {
+        opcode::FSELX => {
             use cranelift_codegen::ir::condcodes::FloatCC;
             let zero = builder.ins().f64const(0.0);
             let a = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
@@ -4541,37 +4535,37 @@ pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             return true;
         }
-        lut::OP_FMRX => {
+        opcode::FMRX => {
             let v = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             fpr_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), v);
             return true;
         }
-        lut::OP_FNEGX => {
+        opcode::FNEGX => {
             let v = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let r = builder.ins().fneg(v);
             fpr_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             return true;
         }
-        lut::OP_FABSX => {
+        opcode::FABSX => {
             let v = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let r = builder.ins().fabs(v);
             fpr_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             return true;
         }
-        lut::OP_FNABSX => {
+        opcode::FNABSX => {
             let v = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let a = builder.ins().fabs(v);
             let r = builder.ins().fneg(a);
             fpr_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             return true;
         }
-        lut::OP_FRSPX => {
+        opcode::FRSPX => {
             let v = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let r = round_to_single(builder, v);
             fpr_store_paired::<SYSTEM>(builder, ctx_ptr, instr.rd(), r);
             return true;
         }
-        lut::OP_FCTIWZX | lut::OP_FCTIWX => {
+        opcode::FCTIWZX | opcode::FCTIWX => {
             let v = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             let i = builder.ins().fcvt_to_sint_sat(types::I32, v);
             let i64v = builder.ins().uextend(types::I64, i);
@@ -4579,7 +4573,7 @@ pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
             fpr_store::<SYSTEM>(builder, ctx_ptr, instr.rd(), f);
             return true;
         }
-        lut::OP_MTFSB1X => {
+        opcode::MTFSB1X => {
             const FPSCR_ANY_X: u32 = 0x1FF8_0700;
             let bit_pos = 31 - (instr.crbd() as u32);
             let bit_value = 1u32 << bit_pos;
@@ -4600,7 +4594,7 @@ pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
             }
             true
         }
-        lut::OP_MTFSB0X => {
+        opcode::MTFSB0X => {
             let bit_pos = 31 - (instr.crbd() as u32);
             let off = abi::fpscr_offset::<SYSTEM>() as i32;
             let cur = builder.ins().load(types::I32, vmctx_flags(), ctx_ptr, off);
@@ -4612,7 +4606,7 @@ pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
             }
             true
         }
-        lut::OP_MTFSFIX => {
+        opcode::MTFSFIX => {
             let dst_shift = 28 - 4 * (instr.crfd() as u32);
             let off = abi::fpscr_offset::<SYSTEM>() as i32;
             let cur = builder.ins().load(types::I32, vmctx_flags(), ctx_ptr, off);
@@ -4625,7 +4619,7 @@ pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
             }
             true
         }
-        lut::OP_MFFSX => {
+        opcode::MFFSX => {
             let off = abi::fpscr_offset::<SYSTEM>() as i32;
             let cur = builder.ins().load(types::I32, vmctx_flags(), ctx_ptr, off);
             let cur_64 = builder.ins().uextend(types::I64, cur);
@@ -4637,7 +4631,7 @@ pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
             }
             true
         }
-        lut::OP_MTFSFX => {
+        opcode::MTFSFX => {
             let mut mask: u32 = 0;
             for i in 0..8 {
                 if (instr.fm() as u32) & (1 << (7 - i)) != 0 {
@@ -4659,13 +4653,13 @@ pub(crate) fn emit_fp_arith<const OP: u32, const SYSTEM: SystemId>(
             }
             true
         }
-        lut::OP_FCMPU | lut::OP_FCMPO => {
+        opcode::FCMPU | opcode::FCMPO => {
             let a = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.ra());
             let b = fpr_load::<SYSTEM>(builder, ctx_ptr, instr.rb());
             emit_fp_compare::<SYSTEM>(builder, ctx_ptr, instr.crfd(), a, b);
             true
         }
-        lut::OP_MCRFS => {
+        opcode::MCRFS => {
             let src_shift = (7 - (instr.crfs() as u32)) * 4;
             let dst_shift = 28 - 4 * (instr.crfd() as u32);
 

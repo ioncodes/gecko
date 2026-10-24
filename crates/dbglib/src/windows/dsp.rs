@@ -143,12 +143,11 @@ pub fn show_dsp(ctx: &Context, open: &mut bool, dsp: &Dsp) {
                             let mem = imem_slice(dsp, addr);
                             let Some(mem) = mem else { break };
 
-                            let (text, words) = match disasm::dsp::GcDspInstruction::decode(mem) {
-                                Some((insn, byte_len)) => (insn.to_string(), (byte_len / 2) as u16),
-                                None => {
-                                    let raw = u16::from_be_bytes([mem[0], mem[1]]);
-                                    (format!(".word {:#06X}", raw), 1)
-                                }
+                            let w0 = u16::from_be_bytes([mem[0], mem[1]]);
+                            let w1 = mem.get(2..4).map_or(0, |w| u16::from_be_bytes([w[0], w[1]]));
+                            let (text, words) = match disasm::decode_dsp(w0, w1) {
+                                Some((insn, words)) => (insn.to_string(), words),
+                                None => (format!(".word {:#06X}", w0), 1),
                             };
 
                             let is_pc = addr == dsp.registers.pc;

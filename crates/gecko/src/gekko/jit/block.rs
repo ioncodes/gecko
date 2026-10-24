@@ -93,7 +93,7 @@ fn extension_target(instr: Instruction, pc: u32) -> Option<u32> {
     let target = if instr.aa() {
         instr.li() as u32
     } else {
-        pc.wrapping_add_signed(instr.li())
+        pc.wrapping_add_signed(instr.li() as i32)
     };
     Some(target)
 }

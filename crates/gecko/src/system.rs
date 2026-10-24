@@ -263,6 +263,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         self.prepare_frame();
         while !self.vsync_pending {
             self.scheduler.refresh_deadline();
+            let start = self.scheduler.cycles;
             #[cfg(feature = "jit")]
             if self.execution_mode == ExecutionMode::Jit {
                 self.run_until_deadline_jit();
@@ -271,6 +272,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             }
             #[cfg(not(feature = "jit"))]
             self.run_until_deadline_interp();
+            self.starlet.run(self.scheduler.cycles - start);
             // Drain all events that are now due
             self.drain_events();
         }

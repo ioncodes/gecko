@@ -896,18 +896,18 @@ checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 
 [[package]]
 name = "chapa"
-version = "0.1.2"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "feb604f1f94b0e32df0dfdf3fdd5e0214c95e874e038d2e05b06efb83d1019dd"
+checksum = "d51c7b2001480e11ac51a275bea3bf73f81b2f6d43b92943160bfee91b1fd0b5"
 dependencies = [
  "chapa-macros",
 ]
 
 [[package]]
 name = "chapa-macros"
-version = "0.1.2"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "acae94a68db251cb0b4249c5627436faf9ec8f37c21fae63db4c2f995aaf45e4"
+checksum = "4a806f1491228a579393091fcbf29dfa04ea62be5ff5f31c963cc5a5f42a9ac6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -915,19 +915,39 @@ dependencies = [
 ]
 
 [[package]]
-name = "chipi-build"
-version = "0.9.1"
+name = "chipi-backend-rust"
+version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3272bc243a8f30942ec5e6efd9b5fd904e5f051c38d9053f485d35bff204383"
+checksum = "8c4bfc0c217b34e8fa01022c03548db3e478f50b503c0241e547dc95cca2f303"
 dependencies = [
  "chipi-core",
+ "chipi-syntax",
 ]
 
 [[package]]
 name = "chipi-core"
-version = "0.9.1"
+version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8f3df7969c229e288b63158f9aabaaaff2aebbab70d642ba8ca7b10b6216581"
+checksum = "17bb45f73b9193db0f00cf1cb38d7154d806410a322fdd2370534aa56072bf03"
+dependencies = [
+ "chipi-syntax",
+]
+
+[[package]]
+name = "chipi-macros"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b29f885bf9a4ffc8e584b98e61405aa16580456a5f7427dee356375f36c614af"
+dependencies = [
+ "chipi-backend-rust",
+ "chipi-core",
+]
+
+[[package]]
+name = "chipi-syntax"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b98197113e2a3345d3965f0d6bc3c9080721526f435730e2933d39707b88a3a"
 
 [[package]]
 name = "chrono"
@@ -1687,7 +1707,7 @@ dependencies = [
 name = "disasm"
 version = "0.1.0"
 dependencies = [
- "chipi-build",
+ "chipi-macros",
 ]
 
 [[package]]
@@ -2379,7 +2399,7 @@ dependencies = [
  "backtrace",
  "bytemuck",
  "chapa",
- "chipi-build",
+ "chipi-macros",
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-jit",

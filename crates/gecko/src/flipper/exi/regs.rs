@@ -1,5 +1,3 @@
-use chapa::BitEnum;
-
 use crate::flipper::exi;
 use crate::mmio::traits::{MmioAccess, MmioRegister, WriteMask};
 use crate::system::{System, SystemId};
@@ -41,11 +39,13 @@ fn write_csr<T: MmioRegister + Copy>(current: &mut T, new: T) {
 }
 
 /// Used for the RW field in EXI Control registers to specify transfer type
-#[derive(BitEnum, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(PartialEq, Eq)]
 pub enum TransferType {
     Read = 0b00,
     Write = 0b01,
     ReadAndWrite = 0b10,
+    #[fallback]
     Reserved = 0b11,
 }
 

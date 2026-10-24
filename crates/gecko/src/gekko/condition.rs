@@ -124,9 +124,9 @@ impl ConditionRegister {
     #[inline(always)]
     pub fn field_from_ord(ord: std::cmp::Ordering) -> ConditionField {
         match ord {
-            std::cmp::Ordering::Less => ConditionField::new().with_lt(true),
-            std::cmp::Ordering::Equal => ConditionField::new().with_eq(true),
-            std::cmp::Ordering::Greater => ConditionField::new().with_gt(true),
+            std::cmp::Ordering::Less => ConditionField::zeroed().with_lt(true),
+            std::cmp::Ordering::Equal => ConditionField::zeroed().with_eq(true),
+            std::cmp::Ordering::Greater => ConditionField::zeroed().with_gt(true),
         }
     }
 

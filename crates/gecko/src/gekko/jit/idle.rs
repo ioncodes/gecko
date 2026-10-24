@@ -69,7 +69,7 @@ fn classify_pointer_iter_loop(spec: &BlockSpec) -> Option<IdleClass> {
     let target = if i2.aa() {
         i2.bd() as u32
     } else {
-        branch_pc.wrapping_add_signed(i2.bd())
+        branch_pc.wrapping_add_signed(i2.bd() as i32)
     };
     if target != spec.start_pc {
         return None;
@@ -99,7 +99,7 @@ fn classify_branch_to_self(spec: &BlockSpec) -> Option<IdleClass> {
         return None;
     }
 
-    let li = instr.li();
+    let li = instr.li() as i32;
     let target = if instr.aa() {
         li as u32
     } else {
@@ -155,7 +155,7 @@ fn is_idle_loop_terminator(instr: crate::gekko::instruction::Instruction, branch
     let target = if instr.aa() {
         instr.bd() as u32
     } else {
-        branch_pc.wrapping_add_signed(instr.bd())
+        branch_pc.wrapping_add_signed(instr.bd() as i32)
     };
 
     target == block_start_pc

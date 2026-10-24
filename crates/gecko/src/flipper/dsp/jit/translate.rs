@@ -2,8 +2,7 @@ use cranelift_codegen::ir::{Function, InstBuilder, MemFlagsData, Type, Value, Va
 use cranelift_frontend::{FunctionBuilder, Variable};
 use cranelift_module::Module;
 
-use crate::flipper::dsp::instruction::{GcDspExt, Instruction};
-use crate::flipper::dsp::lut::*;
+use crate::flipper::dsp::instruction::{GcDspExt, Instruction, ext_opcode, opcode};
 use crate::system::SystemId;
 
 use super::abi;
@@ -1431,14 +1430,8 @@ impl<'a, 'b> TranslatorCtx<'a, 'b> {
 
 #[cold]
 #[inline(never)]
-pub fn invalid(_ctx: &mut TranslatorCtx, instr: Instruction) {
+pub fn invalid<const SYSTEM: SystemId>(_ctx: &mut TranslatorCtx, instr: Instruction) {
     panic!("DSP JIT translate: opcode {:#06x} hit invalid handler", instr.0);
-}
-
-#[cold]
-#[inline(never)]
-pub fn invalid_ext(_ctx: &mut TranslatorCtx, instr: GcDspExt) {
-    panic!("DSP JIT translate: ext opcode {:#04x} hit invalid_ext handler", instr.0);
 }
 
 #[inline(always)]
@@ -1455,15 +1448,15 @@ pub fn ext_mv<const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: GcDspExt) 
 pub fn ext_nop<const SYSTEM: SystemId>(_ctx: &mut TranslatorCtx, _instr: GcDspExt) {}
 
 #[inline(always)]
-pub fn control<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
+pub fn control<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
     match OP {
-        OP_NOP => {}
-        OP_HALT => {
+        opcode::NOP => {}
+        opcode::HALT => {
             let csr = ctx.load_csr();
             let updated = ctx.builder.ins().bor_imm(csr, 1i64 << 2);
             ctx.store_csr(updated);
         }
-        OP_IFCC => {
+        opcode::IFCC => {
             let cond_v = ctx.emit_eval_condition(instr.cond());
             let skip_block = ctx.builder.create_block();
             let end_block = ctx.builder.create_block();
@@ -1480,7 +1473,7 @@ pub fn control<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             ctx.builder.switch_to_block(end_block);
             ctx.builder.seal_block(end_block);
         }
-        OP_JCC => {
+        opcode::JCC => {
             let cond_v = ctx.emit_eval_condition(instr.cond());
             let take_block = ctx.builder.create_block();
             let end_block = ctx.builder.create_block();
@@ -1488,7 +1481,7 @@ pub fn control<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
 
             ctx.builder.switch_to_block(take_block);
             ctx.builder.seal_block(take_block);
-            let target = ctx.iconst16(instr.addr());
+            let target = ctx.iconst16(instr.imm16());
             let nia_off = abi::dsp_nia_offset_max() as i32;
             ctx.store_u16(target, nia_off);
             ctx.builder.ins().jump(end_block, &[]);
@@ -1496,7 +1489,7 @@ pub fn control<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             ctx.builder.switch_to_block(end_block);
             ctx.builder.seal_block(end_block);
         }
-        OP_CALLCC => {
+        opcode::CALLCC => {
             let cond_v = ctx.emit_eval_condition(instr.cond());
             let take_block = ctx.builder.create_block();
             let end_block = ctx.builder.create_block();
@@ -1508,7 +1501,7 @@ pub fn control<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let nia = ctx.load_u16(abi::dsp_nia_offset_max() as i32);
             ctx.emit_call_stack_push(nia);
 
-            let target = ctx.iconst16(instr.addr());
+            let target = ctx.iconst16(instr.imm16());
             ctx.store_u16(target, abi::dsp_nia_offset_max() as i32);
             ctx.builder.ins().jump(end_block, &[]);
 
@@ -1516,7 +1509,7 @@ pub fn control<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             ctx.builder.seal_block(end_block);
         }
 
-        OP_RETCC => {
+        opcode::RETCC => {
             let cond_v = ctx.emit_eval_condition(instr.cond());
             let take_block = ctx.builder.create_block();
             let end_block = ctx.builder.create_block();
@@ -1532,7 +1525,7 @@ pub fn control<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             ctx.builder.switch_to_block(end_block);
             ctx.builder.seal_block(end_block);
         }
-        OP_RTICC => {
+        opcode::RTICC => {
             let cond_v = ctx.emit_eval_condition(instr.cond());
             let take_block = ctx.builder.create_block();
             let end_block = ctx.builder.create_block();
@@ -1552,7 +1545,7 @@ pub fn control<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             ctx.builder.switch_to_block(end_block);
             ctx.builder.seal_block(end_block);
         }
-        OP_JRCC => {
+        opcode::JRCC => {
             let cond_v = ctx.emit_eval_condition(instr.cond());
             let take_block = ctx.builder.create_block();
             let end_block = ctx.builder.create_block();
@@ -1560,7 +1553,7 @@ pub fn control<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
 
             ctx.builder.switch_to_block(take_block);
             ctx.builder.seal_block(take_block);
-            let slot = instr.reg_8_10();
+            let slot = instr.reg3();
             let val = if let Some(v) = ctx.try_emit_reg_read(slot) {
                 v
             } else {
@@ -1573,7 +1566,7 @@ pub fn control<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             ctx.builder.switch_to_block(end_block);
             ctx.builder.seal_block(end_block);
         }
-        OP_CALLRCC => {
+        opcode::CALLRCC => {
             let cond_v = ctx.emit_eval_condition(instr.cond());
             let take_block = ctx.builder.create_block();
             let end_block = ctx.builder.create_block();
@@ -1582,7 +1575,7 @@ pub fn control<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             ctx.builder.switch_to_block(take_block);
             ctx.builder.seal_block(take_block);
 
-            let slot = instr.reg_8_10();
+            let slot = instr.reg3();
             let target = if let Some(v) = ctx.try_emit_reg_read(slot) {
                 v
             } else {
@@ -1602,18 +1595,18 @@ pub fn control<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
 }
 
 #[inline(always)]
-pub fn loops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
+pub fn loops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
     let natural_nia = ctx.pc.wrapping_add(ctx.size as u16);
     let (end_addr_p1, call_stack_val) = match OP {
-        OP_LOOP_REG | OP_LOOPI => (natural_nia.wrapping_add(1), natural_nia),
-        OP_BLOOP | OP_BLOOPI => (instr.addr().wrapping_add(1), natural_nia),
+        opcode::LOOP_REG | opcode::LOOPI => (natural_nia.wrapping_add(1), natural_nia),
+        opcode::BLOOP | opcode::BLOOPI => (instr.imm16().wrapping_add(1), natural_nia),
         _ => unreachable!("DSP JIT: unexpected loop OP"),
     };
 
     let counter = match OP {
-        OP_LOOPI | OP_BLOOPI => ctx.iconst16(instr.imm_8_15_u8() as u16),
-        OP_LOOP_REG | OP_BLOOP => {
-            let reg = instr.reg_11_15();
+        opcode::LOOPI | opcode::BLOOPI => ctx.iconst16(instr.imm8() as u16),
+        opcode::LOOP_REG | opcode::BLOOP => {
+            let reg = instr.r5();
             match ctx.try_emit_reg_read(reg) {
                 Some(v) => v,
                 None => {
@@ -1629,24 +1622,24 @@ pub fn loops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, ins
 }
 
 #[inline(always)]
-pub fn addr_reg<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
+pub fn addr_reg<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
     match OP {
-        OP_DAR => {
-            let d = instr.d_14_15();
+        opcode::DAR => {
+            let d = instr.arn();
             let new_ar = ctx.emit_dec_ar(d as u32);
             let new_ar16 = ctx.builder.ins().ireduce(types::I16, new_ar);
             let ar_off = (abi::dsp_ar_base_offset() + (d as usize) * 2) as i32;
             ctx.store_u16(new_ar16, ar_off);
         }
-        OP_IAR => {
-            let d = instr.d_14_15();
+        opcode::IAR => {
+            let d = instr.arn();
             let new_ar = ctx.emit_inc_ar(d as u32);
             let new_ar16 = ctx.builder.ins().ireduce(types::I16, new_ar);
             let ar_off = (abi::dsp_ar_base_offset() + (d as usize) * 2) as i32;
             ctx.store_u16(new_ar16, ar_off);
         }
-        OP_SUBARN => {
-            let d = instr.d_14_15();
+        opcode::SUBARN => {
+            let d = instr.arn();
             let ix_off = (abi::dsp_ix_base_offset() + (d as usize) * 2) as i32;
             let ix = ctx.load_u16(ix_off);
             let new_ar = ctx.emit_decrease_ar_ix(d as u32, ix);
@@ -1654,9 +1647,9 @@ pub fn addr_reg<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
             let ar_off = (abi::dsp_ar_base_offset() + (d as usize) * 2) as i32;
             ctx.store_u16(new_ar16, ar_off);
         }
-        OP_ADDARN => {
-            let s = instr.s_12_13();
-            let d = instr.d_14_15();
+        opcode::ADDARN => {
+            let s = instr.ix2();
+            let d = instr.arn();
             let ix_off = (abi::dsp_ix_base_offset() + (s as usize) * 2) as i32;
             let ix = ctx.load_u16(ix_off);
             let new_ar = ctx.emit_increase_ar(d as u32, ix);
@@ -1669,11 +1662,11 @@ pub fn addr_reg<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
 }
 
 #[inline(always)]
-pub fn load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
+pub fn load_store<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
     match OP {
-        OP_LRI => {
-            let dst = instr.d_11_15();
-            let imm = instr.imm_16_31();
+        opcode::LRI => {
+            let dst = instr.r5();
+            let imm = instr.imm16();
             let v = ctx.iconst16(imm);
 
             if dst == 30 || dst == 31 {
@@ -1682,9 +1675,9 @@ pub fn load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx
                 ctx.emit_write_reg(dst, v);
             }
         }
-        OP_MRR => {
-            let src = instr.src();
-            let dst = instr.dst();
+        opcode::MRR => {
+            let src = instr.r5();
+            let dst = instr.rdst();
             let v = ctx.emit_read_reg(src);
 
             if dst == 30 || dst == 31 {
@@ -1693,9 +1686,9 @@ pub fn load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx
                 ctx.emit_write_reg(dst, v);
             }
         }
-        OP_LR => {
-            let dst = instr.d_11_15();
-            let imm = instr.imm_16_31();
+        opcode::LR => {
+            let dst = instr.r5();
+            let imm = instr.imm16();
             let addr = ctx.builder.ins().iconst(types::I32, imm as i64);
             let val_u32 = ctx.emit_read_dmem(addr);
             let val = ctx.builder.ins().ireduce(types::I16, val_u32);
@@ -1706,31 +1699,31 @@ pub fn load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx
                 ctx.emit_write_reg(dst, val);
             }
         }
-        OP_SR => {
-            let src = instr.d_11_15();
+        opcode::SR => {
+            let src = instr.r5();
             let v = ctx.emit_read_reg(src);
-            let imm = instr.imm_16_31();
+            let imm = instr.imm16();
             let addr = ctx.builder.ins().iconst(types::I32, imm as i64);
             let v_u32 = ctx.builder.ins().uextend(types::I32, v);
             ctx.emit_write_dmem(addr, v_u32);
         }
-        OP_SI => {
-            let addr_low = instr.mem_8_15_u16();
+        opcode::SI => {
+            let addr_low = instr.mem() as u16;
             let addr = (0xFF00u32 | (addr_low as u32)) as i64;
             let addr_v = ctx.builder.ins().iconst(types::I32, addr);
-            let val = ctx.builder.ins().iconst(types::I32, instr.imm_16_31() as i64);
+            let val = ctx.builder.ins().iconst(types::I32, instr.imm16() as i64);
             ctx.emit_write_dmem(addr_v, val);
         }
-        OP_LRR | OP_LRRD | OP_LRRI | OP_LRRN => {
-            let s = instr.s_9_10();
-            let dst = instr.d_11_15();
+        opcode::LRR | opcode::LRRD | opcode::LRRI | opcode::LRRN => {
+            let s = instr.ar2();
+            let dst = instr.r5();
             let ar_off = (abi::dsp_ar_base_offset() + (s as usize) * 2) as i32;
             let ar_u16 = ctx.load_u16(ar_off);
             let addr = ctx.builder.ins().uextend(types::I32, ar_u16);
             let new_ar_i32: Option<Value> = match OP {
-                OP_LRRD => Some(ctx.emit_dec_ar(s as u32)),
-                OP_LRRI => Some(ctx.emit_inc_ar(s as u32)),
-                OP_LRRN => {
+                opcode::LRRD => Some(ctx.emit_dec_ar(s as u32)),
+                opcode::LRRI => Some(ctx.emit_inc_ar(s as u32)),
+                opcode::LRRN => {
                     let ix_off = (abi::dsp_ix_base_offset() + (s as usize) * 2) as i32;
                     let ix = ctx.load_u16(ix_off);
                     Some(ctx.emit_increase_ar(s as u32, ix))
@@ -1753,14 +1746,14 @@ pub fn load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx
                 }
             }
         }
-        OP_SRR | OP_SRRD | OP_SRRI | OP_SRRN => {
-            let ar_idx = instr.s_9_10();
-            let src = instr.d_11_15();
+        opcode::SRR | opcode::SRRD | opcode::SRRI | opcode::SRRN => {
+            let ar_idx = instr.ar2();
+            let src = instr.r5();
             let v = ctx.emit_read_reg(src);
             let new_ar_i32: Option<Value> = match OP {
-                OP_SRRD => Some(ctx.emit_dec_ar(ar_idx as u32)),
-                OP_SRRI => Some(ctx.emit_inc_ar(ar_idx as u32)),
-                OP_SRRN => {
+                opcode::SRRD => Some(ctx.emit_dec_ar(ar_idx as u32)),
+                opcode::SRRI => Some(ctx.emit_inc_ar(ar_idx as u32)),
+                opcode::SRRN => {
                     let ix_off = (abi::dsp_ix_base_offset() + (ar_idx as usize) * 2) as i32;
                     let ix = ctx.load_u16(ix_off);
                     Some(ctx.emit_increase_ar(ar_idx as u32, ix))
@@ -1779,9 +1772,9 @@ pub fn load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx
                 ctx.store_u16(ar_v16, ar_off);
             }
         }
-        OP_LRS => {
-            let dst = 24u8 + instr.reg_5_7();
-            let mem_low = instr.mem_8_15_u16();
+        opcode::LRS => {
+            let dst = 24u8 + instr.acsel3();
+            let mem_low = instr.mem() as u16;
             let cfg = ctx.load_u16(abi::dsp_config_offset() as i32);
             let cfg_shl = ctx.builder.ins().ishl_imm(cfg, 8);
             let addr_u16 = ctx.builder.ins().bor_imm(cfg_shl, mem_low as i64);
@@ -1795,10 +1788,10 @@ pub fn load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx
                 ctx.try_emit_reg_write(dst, val);
             }
         }
-        OP_SRS => {
-            let src = 28u8 + instr.reg_6_7();
+        opcode::SRS => {
+            let src = 28u8 + instr.acsel2();
             let v = ctx.emit_read_reg(src);
-            let mem_low = instr.mem_8_15_u16();
+            let mem_low = instr.mem() as u16;
 
             let cfg = ctx.load_u16(abi::dsp_config_offset() as i32);
             let cfg_shl = ctx.builder.ins().ishl_imm(cfg, 8);
@@ -1807,10 +1800,10 @@ pub fn load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx
             let v_u32 = ctx.builder.ins().uextend(types::I32, v);
             ctx.emit_write_dmem(addr, v_u32);
         }
-        OP_SRSH => {
-            let src = if instr.s_7_7() != 0 { 17u8 } else { 16u8 };
+        opcode::SRSH => {
+            let src = if instr.b7() != 0 { 17u8 } else { 16u8 };
             let v = ctx.try_emit_reg_read(src).expect("AC*H is simple");
-            let mem_low = instr.mem_8_15_u16();
+            let mem_low = instr.mem() as u16;
 
             let cfg = ctx.load_u16(abi::dsp_config_offset() as i32);
             let cfg_shl = ctx.builder.ins().ishl_imm(cfg, 8);
@@ -1819,16 +1812,16 @@ pub fn load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx
             let v_u32 = ctx.builder.ins().uextend(types::I32, v);
             ctx.emit_write_dmem(addr, v_u32);
         }
-        OP_ILRR | OP_ILRRD | OP_ILRRI | OP_ILRRN => {
-            let src = instr.s_14_15() as usize;
-            let d = instr.d_7_7();
+        opcode::ILRR | opcode::ILRRD | opcode::ILRRI | opcode::ILRRN => {
+            let src = instr.arn() as usize;
+            let d = instr.b7();
             let ar_off = (abi::dsp_ar_base_offset() + src * 2) as i32;
             let ar = ctx.load_u16(ar_off);
             let addr = ctx.builder.ins().uextend(types::I32, ar);
             let new_ar: Option<Value> = match OP {
-                OP_ILRRD => Some(ctx.emit_dec_ar(src as u32)),
-                OP_ILRRI => Some(ctx.emit_inc_ar(src as u32)),
-                OP_ILRRN => {
+                opcode::ILRRD => Some(ctx.emit_dec_ar(src as u32)),
+                opcode::ILRRI => Some(ctx.emit_inc_ar(src as u32)),
+                opcode::ILRRN => {
                     let ix_off = (abi::dsp_ix_base_offset() + src * 2) as i32;
                     let ix = ctx.load_u16(ix_off);
                     Some(ctx.emit_increase_ar(src as u32, ix))
@@ -1850,17 +1843,17 @@ pub fn load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx
 }
 
 #[inline(always)]
-pub fn imm_alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
+pub fn imm_alu<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
     match OP {
-        OP_LRIS => {
-            let dst = 24u8 + (instr.reg_5_7() as u8);
-            let imm_signed = instr.imm_8_15_i16();
+        opcode::LRIS => {
+            let dst = 24u8 + (instr.acsel3() as u8);
+            let imm_signed = instr.simm();
             let v = ctx.iconst16(imm_signed as u16);
             ctx.emit_write_reg(dst, v);
         }
-        OP_ANDI => {
-            let d = instr.d_7_7();
-            let imm = instr.imm_16_31();
+        opcode::ANDI => {
+            let d = instr.b7();
+            let imm = instr.imm16();
             let mid = ctx.read_ac_mid(d);
             let result = ctx.builder.ins().band_imm(mid, imm as i64);
             ctx.write_ac_mid(d, result);
@@ -1869,9 +1862,9 @@ pub fn imm_alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             ctx.emit_update_flags_logic(result, ac_full);
             ctx.emit_clear_oc();
         }
-        OP_ORI => {
-            let d = instr.d_7_7();
-            let imm = instr.imm_16_31();
+        opcode::ORI => {
+            let d = instr.b7();
+            let imm = instr.imm16();
             let mid = ctx.read_ac_mid(d);
             let result = ctx.builder.ins().bor_imm(mid, imm as i64);
             ctx.write_ac_mid(d, result);
@@ -1880,9 +1873,9 @@ pub fn imm_alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             ctx.emit_update_flags_logic(result, ac_full);
             ctx.emit_clear_oc();
         }
-        OP_XORI => {
-            let d = instr.d_7_7();
-            let imm = instr.imm_16_31();
+        opcode::XORI => {
+            let d = instr.b7();
+            let imm = instr.imm16();
             let mid = ctx.read_ac_mid(d);
             let result = ctx.builder.ins().bxor_imm(mid, imm as i64);
             ctx.write_ac_mid(d, result);
@@ -1891,9 +1884,9 @@ pub fn imm_alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             ctx.emit_update_flags_logic(result, ac_full);
             ctx.emit_clear_oc();
         }
-        OP_ANDF => {
-            let d = instr.d_7_7();
-            let imm = instr.imm_16_31();
+        opcode::ANDF => {
+            let d = instr.b7();
+            let imm = instr.imm16();
             let mid = ctx.read_ac_mid(d);
             let masked = ctx.builder.ins().band_imm(mid, imm as i64);
             let lz = ctx
@@ -1903,9 +1896,9 @@ pub fn imm_alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let lz_i16 = ctx.builder.ins().uextend(types::I16, lz);
             ctx.emit_set_lz(lz_i16);
         }
-        OP_ANDCF => {
-            let d = instr.d_7_7();
-            let imm = instr.imm_16_31();
+        opcode::ANDCF => {
+            let d = instr.b7();
+            let imm = instr.imm16();
             let mid = ctx.read_ac_mid(d);
             let masked = ctx.builder.ins().band_imm(mid, imm as i64);
             let imm_v = ctx.iconst16(imm);
@@ -1916,11 +1909,11 @@ pub fn imm_alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let lz_i16 = ctx.builder.ins().uextend(types::I16, lz);
             ctx.emit_set_lz(lz_i16);
         }
-        OP_ADDI => {
-            let d = instr.d_7_7();
+        opcode::ADDI => {
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
 
-            let b = (instr.imm_16_31() as i16 as i64) << 16;
+            let b = (instr.imm16() as i16 as i64) << 16;
             let b_v = ctx.builder.ins().iconst(types::I64, b);
             let result = ctx.builder.ins().iadd(a, b_v);
             ctx.write_ac_i64(d, result);
@@ -1928,10 +1921,10 @@ pub fn imm_alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let new_ac = ctx.read_ac_i64(d);
             ctx.emit_update_flags_add(a, b_v, new_ac);
         }
-        OP_ADDIS => {
-            let d = instr.d_7_7();
+        opcode::ADDIS => {
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
-            let b = (instr.imm_8_15_i16() as i64) << 16;
+            let b = (instr.simm() as i64) << 16;
             let b_v = ctx.builder.ins().iconst(types::I64, b);
             let result = ctx.builder.ins().iadd(a, b_v);
             ctx.write_ac_i64(d, result);
@@ -1939,18 +1932,18 @@ pub fn imm_alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let new_ac = ctx.read_ac_i64(d);
             ctx.emit_update_flags_add(a, b_v, new_ac);
         }
-        OP_CMPI => {
-            let d = instr.d_7_7();
+        opcode::CMPI => {
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
-            let b = (instr.imm_16_31() as i16 as i64) << 16;
+            let b = (instr.imm16() as i16 as i64) << 16;
             let b_v = ctx.builder.ins().iconst(types::I64, b);
             let result = ctx.builder.ins().isub(a, b_v);
             ctx.emit_update_flags_sub(a, b_v, result);
         }
-        OP_CMPIS => {
-            let d = instr.d_7_7();
+        opcode::CMPIS => {
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
-            let b = (instr.imm_8_15_i16() as i64) << 16;
+            let b = (instr.simm() as i64) << 16;
             let b_v = ctx.builder.ins().iconst(types::I64, b);
             let result = ctx.builder.ins().isub(a, b_v);
             ctx.emit_update_flags_sub(a, b_v, result);
@@ -1960,7 +1953,7 @@ pub fn imm_alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
 }
 
 #[inline(always)]
-pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
+pub fn add_sub<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
     fn read_simple_signed_i64(ctx: &mut TranslatorCtx, slot: u8) -> Value {
         let raw = ctx.try_emit_reg_read(slot).expect("simple slot");
         ctx.builder.ins().sextend(types::I64, raw)
@@ -1978,9 +1971,9 @@ pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
     }
 
     match OP {
-        OP_ADDR => {
+        opcode::ADDR_ => {
             let ss = instr.ss();
-            let d = instr.d_7_7();
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
             let src = read_simple_signed_i64(ctx, 24 + ss);
             let b = ctx.builder.ins().ishl_imm(src, 16);
@@ -1990,8 +1983,8 @@ pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let new_ac = ctx.read_ac_i64(d);
             ctx.emit_update_flags_add(a, b, new_ac);
         }
-        OP_ADD => {
-            let d = instr.d_7_7();
+        opcode::ADD => {
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
             let b = ctx.read_ac_i64(1 - d);
             let result = ctx.builder.ins().iadd(a, b);
@@ -2000,9 +1993,9 @@ pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let new_ac = ctx.read_ac_i64(d);
             ctx.emit_update_flags_add(a, b, new_ac);
         }
-        OP_ADDAX => {
-            let s = instr.s_6_6();
-            let d = instr.d_7_7();
+        opcode::ADDAX => {
+            let s = instr.b6();
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
             let b = read_axh_ax_combined(ctx, s);
             let result = ctx.builder.ins().iadd(a, b);
@@ -2011,9 +2004,9 @@ pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let new_ac = ctx.read_ac_i64(d);
             ctx.emit_update_flags_add(a, b, new_ac);
         }
-        OP_ADDAXL => {
-            let s = instr.s_6_6();
-            let d = instr.d_7_7();
+        opcode::ADDAXL => {
+            let s = instr.b6();
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
             let ax_off = (abi::dsp_ax_base_offset() + (s as usize) * 2) as i32;
             let ax = ctx.load_u16(ax_off);
@@ -2024,9 +2017,9 @@ pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let new_ac = ctx.read_ac_i64(d);
             ctx.emit_update_flags_add(a, b, new_ac);
         }
-        OP_SUBR => {
+        opcode::SUBR => {
             let ss = instr.ss();
-            let d = instr.d_7_7();
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
             let src = read_simple_signed_i64(ctx, 24 + ss);
             let b = ctx.builder.ins().ishl_imm(src, 16);
@@ -2036,8 +2029,8 @@ pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let new_ac = ctx.read_ac_i64(d);
             ctx.emit_update_flags_sub(a, b, new_ac);
         }
-        OP_SUB => {
-            let d = instr.d_7_7();
+        opcode::SUB => {
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
             let b = ctx.read_ac_i64(1 - d);
             let result = ctx.builder.ins().isub(a, b);
@@ -2046,9 +2039,9 @@ pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let new_ac = ctx.read_ac_i64(d);
             ctx.emit_update_flags_sub(a, b, new_ac);
         }
-        OP_SUBAX => {
-            let s = instr.s_6_6();
-            let d = instr.d_7_7();
+        opcode::SUBAX => {
+            let s = instr.b6();
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
             let b = read_axh_ax_combined(ctx, s);
             let result = ctx.builder.ins().isub(a, b);
@@ -2056,8 +2049,8 @@ pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let new_ac = ctx.read_ac_i64(d);
             ctx.emit_update_flags_sub(a, b, new_ac);
         }
-        OP_ADDP => {
-            let d = instr.d_7_7();
+        opcode::ADDP => {
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
             let (pc, po) = ctx.product_flags_i16();
             let b = ctx.read_product_i64();
@@ -2075,8 +2068,8 @@ pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             ctx.set_status_bit(1, o_xor);
             ctx.or_status_bit(7, o_xor);
         }
-        OP_SUBP => {
-            let d = instr.d_7_7();
+        opcode::SUBP => {
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
             let (pc, po) = ctx.product_flags_i16();
             let b = ctx.read_product_i64();
@@ -2097,11 +2090,11 @@ pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             ctx.set_status_bit(1, o_xor);
             ctx.or_status_bit(7, o_xor);
         }
-        OP_ADDPAXZ => {
+        opcode::ADDPAXZ => {
             use cranelift_codegen::ir::condcodes::IntCC;
 
-            let s = instr.s_6_6() as usize;
-            let d = instr.d_7_7();
+            let s = instr.b6() as usize;
+            let d = instr.b7();
             let (pc, po) = ctx.product_flags_i16();
             let a = ctx.read_product_i64();
             let axh_off = (abi::dsp_axh_base_offset() + s * 2) as i32;
@@ -2156,11 +2149,11 @@ pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
 }
 
 #[inline(always)]
-pub fn move_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
+pub fn move_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
     match OP {
-        OP_MOVR => {
+        opcode::MOVR => {
             let ss = instr.ss();
-            let d = instr.d_7_7();
+            let d = instr.b7();
 
             let raw = ctx.try_emit_reg_read(24 + ss).expect("simple slot");
             let signed = ctx.builder.ins().sextend(types::I64, raw);
@@ -2171,9 +2164,9 @@ pub fn move_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
             ctx.emit_update_flags_ac(new_ac);
             ctx.emit_clear_oc();
         }
-        OP_MOVAX => {
-            let s = instr.s_6_6();
-            let d = instr.d_7_7();
+        opcode::MOVAX => {
+            let s = instr.b6();
+            let d = instr.b7();
             let axh_off = (abi::dsp_axh_base_offset() + (s as usize) * 2) as i32;
             let ax_off = (abi::dsp_ax_base_offset() + (s as usize) * 2) as i32;
             let axh = ctx.load_u16(axh_off);
@@ -2188,8 +2181,8 @@ pub fn move_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
             ctx.emit_update_flags_ac(new_ac);
             ctx.emit_clear_oc();
         }
-        OP_MOV => {
-            let d = instr.d_7_7();
+        opcode::MOV => {
+            let d = instr.b7();
             let val = ctx.read_ac_i64(1 - d);
             ctx.write_ac_i64(d, val);
 
@@ -2197,18 +2190,18 @@ pub fn move_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
             ctx.emit_update_flags_ac(new_ac);
             ctx.emit_clear_oc();
         }
-        OP_MOVP => {
-            let d = instr.d_7_7();
+        opcode::MOVP => {
+            let d = instr.b7();
             ctx.move_prod_to_ac(d);
         }
-        OP_MOVPZ => {
-            let d = instr.d_7_7();
+        opcode::MOVPZ => {
+            let d = instr.b7();
             ctx.move_prod_to_ac_zero(d);
         }
-        OP_MOVNP => {
+        opcode::MOVNP => {
             use cranelift_codegen::ir::condcodes::IntCC;
 
-            let d = instr.d_7_7();
+            let d = instr.b7();
             let prod = ctx.read_product_i64();
             let (carry, overflow) = ctx.product_flags_i16();
             let val = ctx.builder.ins().ineg(prod);
@@ -2231,10 +2224,10 @@ pub fn move_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
 }
 
 #[inline(always)]
-pub fn inc_dec<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
+pub fn inc_dec<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
     match OP {
-        OP_INCM => {
-            let d = instr.d_7_7();
+        opcode::INCM => {
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
             let b = 0x10000i64;
             let b_v = ctx.builder.ins().iconst(types::I64, b);
@@ -2244,8 +2237,8 @@ pub fn inc_dec<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let new_ac = ctx.read_ac_i64(d);
             ctx.emit_update_flags_add(a, b_v, new_ac);
         }
-        OP_INC => {
-            let d = instr.d_7_7();
+        opcode::INC => {
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
             let b_v = ctx.builder.ins().iconst(types::I64, 1);
             let result = ctx.builder.ins().iadd(a, b_v);
@@ -2254,8 +2247,8 @@ pub fn inc_dec<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let new_ac = ctx.read_ac_i64(d);
             ctx.emit_update_flags_add(a, b_v, new_ac);
         }
-        OP_DECM => {
-            let d = instr.d_7_7();
+        opcode::DECM => {
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
             let b_v = ctx.builder.ins().iconst(types::I64, 0x10000);
             let result = ctx.builder.ins().isub(a, b_v);
@@ -2264,8 +2257,8 @@ pub fn inc_dec<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let new_ac = ctx.read_ac_i64(d);
             ctx.emit_update_flags_sub(a, b_v, new_ac);
         }
-        OP_DEC => {
-            let d = instr.d_7_7();
+        opcode::DEC => {
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
             let b_v = ctx.builder.ins().iconst(types::I64, 1);
             let result = ctx.builder.ins().isub(a, b_v);
@@ -2274,8 +2267,8 @@ pub fn inc_dec<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let new_ac = ctx.read_ac_i64(d);
             ctx.emit_update_flags_sub(a, b_v, new_ac);
         }
-        OP_NEG => {
-            let d = instr.d_7_7();
+        opcode::NEG => {
+            let d = instr.b7();
             let a = ctx.read_ac_i64(d);
             let zero = ctx.builder.ins().iconst(types::I64, 0);
             let result = ctx.builder.ins().isub(zero, a);
@@ -2284,10 +2277,10 @@ pub fn inc_dec<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
             let new_ac = ctx.read_ac_i64(d);
             ctx.emit_update_flags_sub(zero, a, new_ac);
         }
-        OP_ABS_AC => {
+        opcode::ABS_AC => {
             use cranelift_codegen::ir::condcodes::IntCC;
 
-            let d = instr.d_4_4();
+            let d = instr.b4();
             let a = ctx.read_ac_i64(d);
             let was_negative = ctx.builder.ins().icmp_imm(IntCC::SignedLessThan, a, 0);
             let neg = ctx.builder.ins().ineg(a);
@@ -2310,17 +2303,17 @@ pub fn inc_dec<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, i
 }
 
 #[inline(always)]
-pub fn cmp_test<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
+pub fn cmp_test<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
     match OP {
-        OP_CMP => {
+        opcode::CMP => {
             let a = ctx.read_ac_i64(0);
             let b = ctx.read_ac_i64(1);
             let result = ctx.builder.ins().isub(a, b);
             ctx.emit_update_flags_sub(a, b, result);
         }
-        OP_CMPAXH => {
-            let s = instr.s_4_4();
-            let r = instr.s_3_3();
+        opcode::CMPAXH => {
+            let s = instr.b4();
+            let r = instr.b3();
             let a = ctx.read_ac_i64(s);
             let axh_off = (abi::dsp_axh_base_offset() + (r as usize) * 2) as i32;
             let axh = ctx.load_u16(axh_off);
@@ -2329,14 +2322,14 @@ pub fn cmp_test<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
             let result = ctx.builder.ins().isub(a, b);
             ctx.emit_update_flags_sub(a, b, result);
         }
-        OP_TST => {
-            let r = instr.r_4_4();
+        opcode::TST => {
+            let r = instr.b4();
             let ac = ctx.read_ac_i64(r);
             ctx.emit_update_flags_ac(ac);
             ctx.emit_clear_oc();
         }
-        OP_TSTAXH => {
-            let r = instr.r_7_7();
+        opcode::TSTAXH => {
+            let r = instr.b7();
             let axh_off = (abi::dsp_axh_base_offset() + (r as usize) * 2) as i32;
             let axh = ctx.load_u16(axh_off);
             let axh_signed = ctx.builder.ins().sextend(types::I64, axh);
@@ -2349,9 +2342,9 @@ pub fn cmp_test<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
             let cleared = ctx.builder.ins().band_imm(sr, mask);
             ctx.store_u16(cleared, sr_off);
         }
-        OP_NX_0 | OP_NX_1 => {}
-        OP_CLR => {
-            let r = instr.r_4_4();
+        opcode::NX_0 | opcode::NX_1 => {}
+        opcode::CLR => {
+            let r = instr.b4();
             let zero64 = ctx.builder.ins().iconst(types::I64, 0);
             ctx.write_ac_i64(r, zero64);
 
@@ -2362,7 +2355,7 @@ pub fn cmp_test<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
             let updated = ctx.builder.ins().bor_imm(cleared, (1i64 << 5) | (1 << 2));
             ctx.store_u16(updated, sr_off);
         }
-        OP_CLRP => {
+        opcode::CLRP => {
             let pl = ctx.iconst16(0x0000);
             let pm1 = ctx.iconst16(0xFFF0);
             let ph = ctx.iconst16(0x00FF);
@@ -2372,7 +2365,7 @@ pub fn cmp_test<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
             ctx.store_u16(ph, abi::dsp_product_high_offset() as i32);
             ctx.store_u16(pm2, abi::dsp_product_mid2_offset() as i32);
         }
-        OP_TSTPROD => {
+        opcode::TSTPROD => {
             let (pc, po) = ctx.product_flags_i16();
             let prod = ctx.read_product_i64();
             ctx.emit_update_flags_ac(prod);
@@ -2380,8 +2373,8 @@ pub fn cmp_test<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
             ctx.or_status_bit(7, po);
             ctx.set_status_bit(0, pc);
         }
-        OP_CLRL => {
-            let r = instr.r_7_7();
+        opcode::CLRL => {
+            let r = instr.b7();
             let ac = ctx.read_ac_i64(r);
             let (rounded, carry) = ctx.round_half_to_even(ac);
             ctx.write_ac_i64(r, rounded);
@@ -2394,7 +2387,7 @@ pub fn cmp_test<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
 }
 
 #[inline(always)]
-pub fn logic<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
+pub fn logic<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
     fn emit_logic_with_axh(ctx: &mut TranslatorCtx, d: u8, s: u8, kind: LogicKind) {
         let mid = ctx.read_ac_mid(d);
         let axh_off = (abi::dsp_axh_base_offset() + (s as usize) * 2) as i32;
@@ -2429,14 +2422,14 @@ pub fn logic<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, ins
     }
 
     match OP {
-        OP_XORR => emit_logic_with_axh(ctx, instr.d_7_7(), instr.s_6_6(), LogicKind::Xor),
-        OP_ANDR => emit_logic_with_axh(ctx, instr.d_7_7(), instr.s_6_6(), LogicKind::And),
-        OP_ORR => emit_logic_with_axh(ctx, instr.d_7_7(), instr.s_6_6(), LogicKind::Or),
-        OP_ANDC => emit_logic_with_other_ac_mid(ctx, instr.d_7_7(), LogicKind::And),
-        OP_ORC => emit_logic_with_other_ac_mid(ctx, instr.d_7_7(), LogicKind::Or),
-        OP_XORC => emit_logic_with_other_ac_mid(ctx, instr.d_7_7(), LogicKind::Xor),
-        OP_NOT_AC => {
-            let d = instr.d_7_7();
+        opcode::XORR => emit_logic_with_axh(ctx, instr.b7(), instr.b6(), LogicKind::Xor),
+        opcode::ANDR => emit_logic_with_axh(ctx, instr.b7(), instr.b6(), LogicKind::And),
+        opcode::ORR => emit_logic_with_axh(ctx, instr.b7(), instr.b6(), LogicKind::Or),
+        opcode::ANDC => emit_logic_with_other_ac_mid(ctx, instr.b7(), LogicKind::And),
+        opcode::ORC => emit_logic_with_other_ac_mid(ctx, instr.b7(), LogicKind::Or),
+        opcode::XORC => emit_logic_with_other_ac_mid(ctx, instr.b7(), LogicKind::Xor),
+        opcode::NOT_AC => {
+            let d = instr.b7();
             let mid = ctx.read_ac_mid(d);
             let result = ctx.builder.ins().bnot(mid);
             ctx.write_ac_mid(d, result);
@@ -2457,7 +2450,7 @@ enum LogicKind {
 }
 
 #[inline(always)]
-pub fn shifts<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
+pub fn shifts<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
     fn finish(ctx: &mut TranslatorCtx, d: u8, val: Value) {
         ctx.write_ac_i64(d, val);
         let ac = ctx.read_ac_i64(d);
@@ -2466,17 +2459,17 @@ pub fn shifts<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, in
     }
 
     match OP {
-        OP_LSL | OP_ASL => {
-            let r = instr.r_7_7();
-            let i = instr.n() as i64;
+        opcode::LSL | opcode::ASL => {
+            let r = instr.b7();
+            let i = instr.shift() as i64;
             let ac = ctx.read_ac_i64(r);
             let masked = ctx.builder.ins().band_imm(ac, 0xFF_FFFF_FFFFi64);
             let shifted = ctx.builder.ins().ishl_imm(masked, i);
             finish(ctx, r, shifted);
         }
-        OP_LSR => {
-            let r = instr.r_7_7();
-            let i = instr.n() as i64;
+        opcode::LSR => {
+            let r = instr.b7();
+            let i = instr.shift() as i64;
 
             if i != 0 {
                 let ac = ctx.read_ac_i64(r);
@@ -2489,9 +2482,9 @@ pub fn shifts<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, in
                 ctx.emit_clear_oc();
             }
         }
-        OP_ASR => {
-            let r = instr.r_7_7();
-            let i = instr.n() as i64;
+        opcode::ASR => {
+            let r = instr.b7();
+            let i = instr.shift() as i64;
 
             if i != 0 {
                 let ac = ctx.read_ac_i64(r);
@@ -2503,55 +2496,55 @@ pub fn shifts<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, in
                 ctx.emit_clear_oc();
             }
         }
-        OP_LSL16 => {
-            let r = instr.r_7_7();
+        opcode::LSL16 => {
+            let r = instr.b7();
             let ac = ctx.read_ac_i64(r);
             let masked = ctx.builder.ins().band_imm(ac, 0xFF_FFFF_FFFFi64);
             let shifted = ctx.builder.ins().ishl_imm(masked, 16);
             finish(ctx, r, shifted);
         }
-        OP_LSR16 => {
-            let r = instr.r_7_7();
+        opcode::LSR16 => {
+            let r = instr.b7();
             let ac = ctx.read_ac_i64(r);
             let masked = ctx.builder.ins().band_imm(ac, 0xFF_FFFF_FFFFi64);
             let shifted = ctx.builder.ins().ushr_imm(masked, 16);
             finish(ctx, r, shifted);
         }
-        OP_ASR16 => {
-            let r = instr.r_4_4();
+        opcode::ASR16 => {
+            let r = instr.b4();
             let ac = ctx.read_ac_i64(r);
             let shifted = ctx.builder.ins().sshr_imm(ac, 16);
             finish(ctx, r, shifted);
         }
-        OP_LSRN => {
+        opcode::LSRN => {
             let shift = ctx.load_u16(abi::dsp_ac1_mid_offset() as i32);
             ctx.emit_dynamic_shift(0, shift, 0b01);
         }
-        OP_ASRN => {
+        opcode::ASRN => {
             let shift = ctx.load_u16(abi::dsp_ac1_mid_offset() as i32);
             ctx.emit_dynamic_shift(0, shift, 0b00);
         }
-        OP_LSRNRX => {
-            let s = instr.s_6_6();
-            let d = instr.d_7_7();
+        opcode::LSRNRX => {
+            let s = instr.b6();
+            let d = instr.b7();
             let axh_off = (abi::dsp_axh_base_offset() + (s as usize) * 2) as i32;
             let shift = ctx.load_u16(axh_off);
             ctx.emit_dynamic_shift(d as u32, shift, 0b11);
         }
-        OP_ASRNRX => {
-            let s = instr.s_6_6();
-            let d = instr.d_7_7();
+        opcode::ASRNRX => {
+            let s = instr.b6();
+            let d = instr.b7();
             let axh_off = (abi::dsp_axh_base_offset() + (s as usize) * 2) as i32;
             let shift = ctx.load_u16(axh_off);
             ctx.emit_dynamic_shift(d as u32, shift, 0b10);
         }
-        OP_LSRNR => {
-            let d = instr.d_7_7();
+        opcode::LSRNR => {
+            let d = instr.b7();
             let other = ctx.read_ac_mid(1 - d);
             ctx.emit_dynamic_shift(d as u32, other, 0b11);
         }
-        OP_ASRNR => {
-            let d = instr.d_7_7();
+        opcode::ASRNR => {
+            let d = instr.b7();
             let other = ctx.read_ac_mid(1 - d);
             ctx.emit_dynamic_shift(d as u32, other, 0b10);
         }
@@ -2560,12 +2553,12 @@ pub fn shifts<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, in
 }
 
 #[inline(always)]
-pub fn status<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
+pub fn status<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
     let sr_off = abi::dsp_status_offset() as i32;
 
     match OP {
-        OP_SBCLR => {
-            let idx = 6 + instr.bit();
+        opcode::SBCLR => {
+            let idx = 6 + instr.bit3();
             if idx == 13 {
                 return;
             }
@@ -2575,8 +2568,8 @@ pub fn status<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, in
             let new_sr = ctx.builder.ins().band_imm(sr, mask as i64);
             ctx.store_u16(new_sr, sr_off);
         }
-        OP_SBSET => {
-            let idx = 6 + instr.bit();
+        opcode::SBSET => {
+            let idx = 6 + instr.bit3();
             if idx == 13 || idx == 8 {
                 return;
             }
@@ -2586,32 +2579,32 @@ pub fn status<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, in
             let new_sr = ctx.builder.ins().bor_imm(sr, bit);
             ctx.store_u16(new_sr, sr_off);
         }
-        OP_M2 => {
+        opcode::M2 => {
             let sr = ctx.load_u16(sr_off);
             let new_sr = ctx.builder.ins().band_imm(sr, !(1i64 << 13) & 0xFFFF);
             ctx.store_u16(new_sr, sr_off);
         }
-        OP_M0 => {
+        opcode::M0 => {
             let sr = ctx.load_u16(sr_off);
             let new_sr = ctx.builder.ins().bor_imm(sr, 1i64 << 13);
             ctx.store_u16(new_sr, sr_off);
         }
-        OP_CLR15 => {
+        opcode::CLR15 => {
             let sr = ctx.load_u16(sr_off);
             let new_sr = ctx.builder.ins().band_imm(sr, !(1i64 << 15) & 0xFFFF);
             ctx.store_u16(new_sr, sr_off);
         }
-        OP_SET15 => {
+        opcode::SET15 => {
             let sr = ctx.load_u16(sr_off);
             let new_sr = ctx.builder.ins().bor_imm(sr, 1i64 << 15);
             ctx.store_u16(new_sr, sr_off);
         }
-        OP_SET16 => {
+        opcode::SET16 => {
             let sr = ctx.load_u16(sr_off);
             let new_sr = ctx.builder.ins().band_imm(sr, !(1i64 << 14) & 0xFFFF);
             ctx.store_u16(new_sr, sr_off);
         }
-        OP_SET40 => {
+        opcode::SET40 => {
             let sr = ctx.load_u16(sr_off);
             let new_sr = ctx.builder.ins().bor_imm(sr, 1i64 << 14);
             ctx.store_u16(new_sr, sr_off);
@@ -2621,10 +2614,10 @@ pub fn status<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, in
 }
 
 #[inline(always)]
-pub fn mul<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
+pub fn mul<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: Instruction) {
     match OP {
-        OP_MUL => {
-            let s = (instr.r_4_4() as usize) * 2;
+        opcode::MUL => {
+            let s = (instr.b4() as usize) * 2;
             let ax_off = (abi::dsp_ax_base_offset() + s) as i32;
             let axh_off = (abi::dsp_axh_base_offset() + s) as i32;
             let a = ctx.load_u16(ax_off);
@@ -2632,49 +2625,49 @@ pub fn mul<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr
             let p = ctx.multiply_i64(a, b);
             ctx.write_product_i64(p);
         }
-        OP_MULAXH => {
+        opcode::MULAXH => {
             let axh_off = abi::dsp_axh_base_offset() as i32;
             let a = ctx.load_u16(axh_off);
             let p = ctx.multiply_i64(a, a);
             ctx.write_product_i64(p);
         }
-        OP_MULX => {
-            let s = instr.s_3_3();
-            let t = instr.t_4_4();
+        opcode::MULX => {
+            let s = instr.b3();
+            let t = instr.b4();
             ctx.multiply_mulx(s, t);
         }
-        OP_MULC => {
-            let s = instr.s_3_3();
-            let t = instr.t_4_4();
+        opcode::MULC => {
+            let s = instr.b3();
+            let t = instr.b4();
             let (a, b) = ctx.mulc_operands_i16(s, t);
             let p = ctx.multiply_i64(a, b);
             ctx.write_product_i64(p);
         }
-        OP_MADD => {
-            let s = (instr.s_7_7() as usize) * 2;
+        opcode::MADD => {
+            let s = (instr.b7() as usize) * 2;
             let ax_off = (abi::dsp_ax_base_offset() + s) as i32;
             let axh_off = (abi::dsp_axh_base_offset() + s) as i32;
             let a = ctx.load_u16(ax_off);
             let b = ctx.load_u16(axh_off);
             ctx.multiply_accumulate_i64(a, b, true);
         }
-        OP_MSUB => {
-            let s = (instr.s_7_7() as usize) * 2;
+        opcode::MSUB => {
+            let s = (instr.b7() as usize) * 2;
             let ax_off = (abi::dsp_ax_base_offset() + s) as i32;
             let axh_off = (abi::dsp_axh_base_offset() + s) as i32;
             let a = ctx.load_u16(ax_off);
             let b = ctx.load_u16(axh_off);
             ctx.multiply_accumulate_i64(a, b, false);
         }
-        OP_MADDC | OP_MSUBC => {
-            let s = instr.s_6_6();
-            let t = instr.t_7_7();
+        opcode::MADDC | opcode::MSUBC => {
+            let s = instr.b6();
+            let t = instr.b7();
             let (a, b) = ctx.mulc_operands_i16(s, t);
-            ctx.multiply_accumulate_i64(a, b, OP == OP_MADDC);
+            ctx.multiply_accumulate_i64(a, b, OP == opcode::MADDC);
         }
-        OP_MULMV => {
-            let s = (instr.r_4_4() as usize) * 2;
-            let r = instr.r_7_7();
+        opcode::MULMV => {
+            let s = (instr.b4() as usize) * 2;
+            let r = instr.b7();
             ctx.move_prod_to_ac(r);
 
             let a = ctx.load_u16((abi::dsp_ax_base_offset() + s) as i32);
@@ -2682,9 +2675,9 @@ pub fn mul<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr
             let p = ctx.multiply_i64(a, b);
             ctx.write_product_i64(p);
         }
-        OP_MULAC => {
-            let s = (instr.r_4_4() as usize) * 2;
-            let r = instr.r_7_7();
+        opcode::MULAC => {
+            let s = (instr.b4() as usize) * 2;
+            let r = instr.b7();
             ctx.add_prod_to_ac(r);
 
             let a = ctx.load_u16((abi::dsp_ax_base_offset() + s) as i32);
@@ -2692,49 +2685,49 @@ pub fn mul<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr
             let p = ctx.multiply_i64(a, b);
             ctx.write_product_i64(p);
         }
-        OP_MULXMV => {
-            let s = instr.s_3_3();
-            let t = instr.t_4_4();
-            let r = instr.r_7_7();
+        opcode::MULXMV => {
+            let s = instr.b3();
+            let t = instr.b4();
+            let r = instr.b7();
             ctx.move_prod_to_ac(r);
             ctx.multiply_mulx(s, t);
         }
-        OP_MULXAC => {
-            let s = instr.s_3_3();
-            let t = instr.t_4_4();
-            let r = instr.r_7_7();
+        opcode::MULXAC => {
+            let s = instr.b3();
+            let t = instr.b4();
+            let r = instr.b7();
             ctx.add_prod_to_ac(r);
             ctx.multiply_mulx(s, t);
         }
-        OP_MULCMV => {
-            let s = instr.s_3_3();
-            let t = instr.t_4_4();
-            let r = instr.r_7_7();
+        opcode::MULCMV => {
+            let s = instr.b3();
+            let t = instr.b4();
+            let r = instr.b7();
             let (a, b) = ctx.mulc_operands_i16(s, t);
             ctx.move_prod_to_ac(r);
 
             let p = ctx.multiply_i64(a, b);
             ctx.write_product_i64(p);
         }
-        OP_MULCAC => {
-            let s = instr.s_3_3();
-            let t = instr.t_4_4();
-            let r = instr.r_7_7();
+        opcode::MULCAC => {
+            let s = instr.b3();
+            let t = instr.b4();
+            let r = instr.b7();
             let (a, b) = ctx.mulc_operands_i16(s, t);
             ctx.add_prod_to_ac(r);
 
             let p = ctx.multiply_i64(a, b);
             ctx.write_product_i64(p);
         }
-        OP_MADDX | OP_MSUBX => {
-            let s = instr.s_6_6();
-            let t = instr.t_7_7();
+        opcode::MADDX | opcode::MSUBX => {
+            let s = instr.b6();
+            let t = instr.b7();
             let (a, b) = ctx.mulx_operands_u16(s, t);
-            ctx.multiply_accumulate_i64(a, b, OP == OP_MADDX);
+            ctx.multiply_accumulate_i64(a, b, OP == opcode::MADDX);
         }
-        OP_MULMVZ => {
-            let s = (instr.r_4_4() as usize) * 2;
-            let r = instr.r_7_7();
+        opcode::MULMVZ => {
+            let s = (instr.b4() as usize) * 2;
+            let r = instr.b7();
             ctx.move_prod_to_ac_zero(r);
 
             let a = ctx.load_u16((abi::dsp_ax_base_offset() + s) as i32);
@@ -2742,17 +2735,17 @@ pub fn mul<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr
             let p = ctx.multiply_i64(a, b);
             ctx.write_product_i64(p);
         }
-        OP_MULXMVZ => {
-            let s = instr.s_3_3();
-            let t = instr.t_4_4();
-            let r = instr.r_7_7();
+        opcode::MULXMVZ => {
+            let s = instr.b3();
+            let t = instr.b4();
+            let r = instr.b7();
             ctx.move_prod_to_ac_zero(r);
             ctx.multiply_mulx(s, t);
         }
-        OP_MULCMVZ => {
-            let s = instr.s_3_3();
-            let t = instr.t_4_4();
-            let r = instr.r_7_7();
+        opcode::MULCMVZ => {
+            let s = instr.b3();
+            let t = instr.b4();
+            let r = instr.b7();
             let (a, b) = ctx.mulc_operands_i16(s, t);
             ctx.move_prod_to_ac_zero(r);
 
@@ -2764,22 +2757,22 @@ pub fn mul<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr
 }
 
 #[inline(always)]
-pub fn ext_addr<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: GcDspExt) {
+pub fn ext_addr<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: GcDspExt) {
     let r = instr.r_6_7() as usize;
     let ar_off = (abi::dsp_ar_base_offset() + r * 2) as i32;
 
     match OP {
-        OP_EXT_DR => {
+        ext_opcode::DR => {
             let new_ar = ctx.emit_dec_ar(r as u32);
             let new_ar16 = ctx.builder.ins().ireduce(types::I16, new_ar);
             ctx.store_u16(new_ar16, ar_off);
         }
-        OP_EXT_IR => {
+        ext_opcode::IR => {
             let new_ar = ctx.emit_inc_ar(r as u32);
             let new_ar16 = ctx.builder.ins().ireduce(types::I16, new_ar);
             ctx.store_u16(new_ar16, ar_off);
         }
-        OP_EXT_NR => {
+        ext_opcode::NR => {
             let ix_off = (abi::dsp_ix_base_offset() + r * 2) as i32;
             let ix = ctx.load_u16(ix_off);
             let new_ar = ctx.emit_increase_ar(r as u32, ix);
@@ -2791,7 +2784,7 @@ pub fn ext_addr<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
 }
 
 #[inline(always)]
-pub fn ext_load<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: GcDspExt) {
+pub fn ext_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: GcDspExt) {
     let d = instr.d_2_4();
     let s = instr.s_6_7() as usize;
     let dst = 24u8 + d;
@@ -2808,12 +2801,12 @@ pub fn ext_load<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
     }
 
     match OP {
-        OP_EXT_L => {
+        ext_opcode::L => {
             let new_ar = ctx.emit_inc_ar(s as u32);
             let new_ar16 = ctx.builder.ins().ireduce(types::I16, new_ar);
             ctx.store_u16(new_ar16, ar_off);
         }
-        OP_EXT_LN => {
+        ext_opcode::LN => {
             let ix_off = (abi::dsp_ix_base_offset() + s * 2) as i32;
             let ix = ctx.load_u16(ix_off);
             let new_ar = ctx.emit_increase_ar(s as u32, ix);
@@ -2825,7 +2818,7 @@ pub fn ext_load<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
 }
 
 #[inline(always)]
-pub fn ext_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: GcDspExt) {
+pub fn ext_store<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: GcDspExt) {
     let d = instr.d_6_7() as usize;
     let s = instr.s_3_4() as usize;
     let cache_off = (abi::dsp_ext_ac_cache_base_offset() + s * 2) as i32;
@@ -2837,12 +2830,12 @@ pub fn ext_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx,
     ctx.emit_write_dmem(addr, v_u32);
 
     match OP {
-        OP_EXT_S => {
+        ext_opcode::S => {
             let new_ar = ctx.emit_inc_ar(d as u32);
             let new_ar16 = ctx.builder.ins().ireduce(types::I16, new_ar);
             ctx.store_u16(new_ar16, ar_off);
         }
-        OP_EXT_SN => {
+        ext_opcode::SN => {
             let ix_off = (abi::dsp_ix_base_offset() + d * 2) as i32;
             let ix = ctx.load_u16(ix_off);
             let new_ar = ctx.emit_increase_ar(d as u32, ix);
@@ -2854,7 +2847,7 @@ pub fn ext_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx,
 }
 
 #[inline(always)]
-pub fn ext_load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: GcDspExt) {
+pub fn ext_load_store<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: GcDspExt) {
     let s = instr.s_7_7() as usize;
     let d = instr.d_2_3();
     let dst = 24u8 + d;
@@ -2865,7 +2858,10 @@ pub fn ext_load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut Translato
     let ix3_off = (abi::dsp_ix_base_offset() + 3 * 2) as i32;
     let cache_off = (abi::dsp_ext_ac_cache_base_offset() + (4 + s) * 2) as i32;
 
-    let is_ls = matches!(OP, OP_EXT_LS | OP_EXT_LSM | OP_EXT_LSN | OP_EXT_LSNM);
+    let is_ls = matches!(
+        OP,
+        ext_opcode::LS | ext_opcode::LSM | ext_opcode::LSN | ext_opcode::LSNM
+    );
     if is_ls {
         let ar0 = ctx.load_u16(ar0_off);
         let load_addr = ctx.builder.ins().uextend(types::I32, ar0);
@@ -2893,10 +2889,10 @@ pub fn ext_load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut Translato
     }
 
     let (a0_inc, a3_inc) = match OP {
-        OP_EXT_LS | OP_EXT_SL => (true, true),
-        OP_EXT_LSM | OP_EXT_SLM => (true, false),
-        OP_EXT_LSN | OP_EXT_SLN => (false, true),
-        OP_EXT_LSNM | OP_EXT_SLNM => (false, false),
+        ext_opcode::LS | ext_opcode::SL => (true, true),
+        ext_opcode::LSM | ext_opcode::SLM => (true, false),
+        ext_opcode::LSN | ext_opcode::SLN => (false, true),
+        ext_opcode::LSNM | ext_opcode::SLNM => (false, false),
         _ => unreachable!(),
     };
 
@@ -2924,7 +2920,7 @@ pub fn ext_load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut Translato
 }
 
 #[inline(always)]
-pub fn ext_ld<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: GcDspExt) {
+pub fn ext_ld<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: GcDspExt) {
     let d = instr.d_2_2();
     let r = instr.r_3_3();
     let s = instr.s_6_7() as usize;
@@ -2974,10 +2970,10 @@ pub fn ext_ld<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, in
     ctx.try_emit_reg_write(r_reg, value1);
 
     let (s_inc, three_inc) = match OP {
-        OP_EXT_LD_00 => (true, true),
-        OP_EXT_LDN_01 => (false, true),
-        OP_EXT_LDM_10 => (true, false),
-        OP_EXT_LDNM_11 => (false, false),
+        ext_opcode::LD_00 => (true, true),
+        ext_opcode::LDN_01 => (false, true),
+        ext_opcode::LDM_10 => (true, false),
+        ext_opcode::LDNM_11 => (false, false),
         _ => unreachable!(),
     };
 
@@ -3003,7 +2999,7 @@ pub fn ext_ld<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, in
 }
 
 #[inline(always)]
-pub fn ext_ldax<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: GcDspExt) {
+pub fn ext_ldax<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, instr: GcDspExt) {
     let s = instr.d_2_2() as usize;
     let r = instr.r_3_3() as usize;
 
@@ -3049,10 +3045,10 @@ pub fn ext_ldax<const OP: u32, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx, 
     ctx.store_u16(low, ax_off);
 
     let (s_inc, three_inc) = match OP {
-        OP_EXT_LDAX => (true, true),
-        OP_EXT_LDAXN => (false, true),
-        OP_EXT_LDAXM => (true, false),
-        OP_EXT_LDAXNM => (false, false),
+        ext_opcode::LDAX => (true, true),
+        ext_opcode::LDAXN => (false, true),
+        ext_opcode::LDAXM => (true, false),
+        ext_opcode::LDAXNM => (false, false),
         _ => unreachable!(),
     };
 

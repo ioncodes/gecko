@@ -1,4 +1,3 @@
-use disasm::dsp::GcDspInstruction;
 use gecko::flipper::dsp::Dsp;
 use gecko::flipper::dsp::core::Registers;
 use gecko::flipper::dsp::regs::ControlStatus;
@@ -412,13 +411,12 @@ fn disassemble_instructions(instructions: &[u16]) -> Vec<String> {
             0
         };
 
-        let bytes = [(w0 >> 8) as u8, w0 as u8, (w1 >> 8) as u8, w1 as u8];
         let pc = TEST_PC as usize + i;
 
-        match GcDspInstruction::decode(&bytes) {
-            Some((insn, byte_len)) => {
+        match disasm::decode_dsp(w0, w1) {
+            Some((insn, words)) => {
                 out.push(format!("\t{:04x}: {insn}", pc));
-                i += (byte_len / 2).max(1);
+                i += words as usize;
             }
             None => {
                 out.push(format!("\t{:04x}: .word {:#06x}", pc, w0));

@@ -1,8 +1,8 @@
-use chapa::BitEnum;
-
-#[derive(BitEnum, PartialEq, PartialOrd)]
+#[chapa::bitenum]
+#[derive(PartialEq, PartialOrd)]
 pub enum SignExtensionMode {
     Bits16,
+    #[fallback]
     Bits40,
 }
 
@@ -38,30 +38,38 @@ pub struct StatusRegister {
 }
 
 /// DSP DMA transfer direction
-#[derive(BitEnum, Debug, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum DspDmaDirection {
     MainToDsp = 0,
+    #[fallback]
     DspToMain = 1,
 }
 
 /// DSP memory type involved in DMA
-#[derive(BitEnum, Debug, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum DspMemoryType {
     Data = 0,
+    #[fallback]
     Instruction = 1,
 }
 
 /// Accelerator ARAM access direction
-#[derive(BitEnum, Debug, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum AcceleratorDirection {
     Read = 0,
+    #[fallback]
     Write = 1,
 }
 
 /// ARAM DMA request mask state.
-#[derive(BitEnum, Debug, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum AramDmaMask {
     Unmasked = 0,
+    #[fallback]
     Masked = 1,
 }
 

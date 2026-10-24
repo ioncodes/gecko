@@ -1,3 +1,4 @@
+pub mod arm;
 pub mod hle;
 pub mod lle;
 
@@ -18,6 +19,13 @@ impl Starlet {
         match self {
             Self::Hle(hle) => hle.initialize_devices(),
             Self::Lle(lle) => lle.initialize(),
+        }
+    }
+
+    pub(crate) fn run(&mut self, broadway_cycles: u64) {
+        match self {
+            Self::Hle(_) => {}
+            Self::Lle(lle) => lle.run(broadway_cycles),
         }
     }
 
@@ -94,7 +102,7 @@ impl Starlet {
     pub(crate) fn tick_wiimote(&mut self) {
         match self {
             Self::Hle(hle) => hle.tick_wiimote(),
-            Self::Lle(lle) => lle.unimplemented(),
+            Self::Lle(_) => {}
         }
     }
 

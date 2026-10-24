@@ -14,14 +14,47 @@ pub mod sr;
 
 use crate::gekko::condition::ConditionRegister;
 
-#[allow(dead_code, unused_variables, non_upper_case_globals, clippy::all)]
-pub mod lut {
-    include!(concat!(env!("OUT_DIR"), "/gekko_lut.rs"));
-}
+pub struct Lut<const SYSTEM: crate::system::SystemId>;
 
-#[allow(dead_code, unused_variables, non_upper_case_globals, clippy::all)]
-pub mod lut_wii {
-    include!(concat!(env!("OUT_DIR"), "/gekko_lut_wii.rs"));
+impl<const SYSTEM: crate::system::SystemId> Lut<SYSTEM> {
+    pub const TABLE: &[instruction::Handler<crate::system::System<SYSTEM>>; instruction::OPCODE_COUNT] = crate::handler_table!(
+        crate::gekko::instruction, instruction::Handler<crate::system::System<SYSTEM>>, SYSTEM, crate::gekko::interpreter;
+        groups {
+        branch { BX BCX BCLRX BCCTRX }
+        alu { ORI ORIS ADDX ADDI ADDIS XORI XORIS ANDI_DOT ANDIS_DOT SUBFX NEGX ADDCX SUBFCX ADDEX SUBFEX ADDZEX SUBFZEX ADDMEX SUBFMEX MULLWX DIVWUX DIVWX MULHWUX MULHWX SUBFIC ADDIC ADDIC_DOT MULLI }
+        rotate { RLWINMX RLWIMIX RLWNMX }
+        msr { MTMSR MFMSR RFI }
+        spr { MTSPR MFSPR }
+        segment { MTSR MFSR }
+        store_load { STW STWU STH STHU LWZ LWZU LBZ LBZU STB STBU LHZ LHZU LHA LHAU LMW STMW LWZX LBZX LHZX LHAX STWX STBX STHX LWZUX LBZUX LHZUX LHAUX STWUX STBUX STHUX LWBRX LHBRX STWBRX STHBRX }
+        store_load_fp { LFD LFDU STFD STFDU LFS LFSU STFS STFSU LFSX LFSUX LFDX LFDUX STFSX STFSUX STFDX STFDUX STFIWX }
+        store_load_psq { PSQ_L PSQ_LU PSQ_ST PSQ_STU PSQ_LX PSQ_LUX PSQ_STX PSQ_STUX }
+        compare { CMP CMPI CMPLI CMPL }
+        nop { ISYNC SYNC EIEIO DCBF DCBI DCBST DCBT DCBTST DCBA ICBI TLBIE TLBIA TLBSYNC TLBLD TLBLI }
+        dcbz { DCBZ DCBZ_L }
+        logical { ANDX ORX XORX NANDX NORX ANDCX ORCX EQVX SLWX SRWX SRAWX SRAWIX CNTLZWX EXTSHX EXTSBX }
+        cr_ops { MTCRF MFCR CRXOR CROR CRAND CREQV CRNOR CRNAND CRANDC CRORC MCRF }
+        fp_ops { MTFSFX MFFSX MTFSB0X MTFSB1X MTFSFIX MCRFS FMRX FNEGX FABSX FNABSX FRSPX FCTIWX FCTIWZX FCMPU FCMPO FADDX FSUBX FMULX FDIVX FMADDX FMSUBX FNMADDX FNMSUBX FADDSX FSUBSX FMULSX FDIVSX FMADDSX FMSUBSX FNMADDSX FNMSUBSX FSQRTSX FRESX FSQRTX FSELX FRSQRTEX }
+        ps_ops { PS_CMPU0 PS_CMPO0 PS_CMPU1 PS_CMPO1 PS_RES PS_RSQRTE PS_NEG PS_MR PS_NABS PS_ABS PS_MERGE00 PS_MERGE01 PS_MERGE10 PS_MERGE11 PS_SUM0 PS_SUM1 PS_MULS0 PS_MULS1 PS_MADDS0 PS_MADDS1 PS_DIV PS_SUB PS_ADD PS_SEL PS_MUL PS_MSUB PS_MADD PS_NMSUB PS_NMADD }
+        }
+        singles {
+        eciwx: ECIWX
+        ecowx: ECOWX
+        lswi: LSWI
+        lswx: LSWX
+        lwarx: LWARX
+        mcrxr: MCRXR
+        mfsrin: MFSRIN
+        mftb: MFTB
+        mtsrin: MTSRIN
+        sc: SC
+        stswi: STSWI
+        stswx: STSWX
+        stwcx_dot: STWCX_DOT
+        tw: TW
+        twi: TWI
+        }
+    );
 }
 
 pub const IPL_RESET_VECTOR: u32 = 0xFFF0_0100;
@@ -63,7 +96,7 @@ impl Gekko {
             pc: initial_pc,
             cia: initial_pc,
             nia: initial_pc.wrapping_add(4),
-            cr: ConditionRegister::new(),
+            cr: ConditionRegister::zeroed(),
             dec: dec::Decrementer::default(),
             spr,
             msr: msr::Msr::default(),
@@ -121,7 +154,7 @@ impl Gekko {
     pub fn update_cr0(&mut self, val: u32) {
         let so = self.spr.xer.summary_overflow(); // SO is copied from XER[SO]
         self.cr.set_cr0(
-            condition::ConditionField::new()
+            condition::ConditionField::zeroed()
                 .with_lt((val as i32) < 0)
                 .with_gt((val as i32) > 0)
                 .with_eq(val == 0)
@@ -178,11 +211,5 @@ pub fn dispatch<const SYSTEM: crate::system::SystemId>(
     ctx: &mut crate::system::System<SYSTEM>,
     instr: instruction::Instruction,
 ) {
-    if SYSTEM == crate::system::GC {
-        let ctx: &mut crate::gamecube::GameCube = unsafe { core::mem::transmute(ctx) };
-        self::lut::dispatch(ctx, instr);
-    } else {
-        let ctx: &mut crate::wii::Wii = unsafe { core::mem::transmute(ctx) };
-        self::lut_wii::dispatch(ctx, instr);
-    }
+    instruction::dispatch(Lut::<SYSTEM>::TABLE, ctx, instr);
 }

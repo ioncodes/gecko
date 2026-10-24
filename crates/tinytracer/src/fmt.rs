@@ -19,12 +19,12 @@ pub fn colorize(tok: &AsmToken<'_>) -> String {
     }
 }
 
-pub fn colorize_instr(instr: &disasm::gekko::GekkoInstruction) -> String {
+pub fn colorize_instr(instr: &disasm::gekko::Instruction) -> String {
     let text = format!("{}", instr);
     colorize_asm(&text)
 }
 
-pub fn colorize_dsp_instr(instr: &disasm::dsp::GcDspInstruction) -> String {
+pub fn colorize_dsp_instr(instr: &disasm::dsp::Instruction) -> String {
     let text = format!("{}", instr);
     colorize_asm(&text)
 }
@@ -34,7 +34,7 @@ fn colorize_asm(text: &str) -> String {
     tokens.into_iter().map(|t| colorize(&t)).collect::<Vec<_>>().join("")
 }
 
-pub fn gpr_refs(instr: &disasm::gekko::GekkoInstruction) -> Vec<u8> {
+pub fn gpr_refs(instr: &disasm::gekko::Instruction) -> Vec<u8> {
     let text = format!("{}", instr);
     let tokens = tokenizer::tokenize(&text);
     let mut seen = [false; 32];
@@ -51,7 +51,7 @@ pub fn gpr_refs(instr: &disasm::gekko::GekkoInstruction) -> Vec<u8> {
     refs
 }
 
-pub fn fpr_refs(instr: &disasm::gekko::GekkoInstruction) -> Vec<u8> {
+pub fn fpr_refs(instr: &disasm::gekko::Instruction) -> Vec<u8> {
     let text = format!("{}", instr);
     let tokens = tokenizer::tokenize(&text);
     let mut seen = [false; 32];

@@ -51,7 +51,9 @@ fn classify(primary: u16) -> Option<TermKind> {
     if matches!(primary, 0x00C0..=0x00DF | 0x1800..=0x19FF | 0x2000..=0x27FF
         | 0x0093 | 0x1200..=0x1207 | 0x1300..=0x1307)
         || (primary & 0xFC00 == 0x1C00 && (primary >> 5) & 31 == 19)
-        || Instruction(primary as u32).ext_opcode().is_some_and(|ext| ext >= 0x40)
+        || Instruction::from_words(primary, 0)
+            .ext_opcode()
+            .is_some_and(|ext| ext >= 0x40)
     {
         return Some(TermKind::LengthLimit);
     }
@@ -91,8 +93,7 @@ fn classify(primary: u16) -> Option<TermKind> {
 
 fn approx_size(primary: u16) -> u8 {
     use crate::flipper::dsp::instruction::Instruction;
-    use crate::flipper::dsp::lut;
-    lut::instr_size(Instruction(primary as u32)) as u8
+    Instruction::from_words(primary, 0).size() as u8
 }
 
 pub fn discover(iram: &[u8], irom: &[u8], start_pc: u16) -> BlockSpec {
@@ -141,24 +142,29 @@ pub fn discover(iram: &[u8], irom: &[u8], start_pc: u16) -> BlockSpec {
 }
 
 fn can_unroll_instruction(raw: u32) -> bool {
-    use disasm::dsp::GcDspInstruction as I;
+    use crate::flipper::dsp::instruction::{Instruction, opcode};
 
     if classify(raw as u16).is_some() {
         return false;
     }
 
-    let bytes = [(raw >> 8) as u8, raw as u8, (raw >> 24) as u8, (raw >> 16) as u8];
-    let Some((insn, _)) = I::decode(&bytes) else {
-        return false;
-    };
+    let insn = Instruction::from_words(raw as u16, (raw >> 16) as u16);
     let is_stack_register = |reg: u8| (12..=15).contains(&reg);
 
-    match insn {
-        I::Lri { rd, .. } | I::Lr { rd, .. } => !is_stack_register(rd),
-        I::Sr { rs, .. } => !is_stack_register(rs),
-        I::Lrr { d, .. } | I::Lrrd { d, .. } | I::Lrri { d, .. } | I::Lrrn { d, .. } => !is_stack_register(d),
-        I::Srr { s, .. } | I::Srrd { s, .. } | I::Srri { s, .. } | I::Srrn { s, .. } => !is_stack_register(s),
-        I::Mrr { dst, src } => !is_stack_register(dst) && !is_stack_register(src),
+    match insn.opcode() {
+        opcode::INVALID => false,
+        opcode::LRI
+        | opcode::LR
+        | opcode::SR
+        | opcode::LRR
+        | opcode::LRRD
+        | opcode::LRRI
+        | opcode::LRRN
+        | opcode::SRR
+        | opcode::SRRD
+        | opcode::SRRI
+        | opcode::SRRN => !is_stack_register(insn.r5()),
+        opcode::MRR => !is_stack_register(insn.rdst()) && !is_stack_register(insn.r5()),
         _ => true,
     }
 }

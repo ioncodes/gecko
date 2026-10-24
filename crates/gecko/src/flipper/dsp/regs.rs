@@ -2,15 +2,16 @@ use crate::flipper::{ai, dsp};
 use crate::mmio::traits::{MmioAccess, WriteMask};
 use crate::scheduler;
 use crate::system::{System, SystemId};
-use chapa::BitEnum;
 
 const MAILBOX_DRAIN_MAX_STEPS: u32 = 256 * 1024;
 
 // 0xCC00500A 2 [R/W] CSR - DSP Control/Status Register
 
-#[derive(BitEnum, Debug, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ResetVector {
     Low = 0,
+    #[fallback]
     High = 1,
 }
 
@@ -63,7 +64,7 @@ crate::mmio_reg!(ControlStatus: u16 @ 0xCC00500A);
 
 impl Default for ControlStatus {
     fn default() -> Self {
-        ControlStatus::new().with_halt(true)
+        ControlStatus::zeroed().with_halt(true)
     }
 }
 
@@ -371,9 +372,11 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for AudioDmaBlocksLeft {
 
 // 0xCC005028 4 [R/W] ARAM DMA Count/Control
 
-#[derive(BitEnum, Debug, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum DmaDirection {
     RamToAram = 0,
+    #[fallback]
     AramToRam = 1,
 }
 

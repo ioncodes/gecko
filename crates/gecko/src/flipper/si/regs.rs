@@ -1,7 +1,6 @@
 use crate::flipper::si;
 use crate::mmio::traits::{MmioAccess, WriteMask};
 use crate::system::{System, SystemId};
-use chapa::BitEnum;
 
 // 0xCC006430  4  R/W  SIPOLL (SI Poll Register)
 
@@ -25,11 +24,13 @@ crate::mmio_default_access!(SiPoll => System.si.poll);
 
 // 0xCC006434  4  R/W  SICOMCSR (SI Communication Control Status Register)
 
-#[derive(BitEnum, Debug, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Channel {
     Channel0 = 0,
     Channel1 = 1,
     Channel2 = 2,
+    #[fallback]
     Channel3 = 3,
 }
 

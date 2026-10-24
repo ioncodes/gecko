@@ -4,9 +4,33 @@ pub mod runtime;
 pub mod translate;
 pub mod translator;
 
-#[allow(dead_code, unused_variables, non_upper_case_globals, clippy::all)]
-pub mod jit_lut {
-    include!(concat!(env!("OUT_DIR"), "/dsp_jit_lut.rs"));
+pub struct JitLut;
+
+type JitHandler = fn(&mut translate::TranslatorCtx, Instruction);
+type JitExtHandler = fn(&mut translate::TranslatorCtx, GcDspExt);
+
+impl JitLut {
+    pub const TABLE: &[JitHandler; crate::flipper::dsp::instruction::OPCODE_COUNT] = crate::handler_table!(
+        crate::flipper::dsp::instruction, JitHandler, GC, crate::flipper::dsp::jit::translate;
+        groups {
+        control { NOP HALT IFCC JCC CALLCC RETCC RTICC JRCC CALLRCC }
+        loops { LOOP_REG BLOOP LOOPI BLOOPI }
+        addr_reg { DAR IAR SUBARN ADDARN }
+        load_store { LRI LR SR MRR SI LRR LRRD LRRI LRRN SRR SRRD SRRI SRRN LRS SRSH SRS ILRR ILRRD ILRRI ILRRN }
+        imm_alu { ADDI XORI ANDI ORI CMPI ANDF ANDCF ADDIS CMPIS LRIS }
+        add_sub { ADDR_ ADDAX ADD ADDP SUBR SUBAX SUB SUBP ADDAXL ADDPAXZ }
+        move_ops { MOVR MOVAX MOV MOVP MOVPZ MOVNP }
+        inc_dec { INCM INC DECM DEC NEG ABS_AC }
+        cmp_test { CMP CMPAXH TST TSTPROD TSTAXH NX_0 NX_1 CLR CLRP CLRL }
+        logic { XORR ANDR ORR ANDC ORC XORC NOT_AC }
+        shifts { LSL LSR ASL ASR LSL16 LSR16 ASR16 LSRN ASRN LSRNRX ASRNRX LSRNR ASRNR }
+        status { SBCLR SBSET M2 M0 CLR15 SET15 SET16 SET40 }
+        mul { MUL MULX MULC MULAXH MULMV MULMVZ MULAC MULXMV MULXMVZ MULXAC MULCMV MULCMVZ MULCAC MADD MSUB MADDX MSUBX MADDC MSUBC }
+        }
+        singles {}
+    );
+    pub const EXT_TABLE: &[JitExtHandler; 256] =
+        crate::ext_table!(JitExtHandler, GC, crate::flipper::dsp::jit::translate);
 }
 
 use cranelift_codegen::Context;
@@ -16,6 +40,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 use rustc_hash::FxHashMap;
 
+use crate::flipper::dsp::instruction::{GcDspExt, Instruction};
 use crate::system::{GC, SystemId, WII};
 
 pub type BlockEntry = usize;
@@ -608,13 +633,7 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
             );
             if let Some(spec) = spec {
                 for entry in &spec.instrs {
-                    let bytes = [
-                        ((entry.raw >> 8) & 0xFF) as u8,
-                        (entry.raw & 0xFF) as u8,
-                        ((entry.raw >> 24) & 0xFF) as u8,
-                        ((entry.raw >> 16) & 0xFF) as u8,
-                    ];
-                    let asm = disasm::dsp::GcDspInstruction::decode(&bytes)
+                    let asm = disasm::decode_dsp(entry.raw as u16, (entry.raw >> 16) as u16)
                         .map(|(ins, _)| format!("{ins}"))
                         .unwrap_or_else(|| "<unknown>".to_string());
                     tracing::info!("       {:04X}  {:08X}  {}", entry.pc, entry.raw, asm,);
@@ -640,14 +659,7 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
 
 #[cfg(feature = "jit-stats")]
 fn disasm_mnemonic(raw: u32) -> String {
-    let bytes = [
-        ((raw >> 8) & 0xFF) as u8,
-        (raw & 0xFF) as u8,
-        ((raw >> 24) & 0xFF) as u8,
-        ((raw >> 16) & 0xFF) as u8,
-    ];
-
-    let Some((ins, _)) = disasm::dsp::GcDspInstruction::decode(&bytes) else {
+    let Some((ins, _)) = disasm::decode_dsp(raw as u16, (raw >> 16) as u16) else {
         return "<unk>".to_string();
     };
 

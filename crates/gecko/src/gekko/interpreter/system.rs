@@ -1,20 +1,19 @@
-use crate::gekko::instruction::Instruction;
-use crate::gekko::lut::*;
+use crate::gekko::instruction::{Instruction, opcode};
 use crate::gekko::spr::Spr;
 use crate::gekko::sr::Sr;
 use crate::system::{System, SystemId};
 
 #[inline(always)]
-pub fn msr<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn msr<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
     match OP {
-        OP_MTMSR => {
+        opcode::MTMSR => {
             ctx.gekko.msr = crate::gekko::msr::Msr::from(ctx.gekko.read_gpr(instr.rs()));
         }
-        OP_MFMSR => {
+        opcode::MFMSR => {
             ctx.gekko.write_gpr(instr.rd(), ctx.gekko.msr.raw());
         }
-        OP_RFI => {
+        opcode::RFI => {
             const RFI_MSR_MASK: u32 = 0x87C0_FFFF;
             let msr = (ctx.gekko.msr.raw() & !RFI_MSR_MASK) | (ctx.gekko.spr.srr1 & RFI_MSR_MASK);
             ctx.gekko.msr = crate::gekko::msr::Msr::from(msr & !0x0004_0000);
@@ -25,15 +24,15 @@ pub fn msr<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
 }
 
 #[inline(always)]
-pub fn spr<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn spr<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
     match OP {
-        OP_MTSPR => {
+        opcode::MTSPR => {
             let spr_num = instr.spr_swapped();
             let val = ctx.gekko.read_gpr(instr.rs());
             ctx.write_spr(spr_num, val);
         }
-        OP_MFSPR => {
+        opcode::MFSPR => {
             let spr_num = instr.spr_swapped();
             let val = match spr_num {
                 22 => {
@@ -51,13 +50,13 @@ pub fn spr<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
 }
 
 #[inline(always)]
-pub fn segment<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn segment<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
     match OP {
-        OP_MTSR => {
+        opcode::MTSR => {
             ctx.gekko.sr[instr.sr() as usize] = Sr::from_raw(ctx.gekko.read_gpr(instr.rs()));
         }
-        OP_MFSR => {
+        opcode::MFSR => {
             ctx.gekko.write_gpr(instr.rd(), ctx.gekko.sr[instr.sr() as usize].raw());
         }
         _ => todo!("Segment Register instruction with OP = {OP:#x}"),
@@ -66,21 +65,21 @@ pub fn segment<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, 
 
 #[inline(always)]
 pub fn mtsrin<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
-    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP_MTSRIN) as u64;
+    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(opcode::MTSRIN) as u64;
     let sr_idx = (ctx.gekko.read_gpr(instr.rb()) >> 28) as usize;
     ctx.gekko.sr[sr_idx] = Sr::from_raw(ctx.gekko.read_gpr(instr.rs()));
 }
 
 #[inline(always)]
 pub fn mfsrin<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
-    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP_MFSRIN) as u64;
+    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(opcode::MFSRIN) as u64;
     let sr_idx = (ctx.gekko.read_gpr(instr.rb()) >> 28) as usize;
     ctx.gekko.write_gpr(instr.rd(), ctx.gekko.sr[sr_idx].raw());
 }
 
 #[inline(always)]
 pub fn mftb<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
-    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP_MFTB) as u64;
+    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(opcode::MFTB) as u64;
     let tbr = instr.spr_swapped();
     let val = match tbr {
         268 => ctx.scheduler.timebase_lower(),
@@ -92,7 +91,7 @@ pub fn mftb<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction
 
 #[inline(always)]
 pub fn twi<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
-    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP_TWI) as u64;
+    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(opcode::TWI) as u64;
     let a = ctx.gekko.read_gpr(instr.ra()) as i32;
     let simm = instr.simm();
     let to = instr.to();
@@ -110,7 +109,7 @@ pub fn twi<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction)
 
 #[inline(always)]
 pub fn tw<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
-    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP_TW) as u64;
+    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(opcode::TW) as u64;
     let a = ctx.gekko.read_gpr(instr.ra()) as i32;
     let b = ctx.gekko.read_gpr(instr.rb()) as i32;
     let to = instr.to();
@@ -127,10 +126,10 @@ pub fn tw<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) 
 }
 
 #[inline(always)]
-pub fn nop<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn nop<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
 
-    if matches!(OP, OP_DCBF | OP_DCBST) {
+    if matches!(OP, opcode::DCBF | opcode::DCBST) {
         let base = ctx.gekko.read_gpr_or_zero(instr.ra());
         let ea = base.wrapping_add(ctx.gekko.read_gpr(instr.rb()));
         ctx.mmio.mark_memory_dirty_range(
@@ -143,7 +142,7 @@ pub fn nop<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
 /// dcbz / dcbz_l zero the targeted 32-byte cache line via `System::dcbz_line`.
 /// TODO: What happens if games zero out 0x80000000..0x80008000?
 #[inline(always)]
-pub fn dcbz<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn dcbz<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
     let base = ctx.gekko.read_gpr_or_zero(instr.ra());
     let ea = base.wrapping_add(ctx.gekko.read_gpr(instr.rb()));
@@ -152,7 +151,7 @@ pub fn dcbz<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, ins
 
 #[inline(always)]
 pub fn sc<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, _instr: Instruction) {
-    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP_SC) as u64;
+    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(opcode::SC) as u64;
     ctx.cause_syscall_interrupt();
 }
 

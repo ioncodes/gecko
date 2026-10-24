@@ -2,12 +2,12 @@ use super::translator::FunctionBuilder;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{InstBuilder, Value, types};
 
-use crate::gekko::instruction::Instruction;
+use crate::gekko::instruction::{Instruction, opcode};
+use crate::gekko::jit::abi;
 use crate::gekko::jit::translator::{
     self, AddmeSubfmeKind, AddzeSubfzeKind, BlockEmitContext, ImmLogical, JitTranslator, LogicalFullOp, LogicalOp,
     MemSize, ShiftKind, TermEmit, vmctx_flags,
 };
-use crate::gekko::jit::{abi, lut};
 use crate::system::SystemId;
 
 #[inline(always)]
@@ -54,37 +54,37 @@ fn emit_must_deliver_external_interrupt<const SYSTEM: SystemId>(
 }
 
 #[inline(always)]
-pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn alu<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let (builder, _) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     match OP {
-        lut::OP_ADDI => translator::emit_addi::<SYSTEM>(builder, t.ctx_ptr, instr),
-        lut::OP_ADDIS => translator::emit_addis::<SYSTEM>(builder, t.ctx_ptr, instr),
-        lut::OP_ORI => translator::emit_ori::<SYSTEM>(builder, t.ctx_ptr, instr),
-        lut::OP_ORIS => translator::emit_oris::<SYSTEM>(builder, t.ctx_ptr, instr),
+        opcode::ADDI => translator::emit_addi::<SYSTEM>(builder, t.ctx_ptr, instr),
+        opcode::ADDIS => translator::emit_addis::<SYSTEM>(builder, t.ctx_ptr, instr),
+        opcode::ORI => translator::emit_ori::<SYSTEM>(builder, t.ctx_ptr, instr),
+        opcode::ORIS => translator::emit_oris::<SYSTEM>(builder, t.ctx_ptr, instr),
 
-        lut::OP_XORI => {
+        opcode::XORI => {
             translator::emit_imm_logical::<SYSTEM>(builder, t.ctx_ptr, instr, ImmLogical::Xor, false);
         }
-        lut::OP_XORIS => {
+        opcode::XORIS => {
             translator::emit_imm_logical::<SYSTEM>(builder, t.ctx_ptr, instr, ImmLogical::Xor, true);
         }
-        lut::OP_ANDI_DOT => {
+        opcode::ANDI_DOT => {
             let r = translator::emit_imm_logical::<SYSTEM>(builder, t.ctx_ptr, instr, ImmLogical::And, false);
             translator::emit_update_cr0::<SYSTEM>(builder, t.ctx_ptr, r);
         }
-        lut::OP_ANDIS_DOT => {
+        opcode::ANDIS_DOT => {
             let r = translator::emit_imm_logical::<SYSTEM>(builder, t.ctx_ptr, instr, ImmLogical::And, true);
             translator::emit_update_cr0::<SYSTEM>(builder, t.ctx_ptr, r);
         }
 
-        lut::OP_MULLI => translator::emit_mulli::<SYSTEM>(builder, t.ctx_ptr, instr),
-        lut::OP_SUBFIC => translator::emit_subfic::<SYSTEM>(builder, t.ctx_ptr, instr),
-        lut::OP_ADDIC => translator::emit_addic::<SYSTEM>(builder, t.ctx_ptr, instr, false),
-        lut::OP_ADDIC_DOT => translator::emit_addic::<SYSTEM>(builder, t.ctx_ptr, instr, true),
+        opcode::MULLI => translator::emit_mulli::<SYSTEM>(builder, t.ctx_ptr, instr),
+        opcode::SUBFIC => translator::emit_subfic::<SYSTEM>(builder, t.ctx_ptr, instr),
+        opcode::ADDIC => translator::emit_addic::<SYSTEM>(builder, t.ctx_ptr, instr, false),
+        opcode::ADDIC_DOT => translator::emit_addic::<SYSTEM>(builder, t.ctx_ptr, instr, true),
 
-        lut::OP_ADDX => {
+        opcode::ADDX => {
             let a = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.ra());
             let b = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.rb());
             let r = translator::emit_add_xform::<SYSTEM>(builder, t.ctx_ptr, instr);
@@ -97,7 +97,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
                 translator::emit_update_cr0::<SYSTEM>(builder, t.ctx_ptr, r);
             }
         }
-        lut::OP_ADDCX => {
+        opcode::ADDCX => {
             let a = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.ra());
             let b = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.rb());
             let r = translator::emit_addc_xform::<SYSTEM>(builder, t.ctx_ptr, instr);
@@ -110,7 +110,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
                 translator::emit_update_cr0::<SYSTEM>(builder, t.ctx_ptr, r);
             }
         }
-        lut::OP_ADDEX => {
+        opcode::ADDEX => {
             let a = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.ra());
             let b = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.rb());
             let r = translator::emit_adde_xform::<SYSTEM>(builder, t.ctx_ptr, instr);
@@ -123,7 +123,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
                 translator::emit_update_cr0::<SYSTEM>(builder, t.ctx_ptr, r);
             }
         }
-        lut::OP_ADDZEX => {
+        opcode::ADDZEX => {
             let a = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.ra());
             let r = translator::emit_addze_subfze::<SYSTEM>(builder, t.ctx_ptr, instr, AddzeSubfzeKind::Addze);
 
@@ -136,7 +136,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
                 translator::emit_update_cr0::<SYSTEM>(builder, t.ctx_ptr, r);
             }
         }
-        lut::OP_ADDMEX => {
+        opcode::ADDMEX => {
             let a = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.ra());
             let r = translator::emit_addme_subfme::<SYSTEM>(builder, t.ctx_ptr, instr, AddmeSubfmeKind::Addme);
 
@@ -150,7 +150,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
             }
         }
 
-        lut::OP_SUBFX => {
+        opcode::SUBFX => {
             let a = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.ra());
             let b = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.rb());
             let r = translator::emit_subf_xform::<SYSTEM>(builder, t.ctx_ptr, instr);
@@ -163,7 +163,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
                 translator::emit_update_cr0::<SYSTEM>(builder, t.ctx_ptr, r);
             }
         }
-        lut::OP_SUBFCX => {
+        opcode::SUBFCX => {
             let a = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.ra());
             let b = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.rb());
             let r = translator::emit_subfc_xform::<SYSTEM>(builder, t.ctx_ptr, instr);
@@ -176,7 +176,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
                 translator::emit_update_cr0::<SYSTEM>(builder, t.ctx_ptr, r);
             }
         }
-        lut::OP_SUBFEX => {
+        opcode::SUBFEX => {
             let a = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.ra());
             let b = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.rb());
             let r = translator::emit_subfe_xform::<SYSTEM>(builder, t.ctx_ptr, instr);
@@ -189,7 +189,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
                 translator::emit_update_cr0::<SYSTEM>(builder, t.ctx_ptr, r);
             }
         }
-        lut::OP_SUBFZEX => {
+        opcode::SUBFZEX => {
             let a = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.ra());
             let r = translator::emit_addze_subfze::<SYSTEM>(builder, t.ctx_ptr, instr, AddzeSubfzeKind::Subfze);
 
@@ -203,7 +203,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
                 translator::emit_update_cr0::<SYSTEM>(builder, t.ctx_ptr, r);
             }
         }
-        lut::OP_SUBFMEX => {
+        opcode::SUBFMEX => {
             let a = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.ra());
             let r = translator::emit_addme_subfme::<SYSTEM>(builder, t.ctx_ptr, instr, AddmeSubfmeKind::Subfme);
 
@@ -218,7 +218,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
             }
         }
 
-        lut::OP_NEGX => {
+        opcode::NEGX => {
             let a = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.ra());
             let r = translator::emit_neg::<SYSTEM>(builder, t.ctx_ptr, instr);
 
@@ -232,7 +232,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
             }
         }
 
-        lut::OP_MULLWX => {
+        opcode::MULLWX => {
             let a = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.ra());
             let b = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.rb());
             let r = translator::emit_mullw::<SYSTEM>(builder, t.ctx_ptr, instr);
@@ -250,14 +250,14 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
                 translator::emit_update_cr0::<SYSTEM>(builder, t.ctx_ptr, r);
             }
         }
-        lut::OP_MULHWX => {
+        opcode::MULHWX => {
             let r = translator::emit_mulhw::<SYSTEM>(builder, t.ctx_ptr, instr, true);
 
             if instr.rc() {
                 translator::emit_update_cr0::<SYSTEM>(builder, t.ctx_ptr, r);
             }
         }
-        lut::OP_MULHWUX => {
+        opcode::MULHWUX => {
             let r = translator::emit_mulhw::<SYSTEM>(builder, t.ctx_ptr, instr, false);
 
             if instr.rc() {
@@ -265,7 +265,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
             }
         }
 
-        lut::OP_DIVWUX => {
+        opcode::DIVWUX => {
             let b = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.rb());
             let r = translator::emit_divwu::<SYSTEM>(builder, t.ctx_ptr, instr);
 
@@ -278,7 +278,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
                 translator::emit_update_cr0::<SYSTEM>(builder, t.ctx_ptr, r);
             }
         }
-        lut::OP_DIVWX => {
+        opcode::DIVWX => {
             let a = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.ra());
             let b = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.rb());
             let r = translator::emit_divw::<SYSTEM>(builder, t.ctx_ptr, instr);
@@ -304,14 +304,14 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
 }
 
 #[inline(always)]
-pub fn rotate<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn rotate<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let (builder, _) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     let r = match OP {
-        lut::OP_RLWIMIX => translator::emit_rlwimi::<SYSTEM>(builder, t.ctx_ptr, instr),
-        lut::OP_RLWINMX => translator::emit_rlwinm::<SYSTEM>(builder, t.ctx_ptr, instr),
-        lut::OP_RLWNMX => translator::emit_rlwnm::<SYSTEM>(builder, t.ctx_ptr, instr),
+        opcode::RLWIMIX => translator::emit_rlwimi::<SYSTEM>(builder, t.ctx_ptr, instr),
+        opcode::RLWINMX => translator::emit_rlwinm::<SYSTEM>(builder, t.ctx_ptr, instr),
+        opcode::RLWNMX => translator::emit_rlwnm::<SYSTEM>(builder, t.ctx_ptr, instr),
         _ => return,
     };
 
@@ -323,29 +323,29 @@ pub fn rotate<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, inst
 }
 
 #[inline(always)]
-pub fn logical<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn logical<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let (builder, _) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     let r = match OP {
-        lut::OP_ANDX => translator::emit_logical_xform::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalOp::And),
-        lut::OP_ORX => translator::emit_logical_xform::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalOp::Or),
-        lut::OP_XORX => translator::emit_logical_xform::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalOp::Xor),
+        opcode::ANDX => translator::emit_logical_xform::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalOp::And),
+        opcode::ORX => translator::emit_logical_xform::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalOp::Or),
+        opcode::XORX => translator::emit_logical_xform::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalOp::Xor),
 
-        lut::OP_NORX => translator::emit_logical_xform_full::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalFullOp::Nor),
-        lut::OP_NANDX => translator::emit_logical_xform_full::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalFullOp::Nand),
-        lut::OP_ANDCX => translator::emit_logical_xform_full::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalFullOp::Andc),
-        lut::OP_ORCX => translator::emit_logical_xform_full::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalFullOp::Orc),
-        lut::OP_EQVX => translator::emit_logical_xform_full::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalFullOp::Eqv),
+        opcode::NORX => translator::emit_logical_xform_full::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalFullOp::Nor),
+        opcode::NANDX => translator::emit_logical_xform_full::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalFullOp::Nand),
+        opcode::ANDCX => translator::emit_logical_xform_full::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalFullOp::Andc),
+        opcode::ORCX => translator::emit_logical_xform_full::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalFullOp::Orc),
+        opcode::EQVX => translator::emit_logical_xform_full::<SYSTEM>(builder, t.ctx_ptr, instr, LogicalFullOp::Eqv),
 
-        lut::OP_SLWX => translator::emit_shift_xform::<SYSTEM>(builder, t.ctx_ptr, instr, ShiftKind::Slw),
-        lut::OP_SRWX => translator::emit_shift_xform::<SYSTEM>(builder, t.ctx_ptr, instr, ShiftKind::Srw),
-        lut::OP_SRAWX => translator::emit_sraw::<SYSTEM>(builder, t.ctx_ptr, instr),
-        lut::OP_SRAWIX => translator::emit_srawi::<SYSTEM>(builder, t.ctx_ptr, instr),
+        opcode::SLWX => translator::emit_shift_xform::<SYSTEM>(builder, t.ctx_ptr, instr, ShiftKind::Slw),
+        opcode::SRWX => translator::emit_shift_xform::<SYSTEM>(builder, t.ctx_ptr, instr, ShiftKind::Srw),
+        opcode::SRAWX => translator::emit_sraw::<SYSTEM>(builder, t.ctx_ptr, instr),
+        opcode::SRAWIX => translator::emit_srawi::<SYSTEM>(builder, t.ctx_ptr, instr),
 
-        lut::OP_CNTLZWX => translator::emit_cntlzw::<SYSTEM>(builder, t.ctx_ptr, instr),
-        lut::OP_EXTSBX => translator::emit_extend::<SYSTEM>(builder, t.ctx_ptr, instr, types::I8),
-        lut::OP_EXTSHX => translator::emit_extend::<SYSTEM>(builder, t.ctx_ptr, instr, types::I16),
+        opcode::CNTLZWX => translator::emit_cntlzw::<SYSTEM>(builder, t.ctx_ptr, instr),
+        opcode::EXTSBX => translator::emit_extend::<SYSTEM>(builder, t.ctx_ptr, instr, types::I8),
+        opcode::EXTSHX => translator::emit_extend::<SYSTEM>(builder, t.ctx_ptr, instr, types::I16),
 
         _ => return,
     };
@@ -358,15 +358,15 @@ pub fn logical<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, ins
 }
 
 #[inline(always)]
-pub fn compare<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn compare<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let (builder, _) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     match OP {
-        lut::OP_CMPI => translator::emit_cmp_imm::<SYSTEM>(builder, t.ctx_ptr, instr, true),
-        lut::OP_CMPLI => translator::emit_cmp_imm::<SYSTEM>(builder, t.ctx_ptr, instr, false),
-        lut::OP_CMP => translator::emit_cmp_xform::<SYSTEM>(builder, t.ctx_ptr, instr, true),
-        lut::OP_CMPL => translator::emit_cmp_xform::<SYSTEM>(builder, t.ctx_ptr, instr, false),
+        opcode::CMPI => translator::emit_cmp_imm::<SYSTEM>(builder, t.ctx_ptr, instr, true),
+        opcode::CMPLI => translator::emit_cmp_imm::<SYSTEM>(builder, t.ctx_ptr, instr, false),
+        opcode::CMP => translator::emit_cmp_xform::<SYSTEM>(builder, t.ctx_ptr, instr, true),
+        opcode::CMPL => translator::emit_cmp_xform::<SYSTEM>(builder, t.ctx_ptr, instr, false),
         _ => return,
     }
 
@@ -374,16 +374,16 @@ pub fn compare<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, ins
 }
 
 #[inline(always)]
-pub fn cr_ops<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn cr_ops<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let (builder, _) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     match OP {
-        lut::OP_MFCR => {
+        opcode::MFCR => {
             let cr = translator::cr_load::<SYSTEM>(builder, t.ctx_ptr);
             translator::gpr_store::<SYSTEM>(builder, t.ctx_ptr, instr.rd(), cr);
         }
-        lut::OP_MTCRF => {
+        opcode::MTCRF => {
             let s = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.rs());
 
             let mut mask: u32 = 0;
@@ -400,16 +400,16 @@ pub fn cr_ops<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, inst
             translator::cr_store::<SYSTEM>(builder, t.ctx_ptr, merged);
         }
 
-        lut::OP_MCRF => translator::emit_mcrf::<SYSTEM>(builder, t.ctx_ptr, instr),
+        opcode::MCRF => translator::emit_mcrf::<SYSTEM>(builder, t.ctx_ptr, instr),
 
-        lut::OP_CRNOR => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 33),
-        lut::OP_CRANDC => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 129),
-        lut::OP_CRXOR => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 193),
-        lut::OP_CRNAND => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 225),
-        lut::OP_CRAND => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 257),
-        lut::OP_CREQV => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 289),
-        lut::OP_CRORC => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 417),
-        lut::OP_CROR => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 449),
+        opcode::CRNOR => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 33),
+        opcode::CRANDC => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 129),
+        opcode::CRXOR => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 193),
+        opcode::CRNAND => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 225),
+        opcode::CRAND => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 257),
+        opcode::CREQV => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 289),
+        opcode::CRORC => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 417),
+        opcode::CROR => translator::emit_cr_bit_op::<SYSTEM>(builder, t.ctx_ptr, instr, 449),
 
         _ => return,
     }
@@ -418,17 +418,17 @@ pub fn cr_ops<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, inst
 }
 
 #[inline(always)]
-pub fn segment<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn segment<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let (builder, _) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     match OP {
-        lut::OP_MFSR => {
+        opcode::MFSR => {
             let off = (abi::sr_base_offset::<SYSTEM>() + instr.sr() as usize * 4) as i32;
             let val = builder.ins().load(types::I32, vmctx_flags(), t.ctx_ptr, off);
             translator::gpr_store::<SYSTEM>(builder, t.ctx_ptr, instr.rd(), val);
         }
-        lut::OP_MTSR => {
+        opcode::MTSR => {
             let off = (abi::sr_base_offset::<SYSTEM>() + instr.sr() as usize * 4) as i32;
             let val = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.rs());
             builder.ins().store(vmctx_flags(), val, t.ctx_ptr, off);
@@ -440,12 +440,12 @@ pub fn segment<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, ins
 }
 
 #[inline(always)]
-pub fn msr<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn msr<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let (builder, _) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     match OP {
-        lut::OP_MFMSR => {
+        opcode::MFMSR => {
             let msr = builder
                 .ins()
                 .load(types::I32, vmctx_flags(), t.ctx_ptr, abi::msr_offset::<SYSTEM>() as i32);
@@ -453,7 +453,7 @@ pub fn msr<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
 
             t.handled_natively = true;
         }
-        lut::OP_MTMSR => {
+        opcode::MTMSR => {
             let val = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.rs());
             builder
                 .ins()
@@ -491,7 +491,7 @@ pub fn msr<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
             }
             t.handled_natively = true;
         }
-        lut::OP_RFI if t.is_terminator => {
+        opcode::RFI if t.is_terminator => {
             const RFI_MSR_MASK: i64 = 0x87C0_FFFF;
 
             let msr_off = abi::msr_offset::<SYSTEM>() as i32;
@@ -536,17 +536,17 @@ pub fn msr<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
 }
 
 #[inline(always)]
-pub fn spr<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn spr<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     match OP {
-        lut::OP_MFSPR => {
+        opcode::MFSPR => {
             if translator::emit_mfspr::<SYSTEM>(builder, t.ctx_ptr, instr, local) {
                 t.handled_natively = true;
             }
         }
-        lut::OP_MTSPR => {
+        opcode::MTSPR => {
             if translator::emit_mtspr::<SYSTEM>(builder, t.ctx_ptr, instr, local) {
                 if t.is_terminator {
                     t.last_terminator_nia = Some(builder.ins().iconst(types::I32, t.pc.wrapping_add(4) as i64));
@@ -559,21 +559,21 @@ pub fn spr<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
 }
 
 #[inline(always)]
-pub fn store_load<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn store_load<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     match OP {
-        lut::OP_LWZ => translator::emit_load::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U32, local.read_u32, false),
-        lut::OP_LWZU => translator::emit_load::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U32, local.read_u32, true),
-        lut::OP_LBZ => translator::emit_load::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U8, local.read_u8, false),
-        lut::OP_LBZU => translator::emit_load::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U8, local.read_u8, true),
-        lut::OP_LHZ => translator::emit_load::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U16, local.read_u16, false),
-        lut::OP_LHZU => translator::emit_load::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U16, local.read_u16, true),
-        lut::OP_LHA => translator::emit_lha_d_form::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_u16, false),
-        lut::OP_LHAU => translator::emit_lha_d_form::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_u16, true),
+        opcode::LWZ => translator::emit_load::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U32, local.read_u32, false),
+        opcode::LWZU => translator::emit_load::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U32, local.read_u32, true),
+        opcode::LBZ => translator::emit_load::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U8, local.read_u8, false),
+        opcode::LBZU => translator::emit_load::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U8, local.read_u8, true),
+        opcode::LHZ => translator::emit_load::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U16, local.read_u16, false),
+        opcode::LHZU => translator::emit_load::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U16, local.read_u16, true),
+        opcode::LHA => translator::emit_lha_d_form::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_u16, false),
+        opcode::LHAU => translator::emit_lha_d_form::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_u16, true),
 
-        lut::OP_STW => translator::emit_store::<SYSTEM>(
+        opcode::STW => translator::emit_store::<SYSTEM>(
             builder,
             t.ctx_ptr,
             instr,
@@ -582,7 +582,7 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, 
             local.cause_smc_write,
             false,
         ),
-        lut::OP_STWU => translator::emit_store::<SYSTEM>(
+        opcode::STWU => translator::emit_store::<SYSTEM>(
             builder,
             t.ctx_ptr,
             instr,
@@ -591,7 +591,7 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, 
             local.cause_smc_write,
             true,
         ),
-        lut::OP_STB => translator::emit_store::<SYSTEM>(
+        opcode::STB => translator::emit_store::<SYSTEM>(
             builder,
             t.ctx_ptr,
             instr,
@@ -600,7 +600,7 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, 
             local.cause_smc_write,
             false,
         ),
-        lut::OP_STBU => translator::emit_store::<SYSTEM>(
+        opcode::STBU => translator::emit_store::<SYSTEM>(
             builder,
             t.ctx_ptr,
             instr,
@@ -609,7 +609,7 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, 
             local.cause_smc_write,
             true,
         ),
-        lut::OP_STH => translator::emit_store::<SYSTEM>(
+        opcode::STH => translator::emit_store::<SYSTEM>(
             builder,
             t.ctx_ptr,
             instr,
@@ -618,7 +618,7 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, 
             local.cause_smc_write,
             false,
         ),
-        lut::OP_STHU => translator::emit_store::<SYSTEM>(
+        opcode::STHU => translator::emit_store::<SYSTEM>(
             builder,
             t.ctx_ptr,
             instr,
@@ -628,31 +628,31 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, 
             true,
         ),
 
-        lut::OP_LMW => translator::emit_lmw_stmw::<SYSTEM>(builder, t.ctx_ptr, instr, local, false),
-        lut::OP_STMW => translator::emit_lmw_stmw::<SYSTEM>(builder, t.ctx_ptr, instr, local, true),
+        opcode::LMW => translator::emit_lmw_stmw::<SYSTEM>(builder, t.ctx_ptr, instr, local, false),
+        opcode::STMW => translator::emit_lmw_stmw::<SYSTEM>(builder, t.ctx_ptr, instr, local, true),
 
-        lut::OP_LWZX => {
+        opcode::LWZX => {
             translator::emit_load_xform::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U32, local.read_u32, false)
         }
-        lut::OP_LWZUX => {
+        opcode::LWZUX => {
             translator::emit_load_xform::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U32, local.read_u32, true)
         }
-        lut::OP_LBZX => {
+        opcode::LBZX => {
             translator::emit_load_xform::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U8, local.read_u8, false)
         }
-        lut::OP_LBZUX => {
+        opcode::LBZUX => {
             translator::emit_load_xform::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U8, local.read_u8, true)
         }
-        lut::OP_LHZX => {
+        opcode::LHZX => {
             translator::emit_load_xform::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U16, local.read_u16, false)
         }
-        lut::OP_LHZUX => {
+        opcode::LHZUX => {
             translator::emit_load_xform::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U16, local.read_u16, true)
         }
-        lut::OP_LHAX => translator::emit_lha_xform::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_u16, false),
-        lut::OP_LHAUX => translator::emit_lha_xform::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_u16, true),
+        opcode::LHAX => translator::emit_lha_xform::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_u16, false),
+        opcode::LHAUX => translator::emit_lha_xform::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_u16, true),
 
-        lut::OP_STWX => translator::emit_store_xform::<SYSTEM>(
+        opcode::STWX => translator::emit_store_xform::<SYSTEM>(
             builder,
             t.ctx_ptr,
             instr,
@@ -661,7 +661,7 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, 
             local.cause_smc_write,
             false,
         ),
-        lut::OP_STWUX => translator::emit_store_xform::<SYSTEM>(
+        opcode::STWUX => translator::emit_store_xform::<SYSTEM>(
             builder,
             t.ctx_ptr,
             instr,
@@ -670,7 +670,7 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, 
             local.cause_smc_write,
             true,
         ),
-        lut::OP_STBX => translator::emit_store_xform::<SYSTEM>(
+        opcode::STBX => translator::emit_store_xform::<SYSTEM>(
             builder,
             t.ctx_ptr,
             instr,
@@ -679,7 +679,7 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, 
             local.cause_smc_write,
             false,
         ),
-        lut::OP_STBUX => translator::emit_store_xform::<SYSTEM>(
+        opcode::STBUX => translator::emit_store_xform::<SYSTEM>(
             builder,
             t.ctx_ptr,
             instr,
@@ -688,7 +688,7 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, 
             local.cause_smc_write,
             true,
         ),
-        lut::OP_STHX => translator::emit_store_xform::<SYSTEM>(
+        opcode::STHX => translator::emit_store_xform::<SYSTEM>(
             builder,
             t.ctx_ptr,
             instr,
@@ -697,7 +697,7 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, 
             local.cause_smc_write,
             false,
         ),
-        lut::OP_STHUX => translator::emit_store_xform::<SYSTEM>(
+        opcode::STHUX => translator::emit_store_xform::<SYSTEM>(
             builder,
             t.ctx_ptr,
             instr,
@@ -707,13 +707,13 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, 
             true,
         ),
 
-        lut::OP_LWBRX => {
+        opcode::LWBRX => {
             translator::emit_load_xform_brx::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U32, local.read_u32)
         }
-        lut::OP_LHBRX => {
+        opcode::LHBRX => {
             translator::emit_load_xform_brx::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U16, local.read_u16)
         }
-        lut::OP_STWBRX => translator::emit_store_xform_brx::<SYSTEM>(
+        opcode::STWBRX => translator::emit_store_xform_brx::<SYSTEM>(
             builder,
             t.ctx_ptr,
             instr,
@@ -721,7 +721,7 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, 
             local.write_u32,
             local.cause_smc_write,
         ),
-        lut::OP_STHBRX => translator::emit_store_xform_brx::<SYSTEM>(
+        opcode::STHBRX => translator::emit_store_xform_brx::<SYSTEM>(
             builder,
             t.ctx_ptr,
             instr,
@@ -737,19 +737,19 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, 
 }
 
 #[inline(always)]
-pub fn store_load_fp<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn store_load_fp<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     translator::emit_msr_fp_guard::<SYSTEM>(builder, t.ctx_ptr, instr, t.pc, t.exit_block, local, t.op_cycles);
 
     match OP {
-        lut::OP_LFS => translator::emit_lfs::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_f32, local.read_u32),
-        lut::OP_LFSU => translator::emit_lf_d_form_update::<SYSTEM>(builder, t.ctx_ptr, instr, true, local),
-        lut::OP_LFD => translator::emit_lfd::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_f64),
-        lut::OP_LFDU => translator::emit_lf_d_form_update::<SYSTEM>(builder, t.ctx_ptr, instr, false, local),
+        opcode::LFS => translator::emit_lfs::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_f32, local.read_u32),
+        opcode::LFSU => translator::emit_lf_d_form_update::<SYSTEM>(builder, t.ctx_ptr, instr, true, local),
+        opcode::LFD => translator::emit_lfd::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_f64),
+        opcode::LFDU => translator::emit_lf_d_form_update::<SYSTEM>(builder, t.ctx_ptr, instr, false, local),
 
-        lut::OP_STFS => translator::emit_stfs::<SYSTEM>(
+        opcode::STFS => translator::emit_stfs::<SYSTEM>(
             builder,
             t.ctx_ptr,
             instr,
@@ -757,27 +757,27 @@ pub fn store_load_fp<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslato
             local.write_u32,
             local.cause_smc_write,
         ),
-        lut::OP_STFSU => translator::emit_stf_d_form_update::<SYSTEM>(builder, t.ctx_ptr, instr, true, local),
-        lut::OP_STFD => {
+        opcode::STFSU => translator::emit_stf_d_form_update::<SYSTEM>(builder, t.ctx_ptr, instr, true, local),
+        opcode::STFD => {
             translator::emit_stfd::<SYSTEM>(builder, t.ctx_ptr, instr, local.write_f64, local.cause_smc_write)
         }
-        lut::OP_STFDU => translator::emit_stf_d_form_update::<SYSTEM>(builder, t.ctx_ptr, instr, false, local),
+        opcode::STFDU => translator::emit_stf_d_form_update::<SYSTEM>(builder, t.ctx_ptr, instr, false, local),
 
-        lut::OP_LFSX => translator::emit_lfsx::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_f32),
-        lut::OP_LFSUX => translator::emit_lfx_update::<SYSTEM>(builder, t.ctx_ptr, instr, true, local),
-        lut::OP_LFDX => translator::emit_lfdx::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_f64),
-        lut::OP_LFDUX => translator::emit_lfx_update::<SYSTEM>(builder, t.ctx_ptr, instr, false, local),
+        opcode::LFSX => translator::emit_lfsx::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_f32),
+        opcode::LFSUX => translator::emit_lfx_update::<SYSTEM>(builder, t.ctx_ptr, instr, true, local),
+        opcode::LFDX => translator::emit_lfdx::<SYSTEM>(builder, t.ctx_ptr, instr, local.read_f64),
+        opcode::LFDUX => translator::emit_lfx_update::<SYSTEM>(builder, t.ctx_ptr, instr, false, local),
 
-        lut::OP_STFSX => {
+        opcode::STFSX => {
             translator::emit_stfsx::<SYSTEM>(builder, t.ctx_ptr, instr, local.write_f32, local.cause_smc_write)
         }
-        lut::OP_STFSUX => translator::emit_stfx_update::<SYSTEM>(builder, t.ctx_ptr, instr, true, local),
-        lut::OP_STFDX => {
+        opcode::STFSUX => translator::emit_stfx_update::<SYSTEM>(builder, t.ctx_ptr, instr, true, local),
+        opcode::STFDX => {
             translator::emit_stfdx::<SYSTEM>(builder, t.ctx_ptr, instr, local.write_f64, local.cause_smc_write)
         }
-        lut::OP_STFDUX => translator::emit_stfx_update::<SYSTEM>(builder, t.ctx_ptr, instr, false, local),
+        opcode::STFDUX => translator::emit_stfx_update::<SYSTEM>(builder, t.ctx_ptr, instr, false, local),
 
-        lut::OP_STFIWX => {
+        opcode::STFIWX => {
             translator::emit_stfiwx::<SYSTEM>(builder, t.ctx_ptr, instr, local.write_u32, local.cause_smc_write)
         }
 
@@ -788,26 +788,26 @@ pub fn store_load_fp<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslato
 }
 
 #[inline(always)]
-pub fn store_load_psq<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn store_load_psq<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     translator::emit_msr_fp_guard::<SYSTEM>(builder, t.ctx_ptr, instr, t.pc, t.exit_block, local, t.op_cycles);
 
     match OP {
-        lut::OP_PSQ_L => translator::emit_psq_l::<SYSTEM>(builder, t.ctx_ptr, instr, t.pc, t.exit_block, local, false),
-        lut::OP_PSQ_LU => translator::emit_psq_l::<SYSTEM>(builder, t.ctx_ptr, instr, t.pc, t.exit_block, local, true),
-        lut::OP_PSQ_ST => {
+        opcode::PSQ_L => translator::emit_psq_l::<SYSTEM>(builder, t.ctx_ptr, instr, t.pc, t.exit_block, local, false),
+        opcode::PSQ_LU => translator::emit_psq_l::<SYSTEM>(builder, t.ctx_ptr, instr, t.pc, t.exit_block, local, true),
+        opcode::PSQ_ST => {
             translator::emit_psq_st::<SYSTEM>(builder, t.ctx_ptr, instr, t.pc, t.exit_block, local, false)
         }
-        lut::OP_PSQ_STU => {
+        opcode::PSQ_STU => {
             translator::emit_psq_st::<SYSTEM>(builder, t.ctx_ptr, instr, t.pc, t.exit_block, local, true)
         }
 
-        lut::OP_PSQ_LX => translator::emit_psq_x::<SYSTEM>(builder, t.ctx_ptr, instr, local, false, false),
-        lut::OP_PSQ_LUX => translator::emit_psq_x::<SYSTEM>(builder, t.ctx_ptr, instr, local, false, true),
-        lut::OP_PSQ_STX => translator::emit_psq_x::<SYSTEM>(builder, t.ctx_ptr, instr, local, true, false),
-        lut::OP_PSQ_STUX => translator::emit_psq_x::<SYSTEM>(builder, t.ctx_ptr, instr, local, true, true),
+        opcode::PSQ_LX => translator::emit_psq_x::<SYSTEM>(builder, t.ctx_ptr, instr, local, false, false),
+        opcode::PSQ_LUX => translator::emit_psq_x::<SYSTEM>(builder, t.ctx_ptr, instr, local, false, true),
+        opcode::PSQ_STX => translator::emit_psq_x::<SYSTEM>(builder, t.ctx_ptr, instr, local, true, false),
+        opcode::PSQ_STUX => translator::emit_psq_x::<SYSTEM>(builder, t.ctx_ptr, instr, local, true, true),
 
         _ => return,
     }
@@ -816,29 +816,29 @@ pub fn store_load_psq<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslat
 }
 
 #[inline(always)]
-pub fn nop<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn nop<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let _ = (instr, SYSTEM);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     match OP {
-        lut::OP_DCBF | lut::OP_DCBST => {
+        opcode::DCBF | opcode::DCBST => {
             let ea = translator::emit_x_form_ea::<SYSTEM>(builder, t.ctx_ptr, instr);
             builder.ins().call(local.mark_memory_writeback, &[t.ctx_ptr, ea]);
             t.handled_natively = true;
         }
-        lut::OP_ISYNC
-        | lut::OP_SYNC
-        | lut::OP_EIEIO
-        | lut::OP_DCBI
-        | lut::OP_DCBT
-        | lut::OP_DCBTST
-        | lut::OP_DCBA
-        | lut::OP_TLBIE
-        | lut::OP_TLBIA
-        | lut::OP_TLBSYNC
-        | lut::OP_TLBLD
-        | lut::OP_TLBLI => {
+        opcode::ISYNC
+        | opcode::SYNC
+        | opcode::EIEIO
+        | opcode::DCBI
+        | opcode::DCBT
+        | opcode::DCBTST
+        | opcode::DCBA
+        | opcode::TLBIE
+        | opcode::TLBIA
+        | opcode::TLBSYNC
+        | opcode::TLBLD
+        | opcode::TLBLI => {
             t.handled_natively = true;
         }
         _ => {}
@@ -851,7 +851,7 @@ pub fn nop<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: 
 /// the zeros go straight to backing memory via the slow store path.
 /// TODO: What happens if games zero out 0x80000000..0x80008000?
 #[inline(always)]
-pub fn dcbz<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn dcbz<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
@@ -862,7 +862,7 @@ pub fn dcbz<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr:
 }
 
 #[inline(always)]
-pub fn icbi<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn icbi<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
@@ -894,7 +894,7 @@ pub fn icbi<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr:
 }
 
 #[inline(always)]
-pub fn branch<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn branch<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     if !t.is_terminator {
         return;
     }
@@ -902,12 +902,12 @@ pub fn branch<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, inst
     let (builder, _) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     match OP {
-        lut::OP_BX => {
+        opcode::BX => {
             if let Some(slot_addr) = t.chain_slot_addr {
                 let target = if instr.aa() {
                     instr.li() as u32
                 } else {
-                    t.pc.wrapping_add_signed(instr.li())
+                    t.pc.wrapping_add_signed(instr.li() as i32)
                 };
 
                 if instr.lk() {
@@ -948,7 +948,7 @@ pub fn branch<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, inst
             }
         }
 
-        lut::OP_BCX => {
+        opcode::BCX => {
             match translator::emit_bc_with_chain::<SYSTEM>(
                 builder,
                 t.ctx_ptr,
@@ -973,7 +973,7 @@ pub fn branch<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, inst
             }
         }
 
-        lut::OP_BCLRX => {
+        opcode::BCLRX => {
             match translator::emit_bclr_dispatch::<SYSTEM>(
                 builder,
                 t.ctx_ptr,
@@ -997,7 +997,7 @@ pub fn branch<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, inst
             }
         }
 
-        lut::OP_BCCTRX => {
+        opcode::BCCTRX => {
             match translator::emit_bcctr_dispatch::<SYSTEM>(
                 builder,
                 t.ctx_ptr,
@@ -1026,7 +1026,7 @@ pub fn branch<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, inst
 }
 
 #[inline(always)]
-pub fn fp_ops<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
@@ -1041,7 +1041,7 @@ pub fn fp_ops<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, inst
 }
 
 #[inline(always)]
-pub fn ps_ops<const OP: u32, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
+pub fn ps_ops<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
     t.op_cycles = crate::gekko::cycles::cycles_for_op(OP);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
@@ -1081,7 +1081,7 @@ pub fn sc<const SYSTEM: SystemId>(t: &mut JitTranslator, _instr: Instruction) {
 
 #[inline(always)]
 pub fn mcrxr<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
-    t.op_cycles = crate::gekko::cycles::cycles_for_op(lut::OP_MCRXR);
+    t.op_cycles = crate::gekko::cycles::cycles_for_op(opcode::MCRXR);
     let (builder, _) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     translator::emit_mcrxr::<SYSTEM>(builder, t.ctx_ptr, instr);
@@ -1091,7 +1091,7 @@ pub fn mcrxr<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) 
 
 #[inline(always)]
 pub fn lwarx<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
-    t.op_cycles = crate::gekko::cycles::cycles_for_op(lut::OP_LWARX);
+    t.op_cycles = crate::gekko::cycles::cycles_for_op(opcode::LWARX);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     translator::emit_lwarx::<SYSTEM>(builder, t.ctx_ptr, instr, local);
@@ -1101,7 +1101,7 @@ pub fn lwarx<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) 
 
 #[inline(always)]
 pub fn stwcx_dot<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
-    t.op_cycles = crate::gekko::cycles::cycles_for_op(lut::OP_STWCX_DOT);
+    t.op_cycles = crate::gekko::cycles::cycles_for_op(opcode::STWCX_DOT);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     translator::emit_stwcx_dot::<SYSTEM>(builder, t.ctx_ptr, instr, local);
@@ -1111,7 +1111,7 @@ pub fn stwcx_dot<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instructi
 
 #[inline(always)]
 pub fn lswi<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
-    t.op_cycles = crate::gekko::cycles::cycles_for_op(lut::OP_LSWI);
+    t.op_cycles = crate::gekko::cycles::cycles_for_op(opcode::LSWI);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     let n = if instr.nb() == 0 { 32 } else { instr.nb() as u32 };
@@ -1130,7 +1130,7 @@ pub fn lswi<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
 
 #[inline(always)]
 pub fn stswi<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
-    t.op_cycles = crate::gekko::cycles::cycles_for_op(lut::OP_STSWI);
+    t.op_cycles = crate::gekko::cycles::cycles_for_op(opcode::STSWI);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     let n = if instr.nb() == 0 { 32 } else { instr.nb() as u32 };
@@ -1149,7 +1149,7 @@ pub fn stswi<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) 
 
 #[inline(always)]
 pub fn lswx<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
-    t.op_cycles = crate::gekko::cycles::cycles_for_op(lut::OP_LSWX);
+    t.op_cycles = crate::gekko::cycles::cycles_for_op(opcode::LSWX);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     let ea = translator::emit_x_form_ea::<SYSTEM>(builder, t.ctx_ptr, instr);
@@ -1161,7 +1161,7 @@ pub fn lswx<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
 
 #[inline(always)]
 pub fn stswx<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
-    t.op_cycles = crate::gekko::cycles::cycles_for_op(lut::OP_STSWX);
+    t.op_cycles = crate::gekko::cycles::cycles_for_op(opcode::STSWX);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     let ea = translator::emit_x_form_ea::<SYSTEM>(builder, t.ctx_ptr, instr);
@@ -1173,7 +1173,7 @@ pub fn stswx<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) 
 
 #[inline(always)]
 pub fn eciwx<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
-    t.op_cycles = crate::gekko::cycles::cycles_for_op(lut::OP_ECIWX);
+    t.op_cycles = crate::gekko::cycles::cycles_for_op(opcode::ECIWX);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     translator::emit_load_xform::<SYSTEM>(builder, t.ctx_ptr, instr, MemSize::U32, local.read_u32, false);
@@ -1183,7 +1183,7 @@ pub fn eciwx<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) 
 
 #[inline(always)]
 pub fn ecowx<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
-    t.op_cycles = crate::gekko::cycles::cycles_for_op(lut::OP_ECOWX);
+    t.op_cycles = crate::gekko::cycles::cycles_for_op(opcode::ECOWX);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     translator::emit_store_xform::<SYSTEM>(
@@ -1201,7 +1201,7 @@ pub fn ecowx<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) 
 
 #[inline(always)]
 pub fn mfsrin<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
-    t.op_cycles = crate::gekko::cycles::cycles_for_op(lut::OP_MFSRIN);
+    t.op_cycles = crate::gekko::cycles::cycles_for_op(opcode::MFSRIN);
     let (builder, _) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     let b = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.rb());
@@ -1223,7 +1223,7 @@ pub fn mfsrin<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction)
 
 #[inline(always)]
 pub fn mtsrin<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
-    t.op_cycles = crate::gekko::cycles::cycles_for_op(lut::OP_MTSRIN);
+    t.op_cycles = crate::gekko::cycles::cycles_for_op(opcode::MTSRIN);
     let (builder, _) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     let b = translator::gpr_load::<SYSTEM>(builder, t.ctx_ptr, instr.rb());
@@ -1245,7 +1245,7 @@ pub fn mtsrin<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction)
 
 #[inline(always)]
 pub fn mftb<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
-    t.op_cycles = crate::gekko::cycles::cycles_for_op(lut::OP_MFTB);
+    t.op_cycles = crate::gekko::cycles::cycles_for_op(opcode::MFTB);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     let tbr = instr.spr_swapped() as u16;
@@ -1286,7 +1286,7 @@ pub fn mftb<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
 
 #[inline(always)]
 pub fn tw<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
-    t.op_cycles = crate::gekko::cycles::cycles_for_op(lut::OP_TW);
+    t.op_cycles = crate::gekko::cycles::cycles_for_op(opcode::TW);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     translator::emit_tw::<SYSTEM>(builder, t.ctx_ptr, instr, t.pc, t.exit_block, local);
@@ -1296,7 +1296,7 @@ pub fn tw<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
 
 #[inline(always)]
 pub fn twi<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
-    t.op_cycles = crate::gekko::cycles::cycles_for_op(lut::OP_TWI);
+    t.op_cycles = crate::gekko::cycles::cycles_for_op(opcode::TWI);
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     translator::emit_twi::<SYSTEM>(builder, t.ctx_ptr, instr, t.pc, t.exit_block, local);
@@ -1306,4 +1306,4 @@ pub fn twi<const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {
 
 #[cold]
 #[inline(never)]
-pub fn invalid(_t: &mut JitTranslator, _instr: Instruction) {}
+pub fn invalid<const SYSTEM: SystemId>(_t: &mut JitTranslator, _instr: Instruction) {}

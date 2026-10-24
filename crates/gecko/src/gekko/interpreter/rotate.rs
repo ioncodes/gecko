@@ -1,5 +1,4 @@
-use crate::gekko::instruction::Instruction;
-use crate::gekko::lut::*;
+use crate::gekko::instruction::{Instruction, opcode};
 use crate::system::{System, SystemId};
 
 #[inline(always)]
@@ -10,20 +9,20 @@ fn mask(mb: u32, me: u32) -> u32 {
 }
 
 #[inline(always)]
-pub fn rotate<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn rotate<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
     let rs = ctx.gekko.read_gpr(instr.rs());
     let mb = instr.mb() as u32;
     let me = instr.me() as u32;
 
     let res = match OP {
-        OP_RLWINMX => rs.rotate_left(instr.sh() as u32) & mask(mb, me),
-        OP_RLWIMIX => {
+        opcode::RLWINMX => rs.rotate_left(instr.sh() as u32) & mask(mb, me),
+        opcode::RLWIMIX => {
             let m = mask(mb, me);
             let r = rs.rotate_left(instr.sh() as u32);
             (r & m) | (ctx.gekko.read_gpr(instr.ra()) & !m)
         }
-        OP_RLWNMX => {
+        opcode::RLWNMX => {
             let sh = ctx.gekko.read_gpr(instr.rb()) & 0x1F;
             rs.rotate_left(sh) & mask(mb, me)
         }

@@ -1,5 +1,4 @@
-use crate::gekko::instruction::Instruction;
-use crate::gekko::lut::*;
+use crate::gekko::instruction::{Instruction, opcode};
 use crate::system::{System, SystemId};
 
 #[inline(always)]
@@ -18,10 +17,10 @@ fn add_overflow(a: u32, b: u32, result: u32) -> bool {
 }
 
 #[inline(always)]
-pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn alu<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
     match OP {
-        OP_ADDX => {
+        opcode::ADDX => {
             let a = ctx.gekko.read_gpr(instr.ra());
             let b = ctx.gekko.read_gpr(instr.rb());
             let res = a.wrapping_add(b);
@@ -33,33 +32,33 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_ADDI | OP_ADDIS => {
+        opcode::ADDI | opcode::ADDIS => {
             let ra = ctx.gekko.read_gpr_or_zero(instr.ra());
-            let simm = if OP == OP_ADDIS {
+            let simm = if OP == opcode::ADDIS {
                 instr.simm() << 16
             } else {
                 instr.simm()
             };
             ctx.gekko.write_gpr(instr.rd(), ra.wrapping_add_signed(simm));
         }
-        OP_ORI | OP_ORIS => {
-            let imm = if OP == OP_ORIS {
+        opcode::ORI | opcode::ORIS => {
+            let imm = if OP == opcode::ORIS {
                 (instr.uimm() as u32) << 16
             } else {
                 instr.uimm() as u32
             };
             ctx.gekko.write_gpr(instr.ra(), ctx.gekko.read_gpr(instr.rs()) | imm);
         }
-        OP_XORI | OP_XORIS => {
-            let imm = if OP == OP_XORIS {
+        opcode::XORI | opcode::XORIS => {
+            let imm = if OP == opcode::XORIS {
                 (instr.uimm() as u32) << 16
             } else {
                 instr.uimm() as u32
             };
             ctx.gekko.write_gpr(instr.ra(), ctx.gekko.read_gpr(instr.rs()) ^ imm);
         }
-        OP_ANDI_DOT | OP_ANDIS_DOT => {
-            let mask = if OP == OP_ANDIS_DOT {
+        opcode::ANDI_DOT | opcode::ANDIS_DOT => {
+            let mask = if OP == opcode::ANDIS_DOT {
                 (instr.uimm() as u32) << 16
             } else {
                 instr.uimm() as u32
@@ -68,7 +67,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
             ctx.gekko.write_gpr(instr.ra(), val);
             ctx.gekko.update_cr0(val);
         }
-        OP_SUBFX => {
+        opcode::SUBFX => {
             let a = !ctx.gekko.read_gpr(instr.ra());
             let b = ctx.gekko.read_gpr(instr.rb());
             let res = a.wrapping_add(b).wrapping_add(1);
@@ -80,7 +79,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_NEGX => {
+        opcode::NEGX => {
             let a = ctx.gekko.read_gpr(instr.ra());
             let res = (!a).wrapping_add(1);
             ctx.gekko.write_gpr(instr.rd(), res);
@@ -91,7 +90,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_ADDCX => {
+        opcode::ADDCX => {
             let ra = ctx.gekko.read_gpr(instr.ra());
             let rb = ctx.gekko.read_gpr(instr.rb());
             let (res, carry) = ra.overflowing_add(rb);
@@ -104,7 +103,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_SUBFCX => {
+        opcode::SUBFCX => {
             let ra = ctx.gekko.read_gpr(instr.ra());
             let rb = ctx.gekko.read_gpr(instr.rb());
             let res = rb.wrapping_sub(ra);
@@ -117,7 +116,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_ADDEX => {
+        opcode::ADDEX => {
             let ra = ctx.gekko.read_gpr(instr.ra());
             let rb = ctx.gekko.read_gpr(instr.rb());
             let ca = ctx.gekko.spr.xer.carry() as u32;
@@ -132,7 +131,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_SUBFEX => {
+        opcode::SUBFEX => {
             let ra = ctx.gekko.read_gpr(instr.ra());
             let rb = ctx.gekko.read_gpr(instr.rb());
             let ca = ctx.gekko.spr.xer.carry() as u32;
@@ -147,7 +146,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_ADDZEX => {
+        opcode::ADDZEX => {
             let ra = ctx.gekko.read_gpr(instr.ra());
             let ca = ctx.gekko.spr.xer.carry() as u32;
             let (res, carry) = ra.overflowing_add(ca);
@@ -160,7 +159,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_SUBFZEX => {
+        opcode::SUBFZEX => {
             let ra = ctx.gekko.read_gpr(instr.ra());
             let ca = ctx.gekko.spr.xer.carry() as u32;
             let (res, carry) = (!ra).overflowing_add(ca);
@@ -173,7 +172,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_ADDMEX => {
+        opcode::ADDMEX => {
             let ra = ctx.gekko.read_gpr(instr.ra());
             let ca = ctx.gekko.spr.xer.carry() as u32;
             let (t1, c1) = ra.overflowing_add(ca);
@@ -187,7 +186,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_SUBFMEX => {
+        opcode::SUBFMEX => {
             let ra = ctx.gekko.read_gpr(instr.ra());
             let ca = ctx.gekko.spr.xer.carry() as u32;
             let (t1, c1) = (!ra).overflowing_add(ca);
@@ -201,7 +200,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_MULLWX => {
+        opcode::MULLWX => {
             let full = (ctx.gekko.read_gpr(instr.ra()) as i32 as i64)
                 .wrapping_mul(ctx.gekko.read_gpr(instr.rb()) as i32 as i64);
             let res = full as u32;
@@ -213,7 +212,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_DIVWUX => {
+        opcode::DIVWUX => {
             let ra = ctx.gekko.read_gpr(instr.ra());
             let rb = ctx.gekko.read_gpr(instr.rb());
             let res = if rb == 0 { 0 } else { ra / rb };
@@ -225,7 +224,7 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_DIVWX => {
+        opcode::DIVWX => {
             let ra = ctx.gekko.read_gpr(instr.ra()) as i32;
             let rb = ctx.gekko.read_gpr(instr.rb()) as i32;
             let res = if rb == 0 || (ra == i32::MIN && rb == -1) {
@@ -241,14 +240,14 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_MULHWUX => {
+        opcode::MULHWUX => {
             let res = ((ctx.gekko.read_gpr(instr.ra()) as u64 * ctx.gekko.read_gpr(instr.rb()) as u64) >> 32) as u32;
             ctx.gekko.write_gpr(instr.rd(), res);
             if instr.rc() {
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_MULHWX => {
+        opcode::MULHWX => {
             let res = ((ctx.gekko.read_gpr(instr.ra()) as i32 as i64 * ctx.gekko.read_gpr(instr.rb()) as i32 as i64)
                 >> 32) as u32;
             ctx.gekko.write_gpr(instr.rd(), res);
@@ -256,22 +255,22 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_SUBFIC => {
+        opcode::SUBFIC => {
             let ra = ctx.gekko.read_gpr(instr.ra());
             let simm = instr.simm() as u32;
             ctx.gekko.write_gpr(instr.rd(), simm.wrapping_sub(ra));
             ctx.gekko.spr.xer = ctx.gekko.spr.xer.with_carry(simm >= ra);
         }
-        OP_ADDIC | OP_ADDIC_DOT => {
+        opcode::ADDIC | opcode::ADDIC_DOT => {
             let ra = ctx.gekko.read_gpr(instr.ra());
             let (res, carry) = ra.overflowing_add(instr.simm() as u32);
             ctx.gekko.write_gpr(instr.rd(), res);
             ctx.gekko.spr.xer = ctx.gekko.spr.xer.with_carry(carry);
-            if OP == OP_ADDIC_DOT {
+            if OP == opcode::ADDIC_DOT {
                 ctx.gekko.update_cr0(res);
             }
         }
-        OP_MULLI => {
+        opcode::MULLI => {
             let res = (ctx.gekko.read_gpr(instr.ra()) as i32 as i64).wrapping_mul(instr.simm() as i64) as u32;
             ctx.gekko.write_gpr(instr.rd(), res);
         }
@@ -280,29 +279,29 @@ pub fn alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
 }
 
 #[inline(always)]
-pub fn logical<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn logical<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
     let rs = ctx.gekko.read_gpr(instr.rs());
     let rb = ctx.gekko.read_gpr(instr.rb());
 
     let res = match OP {
-        OP_ANDX => rs & rb,
-        OP_ORX => rs | rb,
-        OP_XORX => rs ^ rb,
-        OP_NANDX => !(rs & rb),
-        OP_NORX => !(rs | rb),
-        OP_ANDCX => rs & !rb,
-        OP_ORCX => rs | !rb,
-        OP_EQVX => !(rs ^ rb),
-        OP_SLWX => {
+        opcode::ANDX => rs & rb,
+        opcode::ORX => rs | rb,
+        opcode::XORX => rs ^ rb,
+        opcode::NANDX => !(rs & rb),
+        opcode::NORX => !(rs | rb),
+        opcode::ANDCX => rs & !rb,
+        opcode::ORCX => rs | !rb,
+        opcode::EQVX => !(rs ^ rb),
+        opcode::SLWX => {
             let sh = rb & 0x3F;
             if sh >= 32 { 0 } else { rs << sh }
         }
-        OP_SRWX => {
+        opcode::SRWX => {
             let sh = rb & 0x3F;
             if sh >= 32 { 0 } else { rs >> sh }
         }
-        OP_SRAWX => {
+        opcode::SRAWX => {
             let sh = rb & 0x3F;
             let signed = rs as i32;
             if sh >= 32 {
@@ -317,7 +316,7 @@ pub fn logical<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, 
                 (signed >> sh) as u32
             }
         }
-        OP_SRAWIX => {
+        opcode::SRAWIX => {
             let sh = instr.sh() as u32;
             let signed = rs as i32;
             if sh == 0 {
@@ -329,9 +328,9 @@ pub fn logical<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, 
                 (signed >> sh) as u32
             }
         }
-        OP_CNTLZWX => rs.leading_zeros(),
-        OP_EXTSHX => rs as i16 as i32 as u32,
-        OP_EXTSBX => rs as i8 as i32 as u32,
+        opcode::CNTLZWX => rs.leading_zeros(),
+        opcode::EXTSHX => rs as i16 as i32 as u32,
+        opcode::EXTSBX => rs as i8 as i32 as u32,
         _ => todo!("Logical instruction with OP = {OP:#x}"),
     };
 

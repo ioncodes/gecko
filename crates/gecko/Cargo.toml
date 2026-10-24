@@ -33,11 +33,9 @@ profile = ["dep:backtrace", "dep:windows-sys"]
 rendersink-blackbox = []
 hotpath = ["dep:hotpath", "hotpath/hotpath"]
 
-[build-dependencies]
-chipi-build = "0.9.1"
-
 [dependencies]
-chapa = "0.1.2"
+chapa = "0.11.0"
+chipi-macros = "1.0.1"
 dff = { path = "../dff" }
 tracing = "0.1.44"
 image = { path = "../image", default-features = false }

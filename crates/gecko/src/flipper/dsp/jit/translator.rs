@@ -16,7 +16,7 @@ pub struct ExternFuncs {
 }
 
 fn szat_liveness(spec: &BlockSpec, loop_end_table: &[u8; 0x10000]) -> Vec<bool> {
-    use disasm::dsp::GcDspInstruction as I;
+    use crate::flipper::dsp::instruction::{Instruction, opcode};
     let mut live = true;
     let mut needed = vec![true; spec.instrs.len()];
     let is_flag_independent_register = |reg: u8| reg != 19 && !(12..=15).contains(&reg);
@@ -26,70 +26,66 @@ fn szat_liveness(spec: &BlockSpec, loop_end_table: &[u8; 0x10000]) -> Vec<bool> 
             live = true;
         }
 
-        let bytes = [
-            (entry.raw >> 8) as u8,
-            entry.raw as u8,
-            (entry.raw >> 24) as u8,
-            (entry.raw >> 16) as u8,
-        ];
-        let Some((insn, _)) = I::decode(&bytes) else {
-            live = true;
+        let insn = Instruction::from_words(entry.raw as u16, (entry.raw >> 16) as u16);
 
-            continue;
-        };
-
-        match insn {
-            I::Add { .. }
-            | I::Addax { .. }
-            | I::Addr { .. }
-            | I::Addp { .. }
-            | I::Sub { .. }
-            | I::Subax { .. }
-            | I::Subr { .. }
-            | I::Subp { .. }
-            | I::Neg { .. }
-            | I::Movp { .. }
-            | I::Movpz { .. }
-            | I::Tst { .. }
-            | I::Clr { .. }
-            | I::Lsl16 { .. }
-            | I::Asr16 { .. }
-            | I::Lsr16 { .. }
-            | I::Mulac { .. }
-            | I::Mulmv { .. }
-            | I::Mulmvz { .. }
-            | I::Mulxac { .. }
-            | I::Mulxmv { .. }
-            | I::Mulxmvz { .. }
-            | I::Mulcac { .. }
-            | I::Mulcmv { .. }
-            | I::Mulcmvz { .. } => {
+        match insn.opcode() {
+            opcode::ADD
+            | opcode::ADDAX
+            | opcode::ADDR_
+            | opcode::ADDP
+            | opcode::SUB
+            | opcode::SUBAX
+            | opcode::SUBR
+            | opcode::SUBP
+            | opcode::NEG
+            | opcode::MOVP
+            | opcode::MOVPZ
+            | opcode::TST
+            | opcode::CLR
+            | opcode::LSL16
+            | opcode::ASR16
+            | opcode::LSR16
+            | opcode::MULAC
+            | opcode::MULMV
+            | opcode::MULMVZ
+            | opcode::MULXAC
+            | opcode::MULXMV
+            | opcode::MULXMVZ
+            | opcode::MULCAC
+            | opcode::MULCMV
+            | opcode::MULCMVZ => {
                 needed[idx] = live;
                 live = false;
             }
-            I::Nop
-            | I::Dar { .. }
-            | I::Iar { .. }
-            | I::Addarn { .. }
-            | I::Subarn { .. }
-            | I::Mul { .. }
-            | I::Mulx { .. }
-            | I::Mulc { .. }
-            | I::Nx0 { .. }
-            | I::Nx1 { .. }
-            | I::M0 { .. }
-            | I::M2 { .. }
-            | I::Set15 { .. }
-            | I::Clr15 { .. }
-            | I::Set16 { .. }
-            | I::Set40 { .. } => {}
-            I::Lri { rd, .. } | I::Lr { rd, .. } if is_flag_independent_register(rd) => {}
-            I::Sr { rs, .. } if is_flag_independent_register(rs) => {}
-            I::Lrr { d, .. } | I::Lrrd { d, .. } | I::Lrri { d, .. } | I::Lrrn { d, .. }
-                if is_flag_independent_register(d) => {}
-            I::Srr { s, .. } | I::Srrd { s, .. } | I::Srri { s, .. } | I::Srrn { s, .. }
-                if is_flag_independent_register(s) => {}
-            I::Mrr { dst, src } if is_flag_independent_register(dst) && is_flag_independent_register(src) => {}
+            opcode::NOP
+            | opcode::DAR
+            | opcode::IAR
+            | opcode::ADDARN
+            | opcode::SUBARN
+            | opcode::MUL
+            | opcode::MULX
+            | opcode::MULC
+            | opcode::NX_0
+            | opcode::NX_1
+            | opcode::M0
+            | opcode::M2
+            | opcode::SET15
+            | opcode::CLR15
+            | opcode::SET16
+            | opcode::SET40 => {}
+            opcode::LRI
+            | opcode::LR
+            | opcode::SR
+            | opcode::LRR
+            | opcode::LRRD
+            | opcode::LRRI
+            | opcode::LRRN
+            | opcode::SRR
+            | opcode::SRRD
+            | opcode::SRRI
+            | opcode::SRRN
+                if is_flag_independent_register(insn.r5()) => {}
+            opcode::MRR if is_flag_independent_register(insn.rdst()) && is_flag_independent_register(insn.r5()) => {}
             _ => live = true,
         }
     }
@@ -118,8 +114,8 @@ pub fn translate(
     let ctx_ptr: Value = builder.block_params(entry)[0];
 
     use crate::flipper::dsp::core::stack::DspStack;
-    use crate::flipper::dsp::instruction::Instruction;
-    use crate::flipper::dsp::jit::{jit_lut, translate as t};
+    use crate::flipper::dsp::instruction::{self, Instruction};
+    use crate::flipper::dsp::jit::{JitLut, translate as t};
     use cranelift_codegen::ir::MemFlagsData;
     let nia_offset = super::abi::dsp_nia_offset_max() as i32;
     let pc_offset = super::abi::dsp_pc_offset_max() as i32;
@@ -196,7 +192,8 @@ pub fn translate(
             size: entry.size,
             szat_needed: szat_needed[idx],
         };
-        jit_lut::dispatch(&mut tctx, Instruction(entry.raw));
+        let instr = Instruction::from_words(entry.raw as u16, (entry.raw >> 16) as u16);
+        JitLut::TABLE[instr.opcode()](&mut tctx, instr);
 
         if has_ext {
             let mut tctx2 = t::TranslatorCtx {
@@ -209,10 +206,8 @@ pub fn translate(
                 size: entry.size,
                 szat_needed: szat_needed[idx],
             };
-            jit_lut::dispatch_gc_dsp_ext(
-                &mut tctx2,
-                crate::flipper::dsp::instruction::GcDspExt(ext_byte.unwrap() as u8),
-            );
+            let ext = ext_byte.unwrap() as u8;
+            JitLut::EXT_TABLE[ext as usize](&mut tctx2, instruction::GcDspExt(ext));
         }
 
         if !dynamic_nia && !marked_loop_end {

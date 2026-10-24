@@ -15,14 +15,33 @@ mod wait;
 pub static FREE_IROM: &[u8] = include_bytes!("../../../../submodules/dolphin/Data/Sys/GC/dsp_rom.bin");
 pub static FREE_COEF: &[u8] = include_bytes!("../../../../submodules/dolphin/Data/Sys/GC/dsp_coef.bin");
 
-#[allow(dead_code, unused_variables, non_upper_case_globals, clippy::all)]
-pub mod lut {
-    include!(concat!(env!("OUT_DIR"), "/dsp_lut.rs"));
-}
+pub struct Lut<const SYSTEM: SystemId>;
 
-#[allow(dead_code, unused_variables, non_upper_case_globals, clippy::all)]
-pub mod lut_wii {
-    include!(concat!(env!("OUT_DIR"), "/dsp_lut_wii.rs"));
+impl<const SYSTEM: SystemId> Lut<SYSTEM> {
+    pub const TABLE: &[instruction::Handler<System<SYSTEM>>; instruction::OPCODE_COUNT] = crate::handler_table!(
+        crate::flipper::dsp::instruction, instruction::Handler<System<SYSTEM>>, SYSTEM, crate::flipper::dsp::interpreter;
+        groups {
+        control { NOP HALT IFCC JCC CALLCC RETCC RTICC JRCC CALLRCC }
+        loops { LOOP_REG BLOOP LOOPI BLOOPI }
+        addr_reg { DAR IAR SUBARN ADDARN }
+        load_store { LRI LR SR MRR SI LRR LRRD LRRI LRRN SRR SRRD SRRI SRRN LRS SRSH SRS ILRR ILRRD ILRRI ILRRN }
+        imm_alu { ADDI XORI ANDI ORI CMPI ANDF ANDCF ADDIS CMPIS LRIS }
+        add_sub { ADDR_ ADDAX ADD ADDP SUBR SUBAX SUB SUBP ADDAXL ADDPAXZ }
+        move_ops { MOVR MOVAX MOV MOVP MOVPZ MOVNP }
+        inc_dec { INCM INC DECM DEC NEG ABS_AC }
+        cmp_test { CMP CMPAXH TST TSTPROD TSTAXH NX_0 NX_1 CLR CLRP CLRL }
+        logic { XORR ANDR ORR ANDC ORC XORC NOT_AC }
+        shifts { LSL LSR ASL ASR LSL16 LSR16 ASR16 LSRN ASRN LSRNRX ASRNRX LSRNR ASRNR }
+        status { SBCLR SBSET M2 M0 CLR15 SET15 SET16 SET40 }
+        mul { MUL MULX MULC MULAXH MULMV MULMVZ MULAC MULXMV MULXMVZ MULXAC MULCMV MULCMVZ MULCAC MADD MSUB MADDX MSUBX MADDC MSUBC }
+        }
+        singles {}
+    );
+    pub const EXT_TABLE: &[instruction::ExtHandler<System<SYSTEM>>; 256] = crate::ext_table!(
+        instruction::ExtHandler<System<SYSTEM>>,
+        SYSTEM,
+        crate::flipper::dsp::interpreter
+    );
 }
 
 use crate::flipper::dsp::instruction::Instruction;
@@ -149,7 +168,7 @@ impl Dsp {
             aram_dma_control: regs::AramDmaControl::from_raw(0),
             audio_dma_start_addr: regs::AudioDmaStartAddr::from_raw(0),
             audio_dma_control: regs::AudioDmaControl::from_raw(0),
-            dma_control: core::regs::DspDmaControl::new(),
+            dma_control: core::regs::DspDmaControl::zeroed(),
             dma_length: 0,
             dma_dsp_addr: 0,
             dma_ram_addr_hi: 0,
@@ -401,10 +420,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let pc = self.dsp.registers.pc as usize;
         let w0 = self.dsp.read_imem(pc as u16);
         let w1 = self.dsp.read_imem((pc as u16).wrapping_add(1));
-        let buf = [(w0 >> 8) as u8, w0 as u8, (w1 >> 8) as u8, w1 as u8];
-        let instr = Instruction::from_be_bytes(&buf);
+        let instr = Instruction::from_words(w0, w1);
         self.dsp.registers.cia = self.dsp.registers.pc;
-        let natural_nia = self.dsp.registers.cia.wrapping_add(lut::instr_size(instr) as u16);
+        let natural_nia = self.dsp.registers.cia.wrapping_add(instr.size());
         self.dsp.registers.nia = natural_nia;
 
         let ext_op = instr.ext_opcode();
@@ -915,24 +933,12 @@ fn write_word(mem: &mut [u8], word_addr: u16, value: u16) {
 
 #[inline(always)]
 pub fn dispatch<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
-    if SYSTEM == crate::system::GC {
-        let ctx: &mut crate::gamecube::GameCube = unsafe { ::core::mem::transmute(ctx) };
-        self::lut::dispatch(ctx, instr);
-    } else {
-        let ctx: &mut crate::wii::Wii = unsafe { ::core::mem::transmute(ctx) };
-        self::lut_wii::dispatch(ctx, instr);
-    }
+    instruction::dispatch(Lut::<SYSTEM>::TABLE, ctx, instr);
 }
 
 #[inline(always)]
 pub fn dispatch_gc_dsp_ext<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: instruction::GcDspExt) {
-    if SYSTEM == crate::system::GC {
-        let ctx: &mut crate::gamecube::GameCube = unsafe { ::core::mem::transmute(ctx) };
-        self::lut::dispatch_gc_dsp_ext(ctx, instr);
-    } else {
-        let ctx: &mut crate::wii::Wii = unsafe { ::core::mem::transmute(ctx) };
-        self::lut_wii::dispatch_gc_dsp_ext(ctx, instr);
-    }
+    Lut::<SYSTEM>::EXT_TABLE[instr.0 as usize](ctx, instr);
 }
 
 #[cfg(feature = "jit")]

@@ -14,7 +14,7 @@ gx-stats = ["gecko/gx-stats"]
 wgpu = "29.0.3"
 bytemuck = { version = "1.25.0", features = ["derive"] }
 gecko = { path = "../gecko", default-features = false }
-chapa = "0.1.2"
+chapa = "0.11.0"
 wesl = "0.3.2"
 glam = { version = "0.33.7", features = ["bytemuck"] }
 crossbeam-channel = "0.5.15"
