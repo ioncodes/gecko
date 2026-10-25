@@ -4,6 +4,7 @@ use super::{Bus, Cpu, Mode, multiply};
 
 const ARM_SEMIHOSTING: u32 = 0x12_3456;
 const THUMB_SEMIHOSTING: u8 = 0xAB;
+const UNDEFINED_INSTRUCTION_VECTOR: u32 = 0x04;
 
 const SYS_WRITEC: u32 = 0x03;
 const SYS_WRITE0: u32 = 0x04;
@@ -72,7 +73,8 @@ impl<B: Bus> Interpreter<'_, B> {
         }
 
         let return_address = self.cpu.pc().wrapping_sub(4);
-        self.cpu.enter_exception(Mode::Undefined, 0x04, return_address);
+        self.cpu
+            .enter_exception(Mode::Undefined, UNDEFINED_INSTRUCTION_VECTOR, return_address);
         false
     }
 
@@ -541,13 +543,10 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         }
     }
 
-    fn on_invalid(&mut self, inst: arm::Instruction) {
-        panic!(
-            "undefined ARM instruction {:#010X} at {:#010X}\n{}",
-            inst.0,
-            self.cpu.pc().wrapping_sub(8),
-            self.cpu
-        );
+    fn on_invalid(&mut self, _inst: arm::Instruction) {
+        let return_address = self.cpu.pc().wrapping_sub(4);
+        self.cpu
+            .enter_exception(Mode::Undefined, UNDEFINED_INSTRUCTION_VECTOR, return_address);
     }
 }
 
