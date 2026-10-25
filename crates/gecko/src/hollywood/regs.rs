@@ -1,3 +1,4 @@
+use crate::hollywood::ipc;
 use crate::mmio::traits::{MmioAccess, WriteMask};
 use crate::{System, SystemId};
 
@@ -49,9 +50,7 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for PpcCtrl {
         let current = sys.hollywood.ipc.ppcctrl;
 
         // these are write 1 to clear
-        sys.hollywood.ipc.ppcctrl = incoming
-            .with_arm_post_ack(current.arm_post_ack() && !incoming.arm_post_ack())
-            .with_arm_response(current.arm_response() && !incoming.arm_response());
+        sys.hollywood.ipc.write_ppc_control(incoming);
 
         tracing::debug!(
             incoming = format!("{:#010X}", incoming.raw()),
@@ -59,6 +58,11 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for PpcCtrl {
             after = format!("{:#010X}", sys.hollywood.ipc.ppcctrl.raw()),
             "PPCCTRL write"
         );
+
+        if sys.starlet.is_lle() {
+            ipc::refresh_interrupt(sys);
+            return;
+        }
 
         // dispatch via starlet
         if sys.hollywood.ipc.ppcctrl.execute() {
@@ -95,12 +99,40 @@ crate::mmio_default_access!(ArmMsg => System.hollywood.ipc.armmsg);
 #[chapa::bitfield(u32, order = lsb0)]
 #[derive(Copy, Clone, Debug)]
 pub struct ArmCtrl {
-    #[bits(0..=31)]
-    pub value: u32,
+    #[bits(0)]
+    pub reply: bool,
+    #[bits(1)]
+    pub ppc_response_ack: bool,
+    #[bits(2)]
+    pub ppc_request: bool,
+    #[bits(3)]
+    pub ack_request: bool,
+    #[bits(4)]
+    pub irq_ppc_request: bool,
+    #[bits(5)]
+    pub irq_ppc_response_ack: bool,
 }
 
 crate::mmio_reg!(ArmCtrl: u32 @ 0x0D00_000C);
-crate::mmio_default_access!(ArmCtrl => System.hollywood.ipc.armctrl);
+
+impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for ArmCtrl {
+    fn read(sys: &mut System<SYSTEM>) -> Self {
+        if sys.starlet.is_lle() {
+            sys.hollywood.ipc.arm_control()
+        } else {
+            sys.hollywood.ipc.armctrl
+        }
+    }
+
+    fn write(self, sys: &mut System<SYSTEM>, _: WriteMask) {
+        if sys.starlet.is_lle() {
+            sys.hollywood.ipc.write_arm_control(self);
+            ipc::refresh_interrupt(sys);
+        } else {
+            sys.hollywood.ipc.armctrl = self;
+        }
+    }
+}
 
 // 0x0D00_0030 HW_IRQ_CAUSE
 #[chapa::bitfield(u32, order = lsb0)]
@@ -122,6 +154,9 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for Cause {
     fn write(self, sys: &mut System<SYSTEM>, _: WriteMask) {
         let cleared = sys.hollywood.irq.cause.raw() & !self.raw();
         sys.hollywood.irq.cause = Cause::from_raw(cleared);
+        if sys.starlet.is_lle() {
+            ipc::refresh_interrupt(sys);
+        }
         crate::hollywood::irq::route_to_pi(sys);
     }
 }

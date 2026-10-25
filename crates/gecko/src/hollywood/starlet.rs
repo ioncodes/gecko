@@ -22,6 +22,10 @@ impl Starlet {
         }
     }
 
+    pub(crate) fn is_lle(&self) -> bool {
+        matches!(self, Self::Lle(_))
+    }
+
     pub(crate) fn prepare_disc_boot(&mut self, game_code: [u8; 4], title_id: u64) {
         match self {
             Self::Hle(hle) => hle.prepare_disc_boot(game_code, title_id),
@@ -138,6 +142,9 @@ pub(crate) fn deliver_pending<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) 
 pub(crate) fn run<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, broadway_cycles: u64) {
     match &mut sys.starlet {
         Starlet::Hle(_) => {}
-        Starlet::Lle(lle) => lle.run(&mut sys.mmio, broadway_cycles),
+        Starlet::Lle(lle) => {
+            lle.run(&mut sys.mmio, &mut sys.hollywood.ipc, broadway_cycles);
+            crate::hollywood::ipc::refresh_interrupt(sys);
+        }
     }
 }

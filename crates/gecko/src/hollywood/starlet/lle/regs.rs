@@ -34,6 +34,10 @@ pub(super) const SHA_SRC: u32 = 0x04;
 pub(super) const SHA_H0: u32 = 0x08;
 pub(super) const SHA_H4: u32 = 0x18;
 
+pub(super) const HW_IPC_PPCMSG: u32 = 0x000;
+pub(super) const HW_IPC_PPCCTRL: u32 = 0x004;
+pub(super) const HW_IPC_ARMMSG: u32 = 0x008;
+pub(super) const HW_IPC_ARMCTRL: u32 = 0x00C;
 pub(super) const HW_TIMER: u32 = 0x010;
 pub(super) const HW_ALARM: u32 = 0x014;
 pub(super) const HW_ARMIRQFLAG: u32 = 0x038;
@@ -56,6 +60,8 @@ pub(super) struct ArmInterrupts {
     pub aes: bool,
     #[bits(3)]
     pub sha: bool,
+    #[bits(31)]
+    pub ipc: bool,
 }
 
 #[chapa::bitfield(u32, order = lsb0)]

@@ -29,6 +29,9 @@ pub type SystemId = u8;
 pub const GC: SystemId = 0;
 pub const WII: SystemId = 1;
 
+// Interleave the CPUs often enough to service IPC notifications between firmware control writes.
+const STARLET_LLE_SLICE_CYCLES: u64 = 256;
+
 /// This only matters if `jit` feature is enabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExecutionMode {
@@ -261,9 +264,13 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
     pub fn run_until_vsync(&mut self) {
         self.prepare_frame();
+        let starlet_lle = self.starlet.is_lle();
         while !self.vsync_pending {
             self.scheduler.refresh_deadline();
             let start = self.scheduler.cycles;
+            if starlet_lle {
+                self.scheduler.next_deadline = self.scheduler.next_deadline.min(start + STARLET_LLE_SLICE_CYCLES);
+            }
             #[cfg(feature = "jit")]
             if self.execution_mode == ExecutionMode::Jit {
                 self.run_until_deadline_jit();

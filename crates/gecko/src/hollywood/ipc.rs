@@ -1,4 +1,5 @@
 use crate::hollywood::regs::{ArmCtrl, ArmMsg, PpcCtrl, PpcMsg};
+use crate::{System, SystemId};
 
 #[derive(Clone, Copy)]
 pub struct Ipc {
@@ -16,6 +17,46 @@ impl Ipc {
             armmsg: ArmMsg::from_raw(0),
             armctrl: ArmCtrl::from_raw(0),
         }
+    }
+
+    pub(crate) fn arm_control(&self) -> ArmCtrl {
+        self.armctrl
+            .with_reply(self.ppcctrl.arm_response())
+            .with_ppc_response_ack(self.ppcctrl.ack_response())
+            .with_ppc_request(self.ppcctrl.execute())
+            .with_ack_request(self.ppcctrl.arm_post_ack())
+    }
+
+    pub(crate) fn write_ppc_control(&mut self, value: PpcCtrl) {
+        self.ppcctrl = value
+            .with_arm_response(self.ppcctrl.arm_response() && !value.arm_response())
+            .with_arm_post_ack(self.ppcctrl.arm_post_ack() && !value.arm_post_ack());
+    }
+
+    pub(crate) fn write_arm_control(&mut self, value: ArmCtrl) {
+        self.armctrl = value;
+        self.ppcctrl = self
+            .ppcctrl
+            .with_execute(self.ppcctrl.execute() && !value.ppc_request())
+            .with_ack_response(self.ppcctrl.ack_response() && !value.ppc_response_ack())
+            .with_arm_response(value.reply())
+            .with_arm_post_ack(value.ack_request());
+    }
+
+    pub(crate) fn arm_irq_pending(&self) -> bool {
+        (self.ppcctrl.execute() && self.armctrl.irq_ppc_request())
+            || (self.ppcctrl.ack_response() && self.armctrl.irq_ppc_response_ack())
+    }
+
+    pub(crate) fn ppc_irq_pending(&self) -> bool {
+        (self.ppcctrl.arm_response() && self.ppcctrl.irq_arm_response())
+            || (self.ppcctrl.arm_post_ack() && self.ppcctrl.irq_arm_post_ack())
+    }
+}
+
+pub(crate) fn refresh_interrupt<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
+    if sys.hollywood.ipc.ppc_irq_pending() {
+        super::irq::assert_ipc(sys);
     }
 }
 

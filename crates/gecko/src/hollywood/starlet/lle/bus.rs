@@ -7,10 +7,13 @@ use super::modules::{Sdio, Usb};
 use super::nand::Nand;
 use super::regs::{
     AES_BASE, AES_END, ArmInterrupts, Boot0, EfuseAddr, Gpio1Out, HW_ALARM, HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE,
-    HW_BOOT0, HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_GPIO1OUT, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, NAND_BASE,
-    NAND_END, SDIO_BASE, SDIO_END, SHA_BASE, SHA_END, Spare0, SramProtection, USB_BASE, USB_END,
+    HW_BOOT0, HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_GPIO1OUT, HW_IPC_ARMCTRL, HW_IPC_ARMMSG, HW_IPC_PPCCTRL,
+    HW_IPC_PPCMSG, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, NAND_BASE, NAND_END, SDIO_BASE, SDIO_END, SHA_BASE,
+    SHA_END, Spare0, SramProtection, USB_BASE, USB_END,
 };
 use super::sha::Sha;
+use crate::hollywood::ipc::Ipc;
+use crate::hollywood::regs::{ArmCtrl, ArmMsg, PpcCtrl, PpcMsg};
 use crate::hollywood::starlet::arm;
 use crate::mmio::Mmio;
 use crate::mmio::constants::{MEM2_BASE, MEM2_END, RAM_BASE as MEM1_BASE, RAM_END as MEM1_END};
@@ -77,6 +80,12 @@ impl Hardware {
 
     pub(super) fn irq_pending(&self) -> bool {
         self.interrupt_status.raw() & self.regs[HW_ARMIRQMASK as usize / 4] != 0
+    }
+
+    pub(super) fn update_ipc_interrupt(&mut self, ipc: &Ipc) {
+        if ipc.arm_irq_pending() {
+            self.interrupt_status.set_ipc(true);
+        }
     }
 
     fn mapping(&self) -> Mapping {
@@ -209,6 +218,7 @@ impl<const SYSTEM: SystemId> Memory<'_, SYSTEM> {
 pub(super) struct Bus<'a, const SYSTEM: SystemId> {
     pub(super) hw: &'a mut Hardware,
     pub(super) mmio: &'a mut Mmio<SYSTEM>,
+    pub(super) ipc: &'a mut Ipc,
 }
 
 impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
@@ -282,7 +292,13 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
             NAND_BASE..=NAND_END => self.hw.nand.read(aligned - NAND_BASE),
             AES_BASE..=AES_END => self.hw.aes.read(aligned - AES_BASE),
             SHA_BASE..=SHA_END => self.hw.sha.read(aligned - SHA_BASE),
-            HW_BASE..=HW_END => self.hw.read_reg(aligned - HW_BASE),
+            HW_BASE..=HW_END => match aligned - HW_BASE {
+                HW_IPC_PPCMSG => self.ipc.ppcmsg.raw(),
+                HW_IPC_PPCCTRL => self.ipc.ppcctrl.raw(),
+                HW_IPC_ARMMSG => self.ipc.armmsg.raw(),
+                HW_IPC_ARMCTRL => self.ipc.arm_control().raw(),
+                offset => self.hw.read_reg(offset),
+            },
             _ => {
                 tracing::error!(
                     address = format!("{address:08X}"),
@@ -321,7 +337,17 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
             NAND_BASE..=NAND_END => nand.write(address - NAND_BASE, value, &mut memory, interrupt_status),
             AES_BASE..=AES_END => aes.write(address - AES_BASE, value, &mut memory, interrupt_status),
             SHA_BASE..=SHA_END => sha.write(address - SHA_BASE, value, &mut memory, interrupt_status),
-            HW_BASE..=HW_END => self.hw.write_reg(address - HW_BASE, value),
+            HW_BASE..=HW_END => {
+                match address - HW_BASE {
+                    HW_IPC_PPCMSG => self.ipc.ppcmsg = PpcMsg::from_raw(value),
+                    HW_IPC_PPCCTRL => self.ipc.write_ppc_control(PpcCtrl::from_raw(value)),
+                    HW_IPC_ARMMSG => self.ipc.armmsg = ArmMsg::from_raw(value),
+                    HW_IPC_ARMCTRL => self.ipc.write_arm_control(ArmCtrl::from_raw(value)),
+                    offset => self.hw.write_reg(offset, value),
+                }
+
+                self.hw.update_ipc_interrupt(self.ipc);
+            }
             _ => {
                 tracing::error!(
                     address = format!("{address:08X}"),

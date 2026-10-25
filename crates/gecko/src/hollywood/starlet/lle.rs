@@ -7,6 +7,7 @@ mod nand;
 mod regs;
 mod sha;
 
+use crate::hollywood::ipc::Ipc;
 use crate::hollywood::starlet::arm::Cpu;
 use crate::mmio::Mmio;
 use crate::system::SystemId;
@@ -46,12 +47,18 @@ impl StarletLle {
         unimplemented!("Starlet LLE is not implemented yet")
     }
 
-    pub(super) fn run<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>, broadway_cycles: u64) {
+    pub(super) fn run<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>, ipc: &mut Ipc, broadway_cycles: u64) {
         self.pending_cycles += broadway_cycles;
         let steps = self.pending_cycles / BROADWAY_CYCLES_PER_STEP;
         self.pending_cycles %= BROADWAY_CYCLES_PER_STEP;
 
-        let mut bus = Bus { hw: &mut self.hw, mmio };
+        let mut bus = Bus {
+            hw: &mut self.hw,
+            mmio,
+            ipc,
+        };
+
+        bus.hw.update_ipc_interrupt(bus.ipc);
 
         for _ in 0..steps {
             if !self.cpu.cpsr.i() && bus.hw.irq_pending() {
