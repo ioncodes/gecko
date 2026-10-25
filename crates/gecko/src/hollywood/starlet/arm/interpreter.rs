@@ -74,11 +74,11 @@ impl<B: Bus> Interpreter<'_, B> {
     }
 
     fn load_signed_halfword(&mut self, addr: u32) -> u32 {
-        if addr & 0b1 != 0 {
-            self.mmio.read8(addr) as i8 as u32
-        } else {
-            self.mmio.read16(addr) as i16 as u32
-        }
+        self.mmio.read16(addr & !0b1) as i16 as u32
+    }
+
+    fn base_written_back(list: u16, base: usize) -> bool {
+        list & (1 << base) == 0 || list == 1 << base || list >> base != 1
     }
 
     fn add_with_carry(a: u32, b: u32, carry: bool) -> (u32, bool, bool) {
@@ -305,8 +305,10 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         if !inst.pre() || inst.write() {
             self.cpu.set_register(rn, updated_base);
         }
-        if let Some(value) = loaded {
-            self.cpu.set_register(rd, value);
+        match loaded {
+            Some(value) if rd == 15 => self.cpu.branch_exchange(value),
+            Some(value) => self.cpu.set_register(rd, value),
+            None => {}
         }
     }
 
@@ -353,9 +355,9 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
     }
 
     fn block_transfer(&mut self, op: arm::BlockTransferKind, inst: arm::Instruction) {
-        // Empty lists transfer PC but write back as tho 16 registers moved.
+        // Empty lists transfer nothing but write back as tho 16 registers moved.
         let (list, size) = match inst.list() {
-            0 => (1 << 15, 0x40),
+            0 => (0, 0x40),
             list => (list, list.count_ones() * 4),
         };
         let rn = inst.rn() as usize;
@@ -388,7 +390,6 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
                     let value = match reg {
                         15 => self.cpu.pc().wrapping_add(4),
                         _ if user_banked(reg) => self.cpu.user_bank[reg],
-                        _ if reg == rn && inst.write() && index != 0 => updated_base,
                         _ => self.cpu.registers[reg],
                     };
                     self.mmio.write32(addr & !0b11, value);
@@ -409,7 +410,7 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
                     }
                 }
 
-                if inst.write() && list & (1 << rn) == 0 {
+                if inst.write() && Self::base_written_back(list, rn) {
                     self.cpu.set_register(rn, updated_base);
                 }
 
@@ -418,8 +419,10 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
                     self.cpu.restore_cpsr();
                 }
 
-                if let Some(pc) = pc {
-                    self.cpu.set_pc(pc);
+                match pc {
+                    Some(pc) if restore_psr => self.cpu.set_pc(pc),
+                    Some(pc) => self.cpu.branch_exchange(pc),
+                    None => {}
                 }
             }
         }
@@ -745,9 +748,9 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
             Stmia | Ldmia => inst.base() as usize,
         };
         let base = self.cpu.registers[rb];
-        // Empty lists transfer PC but write back as tho 16 registers moved.
+        // Empty lists transfer nothing but write back as tho 16 registers moved.
         let (list, size) = match inst.rlist() {
-            0 => (1 << 15, 0x40),
+            0 => (0, 0x40),
             list => (list, list.count_ones() * 4),
         };
         let (start, updated_base) = match op {
@@ -764,12 +767,22 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
 
         match op {
             Ldmia | Pop => {
-                // A loaded base register takes precedence over writeback.
-                self.cpu.set_register(rb, updated_base);
+                let mut pc = None;
                 for (index, reg) in registers(list).enumerate() {
                     let addr = start.wrapping_add(index as u32 * 4);
                     let value = self.mmio.read32(addr & !0b11);
-                    self.cpu.set_register(reg, value);
+                    match reg {
+                        15 => pc = Some(value),
+                        _ => self.cpu.registers[reg] = value,
+                    }
+                }
+
+                if Self::base_written_back(list, rb) {
+                    self.cpu.set_register(rb, updated_base);
+                }
+
+                if let Some(pc) = pc {
+                    self.cpu.branch_exchange(pc);
                 }
             }
             Stmia | Push => {
@@ -777,7 +790,6 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
                     let addr = start.wrapping_add(index as u32 * 4);
                     let value = match reg {
                         15 => self.cpu.pc().wrapping_add(2),
-                        _ if reg == rb && index != 0 => updated_base,
                         _ => self.cpu.registers[reg],
                     };
                     self.mmio.write32(addr & !0b11, value);

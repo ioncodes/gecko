@@ -43,6 +43,7 @@ impl Cp15 {
             (0, 1, 0, 0) => Some(self.control.raw()),
             (0, 5, 0, 0) => Some(self.data_fault_status),
             (0, 6, 0, 0) => Some(self.fault_address),
+            (0, 7, 10 | 14, 3) => Some(1 << 30),
             _ => None,
         }
     }
@@ -65,7 +66,7 @@ impl Cp15 {
             }
             (0, 5, 0, 0) => self.data_fault_status = value & 0xFF,
             (0, 6, 0, 0) => self.fault_address = value,
-            (0, 7, 5 | 6 | 7, 0) => {}
+            (0, 7, 5 | 6 | 7, 0) | (0, 7, 6 | 10 | 14, 1) | (0, 7, 10, 4) => {}
             _ => return false,
         }
 
