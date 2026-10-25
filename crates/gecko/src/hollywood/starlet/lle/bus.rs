@@ -2,8 +2,8 @@ use super::aes::Aes;
 use super::memory_controller::{self, MemoryController};
 use super::nand::Nand;
 use super::regs::{
-    AES_BASE, AES_END, EfuseAddr, Gpio1Out, HW_BASE, HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_GPIO1OUT, HW_SIZE,
-    HW_TIMER, NAND_BASE, NAND_END, SHA_BASE, SHA_END,
+    AES_BASE, AES_END, Boot0, EfuseAddr, Gpio1Out, HW_BASE, HW_BOOT0, HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_GPIO1OUT,
+    HW_SIZE, HW_SPARE0, HW_TIMER, NAND_BASE, NAND_END, SHA_BASE, SHA_END, Spare0,
 };
 use super::sha::Sha;
 use crate::hollywood::starlet::arm;
@@ -73,6 +73,20 @@ impl Hardware {
     fn read_reg(&self, offset: u32) -> u32 {
         match offset {
             HW_TIMER => (self.steps / TIMER_DIVIDER) as u32,
+            HW_BOOT0 => {
+                // We don't know WTF this bullshit is, maybe some HMASTER thing but just a guess
+                let control = Spare0::from_raw(self.regs[HW_SPARE0 as usize / 4]);
+                let mut boot0 = Boot0::from_raw(self.regs[HW_BOOT0 as usize / 4]);
+                let status = if control.bit16() {
+                    0
+                } else if control.bit25() {
+                    9
+                } else {
+                    0
+                };
+                boot0.set_status(status);
+                boot0.raw()
+            }
             _ => self.regs[offset as usize / 4],
         }
     }
