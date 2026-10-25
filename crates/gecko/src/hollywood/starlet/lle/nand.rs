@@ -1,5 +1,5 @@
 use super::bus::Memory;
-use super::regs::{NAND_ADDR0, NAND_ADDR1, NAND_CONFIG, NAND_CTRL, NAND_DATABUF, NAND_ECCBUF, NandCtrl};
+use super::regs::{ArmInterrupts, NAND_ADDR0, NAND_ADDR1, NAND_CONFIG, NAND_CTRL, NAND_DATABUF, NAND_ECCBUF, NandCtrl};
 use crate::system::SystemId;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -13,8 +13,19 @@ const SPARE_ECC_OFFSET: usize = 0x30;
 
 const CMD_READ_START: u8 = 0x30;
 const CMD_STATUS: u8 = 0x70;
+const CMD_READ_ID: u8 = 0x90;
 const CMD_RESET: u8 = 0xFF;
 const STATUS_READY: u8 = 0xE0;
+
+const MAKER_ID: u8 = 0xEC;
+const DEVICE_ID: u8 = 0xDC;
+
+const CHIP_ID: [u8; 64] = {
+    let mut id = [0x69; 64];
+    id[0] = MAKER_ID;
+    id[1] = DEVICE_ID;
+    id
+};
 
 pub(super) struct Nand {
     file: File,
@@ -53,12 +64,19 @@ impl Nand {
         }
     }
 
-    pub(super) fn write<const SYSTEM: SystemId>(&mut self, offset: u32, value: u32, memory: &mut Memory<SYSTEM>) {
+    pub(super) fn write<const SYSTEM: SystemId>(
+        &mut self,
+        offset: u32,
+        value: u32,
+        memory: &mut Memory<SYSTEM>,
+        interrupts: &mut ArmInterrupts,
+    ) {
         match offset {
             NAND_CTRL => {
-                self.ctrl = NandCtrl::from_raw(value);
+                // Error is controller status, not a writable command flag.
+                self.ctrl = NandCtrl::from_raw(value).with_error(self.ctrl.error());
                 if self.ctrl.exec() {
-                    self.execute(memory);
+                    self.execute(memory, interrupts);
                 }
             }
             NAND_CONFIG => self.config = value,
@@ -70,7 +88,7 @@ impl Nand {
         }
     }
 
-    fn execute<const SYSTEM: SystemId>(&mut self, memory: &mut Memory<SYSTEM>) {
+    fn execute<const SYSTEM: SystemId>(&mut self, memory: &mut Memory<SYSTEM>, interrupts: &mut ArmInterrupts) {
         let command = self.ctrl.command();
         let len = self.ctrl.len() as usize;
 
@@ -94,13 +112,20 @@ impl Nand {
                 self.ctrl.ecc()
             ),
             CMD_STATUS => tracing::info!("NAND_ReadStatus()"),
+            CMD_READ_ID => tracing::info!("NAND_ReadId()"),
             _ => {}
         }
 
         if self.ctrl.read() && len > 0 {
             let data = match command {
                 CMD_STATUS => vec![STATUS_READY; len],
-                _ => self.read_page(len),
+                CMD_READ_ID => {
+                    assert_eq!(self.addr0, 0, "unsupported NAND Read ID address {:#X}", self.addr0);
+                    assert!(len <= CHIP_ID.len(), "unsupported NAND Read ID length {len:#X}");
+                    CHIP_ID[..len].to_vec()
+                }
+                CMD_READ_START => self.read_page(len),
+                _ => unimplemented!("unsupported NAND read command {command:#04X}, length {len:#X}"),
             };
 
             let (page, spare) = data.split_at(len.min(PAGE_SIZE));
@@ -116,6 +141,10 @@ impl Nand {
         }
 
         self.ctrl.set_exec(false);
+
+        if self.ctrl.irq() {
+            interrupts.set_nand(true);
+        }
     }
 
     fn read_page(&mut self, len: usize) -> Vec<u8> {

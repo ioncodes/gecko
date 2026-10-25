@@ -53,6 +53,10 @@ impl StarletLle {
         let mut bus = Bus { hw: &mut self.hw, mmio };
 
         for _ in 0..steps {
+            if !self.cpu.cpsr.i() && bus.hw.irq_pending() {
+                self.cpu.take_irq();
+            }
+
             if let [Some((address, word)), _] = self.cpu.pipeline.pending() {
                 tracing::trace!(
                     "{}",

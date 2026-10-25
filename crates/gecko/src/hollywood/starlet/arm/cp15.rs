@@ -6,13 +6,13 @@ pub(super) struct Control {
 
     #[bits(1)]
     pub alignment_check: bool,
-    
+
     #[bits(2)]
     pub data_cache: bool,
-    
+
     #[bits(12)]
     pub instruction_cache: bool,
-    
+
     #[bits(13)]
     pub high_vectors: bool,
 }

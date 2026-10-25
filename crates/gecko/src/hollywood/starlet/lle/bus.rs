@@ -3,8 +3,9 @@ use super::internal_memory::{InternalMemory, Mapping};
 use super::memory_controller::{self, MemoryController};
 use super::nand::Nand;
 use super::regs::{
-    AES_BASE, AES_END, Boot0, EfuseAddr, Gpio1Out, HW_BASE, HW_BOOT0, HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_GPIO1OUT,
-    HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, NAND_BASE, NAND_END, SHA_BASE, SHA_END, Spare0, SramProtection,
+    AES_BASE, AES_END, ArmInterrupts, Boot0, EfuseAddr, Gpio1Out, HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE, HW_BOOT0,
+    HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_GPIO1OUT, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, NAND_BASE, NAND_END,
+    SHA_BASE, SHA_END, Spare0, SramProtection,
 };
 use super::sha::Sha;
 use crate::hollywood::starlet::arm;
@@ -20,6 +21,7 @@ pub(super) struct Hardware {
     otp: [u32; 32],
 
     regs: Box<[u32; HW_SIZE as usize / 4]>,
+    interrupt_status: ArmInterrupts,
     nand: Nand,
     aes: Aes,
     sha: Sha,
@@ -39,6 +41,7 @@ impl Hardware {
             otp: std::array::from_fn(|i| u32::from_be_bytes(otp_words[i])),
 
             regs: Box::new([0; HW_SIZE as usize / 4]),
+            interrupt_status: ArmInterrupts::zeroed(),
             nand: Nand::open(nand_path),
             aes: Aes::new(),
             sha: Sha::new(),
@@ -55,6 +58,10 @@ impl Hardware {
         self.steps += 1;
     }
 
+    pub(super) fn irq_pending(&self) -> bool {
+        self.interrupt_status.raw() & self.regs[HW_ARMIRQMASK as usize / 4] != 0
+    }
+
     fn mapping(&self) -> Mapping {
         Mapping {
             protection: SramProtection::from_raw(self.regs[HW_SRNPROT as usize / 4]),
@@ -65,6 +72,7 @@ impl Hardware {
     fn read_reg(&self, offset: u32) -> u32 {
         match offset {
             HW_TIMER => (self.steps / TIMER_DIVIDER) as u32,
+            HW_ARMIRQFLAG => self.interrupt_status.raw(),
             HW_BOOT0 => {
                 // We don't know WTF this bullshit is, maybe some HMASTER thing but just a guess
                 let control = Spare0::from_raw(self.regs[HW_SPARE0 as usize / 4]);
@@ -85,6 +93,10 @@ impl Hardware {
 
     fn write_reg(&mut self, offset: u32, value: u32) {
         match offset {
+            HW_ARMIRQFLAG => {
+                self.interrupt_status = ArmInterrupts::from_raw(self.interrupt_status.raw() & !value);
+                return;
+            }
             HW_GPIO1OUT => {
                 let code = Gpio1Out::from_raw(value).debug();
                 let current = Gpio1Out::from_raw(self.regs[offset as usize / 4]).debug();
@@ -272,6 +284,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
             nand,
             aes,
             sha,
+            interrupt_status,
             ..
         } = &mut *self.hw;
 
@@ -282,9 +295,9 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
         };
 
         match address {
-            NAND_BASE..=NAND_END => nand.write(address - NAND_BASE, value, &mut memory),
-            AES_BASE..=AES_END => aes.write(address - AES_BASE, value, &mut memory),
-            SHA_BASE..=SHA_END => sha.write(address - SHA_BASE, value, &mut memory),
+            NAND_BASE..=NAND_END => nand.write(address - NAND_BASE, value, &mut memory, interrupt_status),
+            AES_BASE..=AES_END => aes.write(address - AES_BASE, value, &mut memory, interrupt_status),
+            SHA_BASE..=SHA_END => sha.write(address - SHA_BASE, value, &mut memory, interrupt_status),
             HW_BASE..=HW_END => self.hw.write_reg(address - HW_BASE, value),
             _ => {
                 tracing::error!(

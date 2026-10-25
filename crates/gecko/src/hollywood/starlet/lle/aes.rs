@@ -1,5 +1,5 @@
 use super::bus::Memory;
-use super::regs::{AES_CTRL, AES_DEST, AES_IV, AES_KEY, AES_SRC, AesCtrl};
+use super::regs::{AES_CTRL, AES_DEST, AES_IV, AES_KEY, AES_SRC, AesCtrl, ArmInterrupts};
 use crate::system::SystemId;
 use aes::Aes128;
 use aes::cipher::{Block, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
@@ -43,12 +43,18 @@ impl Aes {
         }
     }
 
-    pub(super) fn write<const SYSTEM: SystemId>(&mut self, offset: u32, value: u32, memory: &mut Memory<SYSTEM>) {
+    pub(super) fn write<const SYSTEM: SystemId>(
+        &mut self,
+        offset: u32,
+        value: u32,
+        memory: &mut Memory<SYSTEM>,
+        interrupts: &mut ArmInterrupts,
+    ) {
         match offset {
             AES_CTRL => {
                 self.ctrl = AesCtrl::from_raw(value);
                 if self.ctrl.exec() {
-                    self.execute(memory);
+                    self.execute(memory, interrupts);
                 }
             }
             AES_SRC => self.src = value,
@@ -59,7 +65,7 @@ impl Aes {
         }
     }
 
-    fn execute<const SYSTEM: SystemId>(&mut self, memory: &mut Memory<SYSTEM>) {
+    fn execute<const SYSTEM: SystemId>(&mut self, memory: &mut Memory<SYSTEM>, interrupts: &mut ArmInterrupts) {
         let len = (self.ctrl.blocks() as usize + 1) * BLOCK_SIZE;
         let mut data = memory.read(self.src, len);
 
@@ -106,6 +112,10 @@ impl Aes {
         self.src = self.src.wrapping_add(len as u32);
         self.dest = self.dest.wrapping_add(len as u32);
         self.ctrl.set_exec(false);
+
+        if self.ctrl.irq() {
+            interrupts.set_aes(true);
+        }
     }
 }
 

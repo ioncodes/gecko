@@ -29,12 +29,25 @@ pub(super) const SHA_H0: u32 = 0x08;
 pub(super) const SHA_H4: u32 = 0x18;
 
 pub(super) const HW_TIMER: u32 = 0x010;
+pub(super) const HW_ARMIRQFLAG: u32 = 0x038;
+pub(super) const HW_ARMIRQMASK: u32 = 0x03C;
 pub(super) const HW_SRNPROT: u32 = 0x060;
 pub(super) const HW_GPIO1OUT: u32 = 0x0E0;
 pub(super) const HW_SPARE0: u32 = 0x188;
 pub(super) const HW_BOOT0: u32 = 0x18C;
 pub(super) const HW_EFUSEADDR: u32 = 0x1EC;
 pub(super) const HW_EFUSEDATA: u32 = 0x1F0;
+
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone, Debug)]
+pub(super) struct ArmInterrupts {
+    #[bits(1)]
+    pub nand: bool,
+    #[bits(2)]
+    pub aes: bool,
+    #[bits(3)]
+    pub sha: bool,
+}
 
 #[chapa::bitfield(u32, order = lsb0)]
 #[derive(Copy, Clone, Debug)]

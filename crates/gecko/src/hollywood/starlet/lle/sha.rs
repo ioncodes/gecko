@@ -1,5 +1,5 @@
 use super::bus::Memory;
-use super::regs::{SHA_CTRL, SHA_H0, SHA_H4, SHA_SRC, ShaCtrl};
+use super::regs::{ArmInterrupts, SHA_CTRL, SHA_H0, SHA_H4, SHA_SRC, ShaCtrl};
 use crate::system::SystemId;
 
 const BLOCK_SIZE: usize = 64;
@@ -28,12 +28,18 @@ impl Sha {
         }
     }
 
-    pub(super) fn write<const SYSTEM: SystemId>(&mut self, offset: u32, value: u32, memory: &mut Memory<SYSTEM>) {
+    pub(super) fn write<const SYSTEM: SystemId>(
+        &mut self,
+        offset: u32,
+        value: u32,
+        memory: &mut Memory<SYSTEM>,
+        interrupts: &mut ArmInterrupts,
+    ) {
         match offset {
             SHA_CTRL => {
                 self.ctrl = ShaCtrl::from_raw(value);
                 if self.ctrl.exec() {
-                    self.execute(memory);
+                    self.execute(memory, interrupts);
                 }
             }
             SHA_SRC => self.src = value,
@@ -42,7 +48,7 @@ impl Sha {
         }
     }
 
-    fn execute<const SYSTEM: SystemId>(&mut self, memory: &mut Memory<SYSTEM>) {
+    fn execute<const SYSTEM: SystemId>(&mut self, memory: &mut Memory<SYSTEM>, interrupts: &mut ArmInterrupts) {
         let len = (self.ctrl.blocks() as usize + 1) * BLOCK_SIZE;
         let data = memory.read(self.src, len);
         let (blocks, _) = data.as_chunks::<BLOCK_SIZE>();
@@ -53,5 +59,9 @@ impl Sha {
 
         self.src = self.src.wrapping_add(len as u32);
         self.ctrl.set_exec(false);
+
+        if self.ctrl.irq() {
+            interrupts.set_sha(true);
+        }
     }
 }
