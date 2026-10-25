@@ -1,5 +1,7 @@
 pub(crate) mod ios;
 
+use crate::hollywood::regs::{Cause, PpcCtrl};
+use crate::mmio::traits::{MmioAccess, WriteMask};
 use crate::scheduler::Scheduler;
 use crate::system::{System, WII};
 use image::Executable;
@@ -33,6 +35,9 @@ const PPC_RFI: u32 = 0x4C00_0064;
 /// final `blr`); nothing is ever fetched from here.
 const APPLOADER_RETURN_TRAP: u32 = 0x6900_0000;
 
+const IOS_BOOT_SLICE_CYCLES: u64 = 4096;
+const IOS_BOOT_TIMEOUT_CYCLES: u64 = crate::scheduler::cpu_clock(WII) * 10;
+
 impl Wii {
     pub fn new(entrypoint: u32) -> Self {
         Self::new_with_starlet_lle(entrypoint, false)
@@ -44,7 +49,40 @@ impl Wii {
             emu.starlet = crate::hollywood::starlet::Starlet::Lle(crate::hollywood::starlet::lle::StarletLle::new());
         }
         emu.starlet.initialize();
+        if starlet_lle {
+            Self::boot_ios(&mut emu);
+        }
         emu
+    }
+
+    fn boot_ios(emu: &mut Wii) {
+        tracing::info!("waiting for IOS startup notification");
+        let mut elapsed = 0;
+        while !emu.hollywood.ipc.ppcctrl.arm_post_ack() {
+            assert!(elapsed < IOS_BOOT_TIMEOUT_CYCLES, "IOS startup notification timed out");
+            crate::hollywood::starlet::run(emu, IOS_BOOT_SLICE_CYCLES);
+            elapsed += IOS_BOOT_SLICE_CYCLES;
+        }
+
+        // Complete the launcher handshake before the game can submit a request.
+        // IOS preserves X2 during worker startup when Broadway IPC interrupts are enabled.
+        PpcCtrl::zeroed()
+            .with_arm_post_ack(true)
+            .with_ack_response(true)
+            .with_irq_arm_response(true)
+            .with_irq_arm_post_ack(true)
+            .write(emu, WriteMask::FULL_U32);
+        elapsed = 0;
+        while emu.hollywood.ipc.ppcctrl.ack_response() {
+            assert!(
+                elapsed < IOS_BOOT_TIMEOUT_CYCLES,
+                "IOS startup acknowledgement timed out"
+            );
+            crate::hollywood::starlet::run(emu, IOS_BOOT_SLICE_CYCLES);
+            elapsed += IOS_BOOT_SLICE_CYCLES;
+        }
+        Cause::zeroed().with_ipc(true).write(emu, WriteMask::FULL_U32);
+        tracing::info!("IOS startup handshake complete");
     }
 
     pub fn with_image(exe: &impl Executable) -> Self {

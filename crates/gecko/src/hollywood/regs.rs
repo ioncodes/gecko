@@ -21,7 +21,7 @@ pub struct PpcCtrl {
     /// X1: PPC writes 1 to launch a command. Self-clearing once Starlet consumes.
     #[bits(0, alias = "x1")] pub execute: bool,
 
-    /// Y2: Starlet sets to confirm transaction complete. W1C from PPC.
+    /// Y2: Starlet acknowledges request receipt or signals IOS startup. W1C from PPC.
     #[bits(1, alias = "y2")] pub arm_post_ack: bool,
 
     /// Y1: Starlet sets to deliver the main response (with data). W1C from PPC.
