@@ -517,6 +517,12 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         }
     }
 
+    fn smulbb(&mut self, inst: arm::Instruction) {
+        let rm = self.cpu.registers[inst.rm() as usize] as i16 as i32;
+        let rs = self.cpu.registers[inst.rs() as usize] as i16 as i32;
+        self.cpu.set_register(inst.dest() as usize, (rm * rs) as u32);
+    }
+
     fn swi(&mut self, inst: arm::Instruction) {
         if inst.comment() == ARM_SEMIHOSTING && self.semihosting() {
             return;
