@@ -28,6 +28,7 @@ pub struct PpcCtrl {
     #[bits(2, alias = "y1")] pub arm_response: bool,
 
     /// X2: PPC writes 1 to acknowledge the Y1 response.
+    /// Writing 0 leaves this flag unchanged.
     #[bits(3, alias = "x2")] pub ack_response: bool,
 
     /// IY1: enable IRQ when Y1 (arm_response) is set.
@@ -152,12 +153,12 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for Cause {
 
     #[inline(always)]
     fn write(self, sys: &mut System<SYSTEM>, _: WriteMask) {
-        let cleared = sys.hollywood.irq.cause.raw() & !self.raw();
-        sys.hollywood.irq.cause = Cause::from_raw(cleared);
+        sys.hollywood.irq.acknowledge(self);
         if sys.starlet.is_lle() {
             ipc::refresh_interrupt(sys);
+        } else {
+            crate::hollywood::irq::route_to_pi(sys);
         }
-        crate::hollywood::irq::route_to_pi(sys);
     }
 }
 

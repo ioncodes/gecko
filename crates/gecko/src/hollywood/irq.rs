@@ -14,6 +14,10 @@ impl Irq {
             mask: Mask::from_raw(0),
         }
     }
+
+    pub fn acknowledge(&mut self, cleared: Cause) {
+        self.cause = Cause::from_raw(self.cause.raw() & !cleared.raw());
+    }
 }
 
 #[inline(always)]

@@ -40,14 +40,46 @@ pub(super) const HW_IPC_ARMMSG: u32 = 0x008;
 pub(super) const HW_IPC_ARMCTRL: u32 = 0x00C;
 pub(super) const HW_TIMER: u32 = 0x010;
 pub(super) const HW_ALARM: u32 = 0x014;
+pub(super) const HW_PPCIRQFLAG: u32 = 0x030;
+pub(super) const HW_PPCIRQMASK: u32 = 0x034;
 pub(super) const HW_ARMIRQFLAG: u32 = 0x038;
 pub(super) const HW_ARMIRQMASK: u32 = 0x03C;
 pub(super) const HW_SRNPROT: u32 = 0x060;
+pub(super) const HW_EXICTRL: u32 = 0x070;
 pub(super) const HW_GPIO1OUT: u32 = 0x0E0;
+pub(super) const HW_DIFLAGS: u32 = 0x180;
 pub(super) const HW_SPARE0: u32 = 0x188;
 pub(super) const HW_BOOT0: u32 = 0x18C;
+pub(super) const HW_RESETS: u32 = 0x194;
 pub(super) const HW_EFUSEADDR: u32 = 0x1EC;
 pub(super) const HW_EFUSEDATA: u32 = 0x1F0;
+
+pub(super) const EXI_BOOT_BASE: u32 = 0x0D80_6840;
+pub(crate) const EXI_BOOT_SIZE: usize = 64;
+pub(super) const EXI_BOOT_END: u32 = EXI_BOOT_BASE + EXI_BOOT_SIZE as u32 - 1;
+
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone)]
+pub(super) struct Resets {
+    #[bits(4)]
+    pub broadway_reset_released: bool,
+    #[bits(5)]
+    pub broadway_reset5_released: bool,
+}
+
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone)]
+pub(super) struct DiFlags {
+    #[bits(20)]
+    pub boot_code: bool,
+}
+
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone)]
+pub(super) struct ExiControl {
+    #[bits(0)]
+    pub enabled: bool,
+}
 
 #[chapa::bitfield(u32, order = lsb0)]
 #[derive(Copy, Clone, Debug)]

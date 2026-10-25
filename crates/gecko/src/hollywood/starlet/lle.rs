@@ -8,10 +8,12 @@ mod regs;
 mod sha;
 
 use crate::hollywood::ipc::Ipc;
+use crate::hollywood::irq::Irq;
 use crate::hollywood::starlet::arm::Cpu;
 use crate::mmio::Mmio;
 use crate::system::SystemId;
 use bus::{Bus, Hardware};
+pub(crate) use regs::EXI_BOOT_SIZE;
 use std::fmt;
 
 static BOOT0: &[u8] = include_bytes!("../../../../../private/boot0.bin");
@@ -47,7 +49,17 @@ impl StarletLle {
         unimplemented!("Starlet LLE is not implemented yet")
     }
 
-    pub(super) fn run<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>, ipc: &mut Ipc, broadway_cycles: u64) {
+    pub(super) fn take_broadway_boot(&mut self) -> Option<[u8; EXI_BOOT_SIZE]> {
+        self.hw.broadway_boot.take()
+    }
+
+    pub(super) fn run<const SYSTEM: SystemId>(
+        &mut self,
+        mmio: &mut Mmio<SYSTEM>,
+        ipc: &mut Ipc,
+        irq: &mut Irq,
+        broadway_cycles: u64,
+    ) {
         self.pending_cycles += broadway_cycles;
         let steps = self.pending_cycles / BROADWAY_CYCLES_PER_STEP;
         self.pending_cycles %= BROADWAY_CYCLES_PER_STEP;
@@ -56,6 +68,7 @@ impl StarletLle {
             hw: &mut self.hw,
             mmio,
             ipc,
+            irq,
         };
 
         bus.hw.update_ipc_interrupt(bus.ipc);

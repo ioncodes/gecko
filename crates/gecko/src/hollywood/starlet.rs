@@ -26,6 +26,13 @@ impl Starlet {
         matches!(self, Self::Lle(_))
     }
 
+    pub(crate) fn take_broadway_boot(&mut self) -> Option<[u8; lle::EXI_BOOT_SIZE]> {
+        match self {
+            Self::Hle(_) => None,
+            Self::Lle(lle) => lle.take_broadway_boot(),
+        }
+    }
+
     pub(crate) fn prepare_disc_boot(&mut self, game_code: [u8; 4], title_id: u64) {
         match self {
             Self::Hle(hle) => hle.prepare_disc_boot(game_code, title_id),
@@ -143,7 +150,12 @@ pub(crate) fn run<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, broadway_cyc
     match &mut sys.starlet {
         Starlet::Hle(_) => {}
         Starlet::Lle(lle) => {
-            lle.run(&mut sys.mmio, &mut sys.hollywood.ipc, broadway_cycles);
+            lle.run(
+                &mut sys.mmio,
+                &mut sys.hollywood.ipc,
+                &mut sys.hollywood.irq,
+                broadway_cycles,
+            );
             crate::hollywood::ipc::refresh_interrupt(sys);
         }
     }

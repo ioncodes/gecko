@@ -63,6 +63,9 @@ pub enum UserEvent {
     after_help = "Repository: https://github.com/ioncodes/gecko"
 )]
 struct Args {
+    /// Boot the Wii System Menu from NAND using Starlet LLE. Allows --dvd.
+    #[arg(long, conflicts_with_all = ["dol", "ipl"])]
+    system_menu: bool,
     #[arg(
         long,
         default_value_t = false,
@@ -268,7 +271,15 @@ fn main() {
     //   --dol           : GameCube homebrew (with_image), or Wii if --wii
     //   --ipl [+ --dvd] : GameCube real IPL boot (with_ipl)
     //   --dvd <path>    : autodetect Wii vs GC, HLE boot via apploader
-    if let Some(ref dol) = args.dol {
+    //   --system-menu [+ --dvd] or no boot input: Wii System Menu from NAND
+    if args.system_menu || (args.dol.is_none() && args.ipl.is_none() && args.dvd.is_none()) {
+        let mut emulator = Wii::boot_system_menu();
+        if let Some(ref dvd_path) = args.dvd {
+            emulator.insert_dvd(load_dvd(dvd_path));
+        }
+        configure(&mut emulator, &args);
+        run(emulator, present_mode, &args, Some("SystemMenu".to_string()));
+    } else if let Some(ref dol) = args.dol {
         let data = std::fs::read(dol).expect("failed to read DOL");
         let game_id = gecko::jit::cache::dol_cache_id(&data);
         let dol = Dol::parse(data);
@@ -285,8 +296,7 @@ fn main() {
         let ipl_data = std::fs::read(ipl_path).expect("failed to read IPL");
         let mut emulator = GameCube::with_ipl(&ipl_data, args.skip_ipl);
         let game_id = if let Some(ref dvd_path) = args.dvd {
-            let dvd_data = std::fs::read(dvd_path).expect("failed to read DVD");
-            let dvd = image::load_dvd(dvd_data);
+            let dvd = load_dvd(dvd_path);
             let game_id = dvd.header().game_id();
             emulator.insert_dvd(dvd);
             Some(game_id)
@@ -296,8 +306,7 @@ fn main() {
         configure(&mut emulator, &args);
         run(emulator, present_mode, &args, game_id);
     } else if let Some(ref dvd_path) = args.dvd {
-        let dvd_data = std::fs::read(dvd_path).expect("failed to read DVD");
-        let dvd = image::load_dvd(dvd_data);
+        let dvd = load_dvd(dvd_path);
         let game_id = dvd.header().game_id();
         if dvd.header().is_wii() {
             tracing::info!("Detected Wii disc, booting via apploader HLE");
@@ -318,9 +327,11 @@ fn main() {
             configure(&mut emulator, &args);
             run(emulator, present_mode, &args, Some(game_id));
         }
-    } else {
-        panic!("provide one of --dol, --ipl, or --dvd");
     }
+}
+
+fn load_dvd(path: &str) -> Box<dyn image::Dvd> {
+    image::load_dvd(std::fs::read(path).expect("failed to read DVD"))
 }
 
 fn configure<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, args: &Args) {

@@ -6,14 +6,16 @@ use super::memory_controller::{self, MemoryController};
 use super::modules::{Sdio, Usb};
 use super::nand::Nand;
 use super::regs::{
-    AES_BASE, AES_END, ArmInterrupts, Boot0, EfuseAddr, Gpio1Out, HW_ALARM, HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE,
-    HW_BOOT0, HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_GPIO1OUT, HW_IPC_ARMCTRL, HW_IPC_ARMMSG, HW_IPC_PPCCTRL,
-    HW_IPC_PPCMSG, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, NAND_BASE, NAND_END, SDIO_BASE, SDIO_END, SHA_BASE,
-    SHA_END, Spare0, SramProtection, USB_BASE, USB_END,
+    AES_BASE, AES_END, ArmInterrupts, Boot0, DiFlags, EXI_BOOT_BASE, EXI_BOOT_END, EXI_BOOT_SIZE, EfuseAddr,
+    ExiControl, Gpio1Out, HW_ALARM, HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE, HW_BOOT0, HW_DIFLAGS, HW_EFUSEADDR,
+    HW_EFUSEDATA, HW_END, HW_EXICTRL, HW_GPIO1OUT, HW_IPC_ARMCTRL, HW_IPC_ARMMSG, HW_IPC_PPCCTRL, HW_IPC_PPCMSG,
+    HW_PPCIRQFLAG, HW_PPCIRQMASK, HW_RESETS, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, NAND_BASE, NAND_END, Resets,
+    SDIO_BASE, SDIO_END, SHA_BASE, SHA_END, Spare0, SramProtection, USB_BASE, USB_END,
 };
 use super::sha::Sha;
 use crate::hollywood::ipc::Ipc;
-use crate::hollywood::regs::{ArmCtrl, ArmMsg, PpcCtrl, PpcMsg};
+use crate::hollywood::irq::Irq;
+use crate::hollywood::regs::{ArmCtrl, ArmMsg, Cause, Mask, PpcCtrl, PpcMsg};
 use crate::hollywood::starlet::arm;
 use crate::mmio::Mmio;
 use crate::mmio::constants::{MEM2_BASE, MEM2_END, RAM_BASE as MEM1_BASE, RAM_END as MEM1_END};
@@ -23,6 +25,8 @@ use crate::system::SystemId;
 const TIMER_DIVIDER: u64 = 128;
 
 pub(super) struct Hardware {
+    boot_code: [u8; EXI_BOOT_SIZE],
+    pub(super) broadway_boot: Option<[u8; EXI_BOOT_SIZE]>,
     internal_memory: InternalMemory,
     otp: [u32; 32],
     unhandled_registers: BTreeMap<u32, u32>,
@@ -46,6 +50,8 @@ impl Hardware {
         let (otp_words, _) = otp.as_chunks();
 
         Self {
+            boot_code: [0; EXI_BOOT_SIZE],
+            broadway_boot: None,
             internal_memory: InternalMemory::new(boot_rom),
             otp: std::array::from_fn(|i| u32::from_be_bytes(otp_words[i])),
             unhandled_registers: BTreeMap::new(),
@@ -69,7 +75,7 @@ impl Hardware {
     pub(super) fn tick(&mut self) {
         self.steps += 1;
 
-        if self.steps.is_multiple_of(TIMER_DIVIDER) && self.timer() == self.regs[HW_ALARM as usize / 4] {
+        if self.steps.is_multiple_of(TIMER_DIVIDER) && self.timer() == self.reg(HW_ALARM) {
             self.interrupt_status.set_timer(true);
         }
     }
@@ -79,7 +85,7 @@ impl Hardware {
     }
 
     pub(super) fn irq_pending(&self) -> bool {
-        self.interrupt_status.raw() & self.regs[HW_ARMIRQMASK as usize / 4] != 0
+        self.interrupt_status.raw() & self.reg(HW_ARMIRQMASK) != 0
     }
 
     pub(super) fn update_ipc_interrupt(&mut self, ipc: &Ipc) {
@@ -90,9 +96,13 @@ impl Hardware {
 
     fn mapping(&self) -> Mapping {
         Mapping {
-            protection: SramProtection::from_raw(self.regs[HW_SRNPROT as usize / 4]),
-            boot: Boot0::from_raw(self.regs[HW_BOOT0 as usize / 4]),
+            protection: SramProtection::from_raw(self.reg(HW_SRNPROT)),
+            boot: Boot0::from_raw(self.reg(HW_BOOT0)),
         }
+    }
+
+    fn reg(&self, offset: u32) -> u32 {
+        self.regs[offset as usize / 4]
     }
 
     fn read_reg(&self, offset: u32) -> u32 {
@@ -101,8 +111,8 @@ impl Hardware {
             HW_ARMIRQFLAG => self.interrupt_status.raw(),
             HW_BOOT0 => {
                 // We don't know WTF this bullshit is, maybe some HMASTER thing but just a guess
-                let control = Spare0::from_raw(self.regs[HW_SPARE0 as usize / 4]);
-                let mut boot0 = Boot0::from_raw(self.regs[HW_BOOT0 as usize / 4]);
+                let control = Spare0::from_raw(self.reg(HW_SPARE0));
+                let mut boot0 = Boot0::from_raw(self.reg(HW_BOOT0));
                 let status = if control.bit16() {
                     0
                 } else if control.bit25() {
@@ -113,19 +123,31 @@ impl Hardware {
                 boot0.set_status(status);
                 boot0.raw()
             }
-            _ => self.regs[offset as usize / 4],
+            _ => self.reg(offset),
         }
     }
 
     fn write_reg(&mut self, offset: u32, value: u32) {
         match offset {
+            HW_RESETS => {
+                let previous = Resets::from_raw(self.reg(offset));
+                let next = Resets::from_raw(value);
+                if !previous.broadway_reset_released()
+                    && next.broadway_reset_released()
+                    && next.broadway_reset5_released()
+                    && DiFlags::from_raw(self.reg(HW_DIFLAGS)).boot_code()
+                    && !ExiControl::from_raw(self.reg(HW_EXICTRL)).enabled()
+                {
+                    self.broadway_boot = Some(self.boot_code);
+                }
+            }
             HW_ARMIRQFLAG => {
                 self.interrupt_status = ArmInterrupts::from_raw(self.interrupt_status.raw() & !value);
                 return;
             }
             HW_GPIO1OUT => {
                 let code = Gpio1Out::from_raw(value).debug();
-                let current = Gpio1Out::from_raw(self.regs[offset as usize / 4]).debug();
+                let current = Gpio1Out::from_raw(self.reg(offset)).debug();
                 if code != current {
                     if code == self.previous_debug {
                         tracing::trace!("DebugPort({code:#04X})");
@@ -219,6 +241,7 @@ pub(super) struct Bus<'a, const SYSTEM: SystemId> {
     pub(super) hw: &'a mut Hardware,
     pub(super) mmio: &'a mut Mmio<SYSTEM>,
     pub(super) ipc: &'a mut Ipc,
+    pub(super) irq: &'a mut Irq,
 }
 
 impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
@@ -287,6 +310,10 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
 
         let aligned = address & !3;
         let word = match aligned {
+            EXI_BOOT_BASE..=EXI_BOOT_END => {
+                let offset = (aligned - EXI_BOOT_BASE) as usize;
+                u32::from_be_bytes(self.hw.boot_code[offset..offset + 4].try_into().unwrap())
+            }
             USB_BASE..=USB_END => self.hw.usb.read(aligned - USB_BASE),
             SDIO_BASE..=SDIO_END => self.hw.sdio.read(aligned - SDIO_BASE),
             NAND_BASE..=NAND_END => self.hw.nand.read(aligned - NAND_BASE),
@@ -297,6 +324,8 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
                 HW_IPC_PPCCTRL => self.ipc.ppcctrl.raw(),
                 HW_IPC_ARMMSG => self.ipc.armmsg.raw(),
                 HW_IPC_ARMCTRL => self.ipc.arm_control().raw(),
+                HW_PPCIRQFLAG => self.irq.cause.raw(),
+                HW_PPCIRQMASK => self.irq.mask.raw(),
                 offset => self.hw.read_reg(offset),
             },
             _ => {
@@ -332,6 +361,10 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
         };
 
         match address {
+            EXI_BOOT_BASE..=EXI_BOOT_END => {
+                let offset = (address - EXI_BOOT_BASE) as usize;
+                self.hw.boot_code[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+            }
             USB_BASE..=USB_END => usb.write(address - USB_BASE, value),
             SDIO_BASE..=SDIO_END => sdio.write(address - SDIO_BASE, value),
             NAND_BASE..=NAND_END => nand.write(address - NAND_BASE, value, &mut memory, interrupt_status),
@@ -343,6 +376,8 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
                     HW_IPC_PPCCTRL => self.ipc.write_ppc_control(PpcCtrl::from_raw(value)),
                     HW_IPC_ARMMSG => self.ipc.armmsg = ArmMsg::from_raw(value),
                     HW_IPC_ARMCTRL => self.ipc.write_arm_control(ArmCtrl::from_raw(value)),
+                    HW_PPCIRQFLAG => self.irq.acknowledge(Cause::from_raw(value)),
+                    HW_PPCIRQMASK => self.irq.mask = Mask::from_raw(value),
                     offset => self.hw.write_reg(offset, value),
                 }
 

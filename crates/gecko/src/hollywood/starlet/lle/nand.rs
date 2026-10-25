@@ -1,17 +1,24 @@
 use super::bus::Memory;
 use super::regs::{ArmInterrupts, NAND_ADDR0, NAND_ADDR1, NAND_CONFIG, NAND_CTRL, NAND_DATABUF, NAND_ECCBUF, NandCtrl};
 use crate::system::SystemId;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
 const PAGE_SIZE: usize = 0x800;
 const SPARE_SIZE: usize = 0x40;
-const RAW_PAGE_SIZE: u64 = (PAGE_SIZE + SPARE_SIZE) as u64;
+const RAW_PAGE_SIZE: usize = PAGE_SIZE + SPARE_SIZE;
+const PAGES_PER_BLOCK: u32 = 64;
 
 const HW_ECC_OFFSET: u32 = 0x40;
 const SPARE_ECC_OFFSET: usize = 0x30;
 
 const CMD_READ_START: u8 = 0x30;
+const CMD_PROGRAM: u8 = 0x80;
+const CMD_PROGRAM_COLUMN: u8 = 0x85;
+const CMD_PROGRAM_CONFIRM: u8 = 0x10;
+const CMD_ERASE: u8 = 0x60;
+const CMD_ERASE_CONFIRM: u8 = 0xD0;
 const CMD_STATUS: u8 = 0x70;
 const CMD_READ_ID: u8 = 0x90;
 const CMD_RESET: u8 = 0xFF;
@@ -29,6 +36,9 @@ const CHIP_ID: [u8; 64] = {
 
 pub(super) struct Nand {
     file: File,
+    pages: BTreeMap<u32, Vec<u8>>,
+    program: Option<(u32, Vec<u8>)>,
+    erase: Option<u32>,
 
     ctrl: NandCtrl,
     config: u32,
@@ -42,6 +52,9 @@ impl Nand {
     pub(super) fn open(path: &str) -> Self {
         Self {
             file: File::open(path).unwrap_or_else(|err| panic!("failed to open {path}: {err}")),
+            pages: BTreeMap::new(),
+            program: None,
+            erase: None,
 
             ctrl: NandCtrl::zeroed(),
             config: 0,
@@ -101,7 +114,31 @@ impl Nand {
         );
 
         match command {
-            CMD_RESET => tracing::info!("NAND_Reset()"),
+            CMD_RESET => {
+                self.program = None;
+                self.erase = None;
+                tracing::info!("NAND_Reset()");
+            }
+            CMD_PROGRAM => {
+                self.program = Some((self.addr1, vec![0xFF; RAW_PAGE_SIZE]));
+                self.program_column(memory, len);
+            }
+            CMD_PROGRAM_COLUMN => self.program_column(memory, len),
+            CMD_PROGRAM_CONFIRM => {
+                let (page, data) = self.program.take().expect("NAND program confirm without page setup");
+                let mut stored = self.read_page(page, 0, RAW_PAGE_SIZE);
+                for (byte, programmed) in stored.iter_mut().zip(data) {
+                    *byte &= programmed;
+                }
+                self.pages.insert(page, stored);
+            }
+            CMD_ERASE => self.erase = Some(self.addr1 / PAGES_PER_BLOCK * PAGES_PER_BLOCK),
+            CMD_ERASE_CONFIRM => {
+                let first = self.erase.take().expect("NAND erase confirm without block setup");
+                for page in first..first + PAGES_PER_BLOCK {
+                    self.pages.insert(page, vec![0xFF; RAW_PAGE_SIZE]);
+                }
+            }
             CMD_READ_START => tracing::info!(
                 "NAND_ReadPage(page={:#X}, column={:#X}, len={:#X}, data={:#010X}, spare={:#010X}, ecc={})",
                 self.addr1,
@@ -124,7 +161,7 @@ impl Nand {
                     assert!(len <= CHIP_ID.len(), "unsupported NAND Read ID length {len:#X}");
                     CHIP_ID[..len].to_vec()
                 }
-                CMD_READ_START => self.read_page(len),
+                CMD_READ_START => self.read_page(self.addr1, self.addr0, len),
                 _ => unimplemented!("unsupported NAND read command {command:#04X}, length {len:#X}"),
             };
 
@@ -147,16 +184,38 @@ impl Nand {
         }
     }
 
-    fn read_page(&mut self, len: usize) -> Vec<u8> {
+    fn program_column<const SYSTEM: SystemId>(&mut self, memory: &mut Memory<SYSTEM>, len: usize) {
+        assert!(
+            self.ctrl.write(),
+            "NAND program without write flag: {:#010X}",
+            self.ctrl.raw()
+        );
+        let (_, data) = self.program.as_mut().expect("NAND column program without page setup");
+        let column = self.addr0 as usize;
+        assert!(
+            column + len <= data.len(),
+            "NAND program exceeds page: {column:#X} + {len:#X}"
+        );
+        let count = len.min(PAGE_SIZE);
+        data[column..column + count].copy_from_slice(&memory.read(self.databuf, count));
+        if len > count {
+            data[column + count..column + len].copy_from_slice(&memory.read(self.eccbuf, len - count));
+        }
+    }
+
+    fn read_page(&mut self, page: u32, column: u32, len: usize) -> Vec<u8> {
+        if let Some(data) = self.pages.get(&page) {
+            return data[column as usize..column as usize + len].to_vec();
+        }
         let mut data = vec![0xFF; len];
-        let offset = self.addr1 as u64 * RAW_PAGE_SIZE + self.addr0 as u64;
+        let offset = page as u64 * RAW_PAGE_SIZE as u64 + column as u64;
 
         if let Err(err) = self
             .file
             .seek(SeekFrom::Start(offset))
             .and_then(|_| self.file.read_exact(&mut data))
         {
-            tracing::error!(page = self.addr1, column = self.addr0, %err, "NAND read failed");
+            tracing::error!(page, column, %err, "NAND read failed");
         }
 
         data

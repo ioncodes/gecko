@@ -29,6 +29,8 @@ impl Ipc {
 
     pub(crate) fn write_ppc_control(&mut self, value: PpcCtrl) {
         self.ppcctrl = value
+            .with_execute(self.ppcctrl.execute() || value.execute())
+            .with_ack_response(self.ppcctrl.ack_response() || value.ack_response())
             .with_arm_response(self.ppcctrl.arm_response() && !value.arm_response())
             .with_arm_post_ack(self.ppcctrl.arm_post_ack() && !value.arm_post_ack());
     }
@@ -39,8 +41,8 @@ impl Ipc {
             .ppcctrl
             .with_execute(self.ppcctrl.execute() && !value.ppc_request())
             .with_ack_response(self.ppcctrl.ack_response() && !value.ppc_response_ack())
-            .with_arm_response(value.reply())
-            .with_arm_post_ack(value.ack_request());
+            .with_arm_response(self.ppcctrl.arm_response() || value.reply())
+            .with_arm_post_ack(self.ppcctrl.arm_post_ack() || value.ack_request());
     }
 
     pub(crate) fn arm_irq_pending(&self) -> bool {
@@ -56,8 +58,9 @@ impl Ipc {
 
 pub(crate) fn refresh_interrupt<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     if sys.hollywood.ipc.ppc_irq_pending() {
-        super::irq::assert_ipc(sys);
+        sys.hollywood.irq.cause = sys.hollywood.irq.cause.with_ipc(true);
     }
+    super::irq::route_to_pi(sys);
 }
 
 crate::mmio_device_dispatch! {

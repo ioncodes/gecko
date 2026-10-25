@@ -1,6 +1,10 @@
 pub(crate) mod ios;
 
+use crate::gekko::IPL_RESET_VECTOR;
 use crate::hollywood::regs::{Cause, PpcCtrl};
+use crate::hollywood::starlet::{self, Starlet, lle::StarletLle};
+use crate::mmio::PHYS_MASK;
+use crate::mmio::constants::IPL_BASE;
 use crate::mmio::traits::{MmioAccess, WriteMask};
 use crate::scheduler::Scheduler;
 use crate::system::{System, WII};
@@ -39,30 +43,58 @@ const IOS_BOOT_SLICE_CYCLES: u64 = 4096;
 const IOS_BOOT_TIMEOUT_CYCLES: u64 = crate::scheduler::cpu_clock(WII) * 10;
 
 impl Wii {
+    pub fn boot_system_menu() -> Self {
+        let mut emu = Self::with_starlet(IPL_RESET_VECTOR, true);
+        emu.gekko.msr.set_ip(true);
+
+        let code = Self::run_starlet_until(&mut emu, "IOS did not release Broadway for NAND boot", |emu| {
+            emu.starlet.take_broadway_boot()
+        });
+        let offset = ((IPL_RESET_VECTOR & PHYS_MASK) - IPL_BASE) as usize;
+        emu.mmio.ipl.resize(offset + code.len(), 0);
+        emu.mmio.ipl[offset..].copy_from_slice(&code);
+        tracing::info!("IOS released Broadway for NAND boot");
+        emu
+    }
+
     pub fn new(entrypoint: u32) -> Self {
         Self::new_with_starlet_lle(entrypoint, false)
     }
 
     fn new_with_starlet_lle(entrypoint: u32, starlet_lle: bool) -> Self {
-        let mut emu = Self::with_scheduler(entrypoint, Scheduler::new_wii());
-        if starlet_lle {
-            emu.starlet = crate::hollywood::starlet::Starlet::Lle(crate::hollywood::starlet::lle::StarletLle::new());
-        }
-        emu.starlet.initialize();
+        let mut emu = Self::with_starlet(entrypoint, starlet_lle);
         if starlet_lle {
             Self::boot_ios(&mut emu);
         }
         emu
     }
 
-    fn boot_ios(emu: &mut Wii) {
-        tracing::info!("waiting for IOS startup notification");
+    fn with_starlet(entrypoint: u32, starlet_lle: bool) -> Self {
+        let mut emu = Self::with_scheduler(entrypoint, Scheduler::new_wii());
+        if starlet_lle {
+            emu.starlet = Starlet::Lle(StarletLle::new());
+        }
+        emu.starlet.initialize();
+        emu
+    }
+
+    fn run_starlet_until<T>(emu: &mut Wii, timeout: &str, mut poll: impl FnMut(&mut Wii) -> Option<T>) -> T {
         let mut elapsed = 0;
-        while !emu.hollywood.ipc.ppcctrl.arm_post_ack() {
-            assert!(elapsed < IOS_BOOT_TIMEOUT_CYCLES, "IOS startup notification timed out");
-            crate::hollywood::starlet::run(emu, IOS_BOOT_SLICE_CYCLES);
+        loop {
+            if let Some(value) = poll(emu) {
+                return value;
+            }
+            assert!(elapsed < IOS_BOOT_TIMEOUT_CYCLES, "{timeout}");
+            starlet::run(emu, IOS_BOOT_SLICE_CYCLES);
             elapsed += IOS_BOOT_SLICE_CYCLES;
         }
+    }
+
+    fn boot_ios(emu: &mut Wii) {
+        tracing::info!("waiting for IOS startup notification");
+        Self::run_starlet_until(emu, "IOS startup notification timed out", |emu| {
+            emu.hollywood.ipc.ppcctrl.arm_post_ack().then_some(())
+        });
 
         // Complete the launcher handshake before the game can submit a request.
         // IOS preserves X2 during worker startup when Broadway IPC interrupts are enabled.
@@ -72,15 +104,9 @@ impl Wii {
             .with_irq_arm_response(true)
             .with_irq_arm_post_ack(true)
             .write(emu, WriteMask::FULL_U32);
-        elapsed = 0;
-        while emu.hollywood.ipc.ppcctrl.ack_response() {
-            assert!(
-                elapsed < IOS_BOOT_TIMEOUT_CYCLES,
-                "IOS startup acknowledgement timed out"
-            );
-            crate::hollywood::starlet::run(emu, IOS_BOOT_SLICE_CYCLES);
-            elapsed += IOS_BOOT_SLICE_CYCLES;
-        }
+        Self::run_starlet_until(emu, "IOS startup acknowledgement timed out", |emu| {
+            (!emu.hollywood.ipc.ppcctrl.ack_response()).then_some(())
+        });
         Cause::zeroed().with_ipc(true).write(emu, WriteMask::FULL_U32);
         tracing::info!("IOS startup handshake complete");
     }
