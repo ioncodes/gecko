@@ -54,13 +54,6 @@ impl StarletLle {
 
         for _ in 0..steps {
             if let [Some((address, word)), _] = self.cpu.pipeline.pending() {
-                if !bus.mapped(address) {
-                    panic!(
-                        "Starlet executed an instruction from unmapped address {address:#010X}\n{}",
-                        self.cpu
-                    );
-                }
-
                 tracing::trace!(
                     "{}",
                     Trace {

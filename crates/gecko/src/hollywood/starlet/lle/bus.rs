@@ -15,10 +15,6 @@ use crate::system::SystemId;
 
 const TIMER_DIVIDER: u64 = 128;
 
-const SYS_WRITEC: u32 = 0x03;
-const SYS_WRITE0: u32 = 0x04;
-const SEMIHOSTING_STRING_LIMIT: u32 = 0x1000;
-
 pub(super) struct Hardware {
     internal_memory: InternalMemory,
     otp: [u32; 32],
@@ -237,10 +233,6 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
         }
     }
 
-    pub(super) fn mapped(&mut self, address: u32) -> bool {
-        self.memory::<1>(address).is_some()
-    }
-
     fn read_mmio<const N: usize>(&mut self, address: u32) -> u32 {
         if memory_controller::contains(address) {
             return self.hw.memory_controller.read(address, N).unwrap_or_else(|| {
@@ -356,29 +348,8 @@ impl<const SYSTEM: SystemId> arm::Bus for Bus<'_, SYSTEM> {
         u32::from_be_bytes(self.memory(address).unwrap_or_default())
     }
 
-    fn semihosting(&mut self, operation: u32, parameter: u32) -> Option<u32> {
-        match operation {
-            SYS_WRITEC => {
-                let byte = self.read8(parameter);
-                self.console_write(&[byte]);
-            }
-            SYS_WRITE0 => {
-                let text: Vec<u8> = (0..SEMIHOSTING_STRING_LIMIT)
-                    .map(|i| self.read8(parameter.wrapping_add(i)))
-                    .take_while(|&byte| byte != 0)
-                    .collect();
-                self.console_write(&text);
-            }
-            _ => {
-                tracing::error!(
-                    operation = format!("{operation:#04X}"),
-                    parameter = format!("{parameter:08X}"),
-                    "unhandled Starlet semihosting call"
-                );
-                return None;
-            }
-        }
-
+    fn semihosting_write(&mut self, bytes: &[u8]) -> Option<u32> {
+        self.console_write(bytes);
         Some(0)
     }
 }

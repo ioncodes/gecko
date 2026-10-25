@@ -2,6 +2,7 @@ mod bus;
 mod cp15;
 pub mod decoder;
 pub mod interpreter;
+mod mmu;
 mod multiply;
 mod operand;
 mod pipeline;
@@ -60,10 +61,11 @@ impl Cpu {
     }
 
     pub(crate) fn fetch_instruction(&self, mmio: &mut impl Bus) -> u32 {
+        let address = self.translate(mmio, self.pc());
         if self.is_thumb() {
-            u32::from(mmio.fetch16(self.pc() & !0b1))
+            u32::from(mmio.fetch16(address & !0b1))
         } else {
-            mmio.fetch32(self.pc() & !0b11)
+            mmio.fetch32(address & !0b11)
         }
     }
 

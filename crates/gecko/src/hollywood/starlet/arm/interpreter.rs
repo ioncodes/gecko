@@ -5,6 +5,10 @@ use super::{Bus, Cpu, Mode, multiply};
 const ARM_SEMIHOSTING: u32 = 0x12_3456;
 const THUMB_SEMIHOSTING: u8 = 0xAB;
 
+const SYS_WRITEC: u32 = 0x03;
+const SYS_WRITE0: u32 = 0x04;
+const SEMIHOSTING_STRING_LIMIT: u32 = 0x1000;
+
 impl Cpu {
     pub(super) fn execute(&mut self, mmio: &mut impl Bus, addr: u32, instruction: u32) {
         let mut interpreter = Interpreter {
@@ -37,7 +41,24 @@ impl<B: Bus> Interpreter<'_, B> {
 
     fn semihosting(&mut self) -> bool {
         let [operation, parameter] = [self.cpu.registers[0], self.cpu.registers[1]];
-        let Some(result) = self.mmio.semihosting(operation, parameter) else {
+        let (length, terminated) = match operation {
+            SYS_WRITEC => (1, false),
+            SYS_WRITE0 => (SEMIHOSTING_STRING_LIMIT, true),
+            _ => {
+                tracing::error!(
+                    operation = format!("{operation:#04X}"),
+                    parameter = format!("{parameter:08X}"),
+                    "unhandled Starlet semihosting call"
+                );
+                return false;
+            }
+        };
+
+        let bytes: Vec<u8> = (0..length)
+            .map(|offset| self.read8(parameter.wrapping_add(offset)))
+            .take_while(|&byte| !terminated || byte != 0)
+            .collect();
+        let Some(result) = self.mmio.semihosting_write(&bytes) else {
             return false;
         };
 
@@ -56,7 +77,7 @@ impl<B: Bus> Interpreter<'_, B> {
     }
 
     fn load_word_rotated(&mut self, addr: u32) -> u32 {
-        self.mmio.read32(addr & !0b11).rotate_right((addr & 0b11) * 8)
+        self.read32(addr & !0b11).rotate_right((addr & 0b11) * 8)
     }
 
     fn alignment_abort(&mut self, address: u32, width: u32) -> bool {
@@ -70,11 +91,41 @@ impl<B: Bus> Interpreter<'_, B> {
     }
 
     fn load_halfword_rotated(&mut self, addr: u32) -> u32 {
-        (self.mmio.read16(addr & !0b1) as u32).rotate_right((addr & 0b1) * 8)
+        (self.read16(addr & !0b1) as u32).rotate_right((addr & 0b1) * 8)
     }
 
     fn load_signed_halfword(&mut self, addr: u32) -> u32 {
-        self.mmio.read16(addr & !0b1) as i16 as u32
+        self.read16(addr & !0b1) as i16 as u32
+    }
+
+    fn read8(&mut self, address: u32) -> u8 {
+        let address = self.cpu.translate(self.mmio, address);
+        self.mmio.read8(address)
+    }
+
+    fn read16(&mut self, address: u32) -> u16 {
+        let address = self.cpu.translate(self.mmio, address);
+        self.mmio.read16(address)
+    }
+
+    fn read32(&mut self, address: u32) -> u32 {
+        let address = self.cpu.translate(self.mmio, address);
+        self.mmio.read32(address)
+    }
+
+    fn write8(&mut self, address: u32, value: u8) {
+        let address = self.cpu.translate(self.mmio, address);
+        self.mmio.write8(address, value);
+    }
+
+    fn write16(&mut self, address: u32, value: u16) {
+        let address = self.cpu.translate(self.mmio, address);
+        self.mmio.write16(address, value);
+    }
+
+    fn write32(&mut self, address: u32, value: u32) {
+        let address = self.cpu.translate(self.mmio, address);
+        self.mmio.write32(address, value);
     }
 
     fn base_written_back(list: u16, base: usize) -> bool {
@@ -289,14 +340,14 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         };
 
         let loaded = match inst.mnemonic() {
-            arm::Mnemonic::Ldr if inst.byte() => Some(self.mmio.read8(address) as u32),
+            arm::Mnemonic::Ldr if inst.byte() => Some(self.read8(address) as u32),
             arm::Mnemonic::Ldr if !inst.byte() => Some(self.load_word_rotated(address)),
             arm::Mnemonic::Str if inst.byte() => {
-                self.mmio.write8(address, value as u8);
+                self.write8(address, value as u8);
                 None
             }
             arm::Mnemonic::Str if !inst.byte() => {
-                self.mmio.write32(address & !0b11, value);
+                self.write32(address & !0b11, value);
                 None
             }
             _ => unreachable!(),
@@ -333,14 +384,14 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         let loaded = match inst.mnemonic() {
             arm::Mnemonic::Ldrh => Some(self.load_halfword_rotated(address)),
             arm::Mnemonic::Ldrsh => Some(self.load_signed_halfword(address)),
-            arm::Mnemonic::Ldrsb => Some(self.mmio.read8(address) as i8 as u32),
+            arm::Mnemonic::Ldrsb => Some(self.read8(address) as i8 as u32),
             arm::Mnemonic::Strh => {
                 let value = if rd == 15 {
                     self.cpu.pc().wrapping_add(4)
                 } else {
                     self.cpu.registers[rd]
                 };
-                self.mmio.write16(address & !0b1, value as u16);
+                self.write16(address & !0b1, value as u16);
                 None
             }
             _ => unreachable!(),
@@ -392,7 +443,7 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
                         _ if user_banked(reg) => self.cpu.user_bank[reg],
                         _ => self.cpu.registers[reg],
                     };
-                    self.mmio.write32(addr & !0b11, value);
+                    self.write32(addr & !0b11, value);
                 }
                 if inst.write() {
                     self.cpu.set_register(rn, updated_base);
@@ -402,7 +453,7 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
                 let mut pc = None;
                 for (index, reg) in registers(list).enumerate() {
                     let addr = start.wrapping_add(index as u32 * 4);
-                    let value = self.mmio.read32(addr & !0b11);
+                    let value = self.read32(addr & !0b11);
                     match reg {
                         15 => pc = Some(value),
                         _ if user_banked(reg) => self.cpu.user_bank[reg] = value,
@@ -482,11 +533,11 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         }
 
         if inst.byte() {
-            self.cpu.registers[inst.rd() as usize] = self.mmio.read8(rn) as u32;
-            self.mmio.write8(rn, rm as u8);
+            self.cpu.registers[inst.rd() as usize] = self.read8(rn) as u32;
+            self.write8(rn, rm as u8);
         } else {
             self.cpu.registers[inst.rd() as usize] = self.load_word_rotated(rn);
-            self.mmio.write32(rn & !0b11, rm);
+            self.write32(rn & !0b11, rm);
         }
     }
 
@@ -661,20 +712,20 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
 
         let loaded = match op {
             StrRegOffset => {
-                self.mmio.write32(addr & !0b11, value);
+                self.write32(addr & !0b11, value);
                 return;
             }
             StrbRegOffset => {
-                self.mmio.write8(addr, value as u8);
+                self.write8(addr, value as u8);
                 return;
             }
             StrhRegOffset => {
-                self.mmio.write16(addr & !0b1, value as u16);
+                self.write16(addr & !0b1, value as u16);
                 return;
             }
             LdrRegOffset => self.load_word_rotated(addr),
-            LdrbRegOffset => self.mmio.read8(addr) as u32,
-            LdrsbRegOffset => self.mmio.read8(addr) as i8 as u32,
+            LdrbRegOffset => self.read8(addr) as u32,
+            LdrsbRegOffset => self.read8(addr) as i8 as u32,
             LdrhRegOffset => self.load_halfword_rotated(addr),
             LdrshRegOffset => self.load_signed_halfword(addr),
         };
@@ -706,21 +757,21 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
 
         let loaded = match op {
             StrWordImm | StrSp => {
-                self.mmio.write32(addr & !0b11, value);
+                self.write32(addr & !0b11, value);
                 return;
             }
             StrbByteImm => {
-                self.mmio.write8(addr, value as u8);
+                self.write8(addr, value as u8);
                 return;
             }
             StrhHalfImm => {
-                self.mmio.write16(addr & !0b1, value as u16);
+                self.write16(addr & !0b1, value as u16);
                 return;
             }
             LdrWordImm | LdrSp => self.load_word_rotated(addr),
-            LdrbByteImm => self.mmio.read8(addr) as u32,
+            LdrbByteImm => self.read8(addr) as u32,
             LdrhHalfImm => self.load_halfword_rotated(addr),
-            LdrLiteral => self.mmio.read32(addr),
+            LdrLiteral => self.read32(addr),
         };
         self.cpu.set_register(rd, loaded);
     }
@@ -770,7 +821,7 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
                 let mut pc = None;
                 for (index, reg) in registers(list).enumerate() {
                     let addr = start.wrapping_add(index as u32 * 4);
-                    let value = self.mmio.read32(addr & !0b11);
+                    let value = self.read32(addr & !0b11);
                     match reg {
                         15 => pc = Some(value),
                         _ => self.cpu.registers[reg] = value,
@@ -792,7 +843,7 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
                         15 => self.cpu.pc().wrapping_add(2),
                         _ => self.cpu.registers[reg],
                     };
-                    self.mmio.write32(addr & !0b11, value);
+                    self.write32(addr & !0b11, value);
                 }
                 self.cpu.set_register(rb, updated_base);
             }

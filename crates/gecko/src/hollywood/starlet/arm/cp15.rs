@@ -1,16 +1,32 @@
 #[chapa::bitfield(u32, order = lsb0)]
 #[derive(Copy, Clone)]
-struct Control {
+pub(super) struct Control {
+    #[bits(0)]
+    pub mmu: bool,
+
     #[bits(1)]
     pub alignment_check: bool,
+    
+    #[bits(2)]
+    pub data_cache: bool,
+    
     #[bits(12)]
     pub instruction_cache: bool,
+    
     #[bits(13)]
     pub high_vectors: bool,
 }
 
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone)]
+pub(super) struct TranslationTableBase {
+    #[bits(14..=31)]
+    pub table: u32,
+}
+
 pub(super) struct Cp15 {
-    control: Control,
+    pub(super) control: Control,
+    pub(super) translation_table_base: TranslationTableBase,
     data_fault_status: u32,
     fault_address: u32,
 }
@@ -19,6 +35,7 @@ impl Cp15 {
     pub(super) fn new() -> Self {
         Self {
             control: Control::from_raw(0x0005_2078 | (1 << 7)),
+            translation_table_base: TranslationTableBase::zeroed(),
             data_fault_status: 0,
             fault_address: 0,
         }
@@ -41,6 +58,7 @@ impl Cp15 {
     pub(super) fn read(&self, opc1: u8, crn: u8, crm: u8, opc2: u8) -> Option<u32> {
         match (opc1, crn, crm, opc2) {
             (0, 1, 0, 0) => Some(self.control.raw()),
+            (0, 2, 0, 0) => Some(self.translation_table_base.raw()),
             (0, 5, 0, 0) => Some(self.data_fault_status),
             (0, 6, 0, 0) => Some(self.fault_address),
             (0, 7, 10 | 14, 3) => Some(1 << 30),
@@ -52,7 +70,9 @@ impl Cp15 {
         match (opc1, crn, crm, opc2) {
             (0, 1, 0, 0) => {
                 let writable = Control::zeroed()
+                    .with_mmu(true)
                     .with_alignment_check(true)
+                    .with_data_cache(true)
                     .with_instruction_cache(true)
                     .with_high_vectors(true);
 
@@ -64,9 +84,12 @@ impl Cp15 {
                 );
                 self.control = Control::from_raw(value);
             }
+            (0, 2, 0, 0) => self.translation_table_base = TranslationTableBase::from_raw(value),
+            (0, 3, 0, 0) | (0, 5, 0, 1) => {}
             (0, 5, 0, 0) => self.data_fault_status = value & 0xFF,
             (0, 6, 0, 0) => self.fault_address = value,
             (0, 7, 5 | 6 | 7, 0) | (0, 7, 6 | 10 | 14, 1) | (0, 7, 10, 4) => {}
+            (0, 8, 5 | 6 | 7, 0 | 1) => {}
             _ => return false,
         }
 

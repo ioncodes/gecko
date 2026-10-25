@@ -10,7 +10,7 @@ pub trait Bus {
     fn fetch16(&mut self, address: u32) -> u16;
     fn fetch32(&mut self, address: u32) -> u32;
 
-    fn semihosting(&mut self, _operation: u32, _parameter: u32) -> Option<u32> {
+    fn semihosting_write(&mut self, _bytes: &[u8]) -> Option<u32> {
         None
     }
 }
