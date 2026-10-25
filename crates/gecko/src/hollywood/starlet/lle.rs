@@ -1,5 +1,6 @@
 mod aes;
 mod bus;
+mod internal_memory;
 mod memory_controller;
 mod nand;
 mod regs;

@@ -1,9 +1,10 @@
 use super::aes::Aes;
+use super::internal_memory::{InternalMemory, Mapping};
 use super::memory_controller::{self, MemoryController};
 use super::nand::Nand;
 use super::regs::{
     AES_BASE, AES_END, Boot0, EfuseAddr, Gpio1Out, HW_BASE, HW_BOOT0, HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_GPIO1OUT,
-    HW_SIZE, HW_SPARE0, HW_TIMER, NAND_BASE, NAND_END, SHA_BASE, SHA_END, Spare0,
+    HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, NAND_BASE, NAND_END, SHA_BASE, SHA_END, Spare0, SramProtection,
 };
 use super::sha::Sha;
 use crate::hollywood::starlet::arm;
@@ -12,16 +13,6 @@ use crate::mmio::constants::{MEM2_BASE, MEM2_END, RAM_BASE as MEM1_BASE, RAM_END
 use crate::mmio::traits::read_be_subword;
 use crate::system::SystemId;
 
-const BOOT_ROM_BASE: u32 = 0xFFFF_0000;
-const BOOT_ROM_END: u32 = 0xFFFF_FFFF;
-const BOOT_ROM_SIZE: usize = 0x1000;
-
-const SRAM_BASE: u32 = 0x0D40_0000;
-const SRAM_END: u32 = SRAM_BASE + SRAM_SIZE as u32 - 1;
-const SRAM_ALIAS_BASE: u32 = 0xFFF0_0000;
-const SRAM_ALIAS_END: u32 = SRAM_ALIAS_BASE + SRAM_SIZE as u32 - 1;
-const SRAM_SIZE: usize = 0x2_0000;
-
 const TIMER_DIVIDER: u64 = 128;
 
 const SYS_WRITEC: u32 = 0x03;
@@ -29,8 +20,7 @@ const SYS_WRITE0: u32 = 0x04;
 const SEMIHOSTING_STRING_LIMIT: u32 = 0x1000;
 
 pub(super) struct Hardware {
-    boot_rom: &'static [u8],
-    sram: Box<[u8]>,
+    internal_memory: InternalMemory,
     otp: [u32; 32],
 
     regs: Box<[u32; HW_SIZE as usize / 4]>,
@@ -49,8 +39,7 @@ impl Hardware {
         let (otp_words, _) = otp.as_chunks();
 
         Self {
-            boot_rom,
-            sram: vec![0; SRAM_SIZE].into_boxed_slice(),
+            internal_memory: InternalMemory::new(boot_rom),
             otp: std::array::from_fn(|i| u32::from_be_bytes(otp_words[i])),
 
             regs: Box::new([0; HW_SIZE as usize / 4]),
@@ -68,6 +57,13 @@ impl Hardware {
     #[inline(always)]
     pub(super) fn tick(&mut self) {
         self.steps += 1;
+    }
+
+    fn mapping(&self) -> Mapping {
+        Mapping {
+            protection: SramProtection::from_raw(self.regs[HW_SRNPROT as usize / 4]),
+            boot: Boot0::from_raw(self.regs[HW_BOOT0 as usize / 4]),
+        }
     }
 
     fn read_reg(&self, offset: u32) -> u32 {
@@ -119,64 +115,63 @@ impl Hardware {
     }
 }
 
-fn ram<'a, const SYSTEM: SystemId>(
-    sram: &'a mut [u8],
-    mmio: &'a mut Mmio<SYSTEM>,
-    address: u32,
-    len: usize,
-) -> Option<&'a mut [u8]> {
-    let end = address.checked_add(len as u32 - 1)?;
+fn ram<const SYSTEM: SystemId>(mmio: &mut Mmio<SYSTEM>, address: u32, len: usize) -> Option<&mut [u8]> {
+    let last = u32::try_from(len.checked_sub(1)?).ok()?;
+    let end = address.checked_add(last)?;
 
     match (address, end) {
         (MEM1_BASE..=MEM1_END, MEM1_BASE..=MEM1_END) | (MEM2_BASE..=MEM2_END, MEM2_BASE..=MEM2_END) => {
             Some(mmio.phys_slice_mut(address, len))
         }
-        (SRAM_BASE..=SRAM_END, SRAM_BASE..=SRAM_END)
-        | (SRAM_ALIAS_BASE..=SRAM_ALIAS_END, SRAM_ALIAS_BASE..=SRAM_ALIAS_END) => {
-            let offset = address as usize & (SRAM_SIZE - 1);
-            Some(&mut sram[offset..offset + len])
-        }
         _ => None,
     }
 }
 
-fn store<const SYSTEM: SystemId>(sram: &mut [u8], mmio: &mut Mmio<SYSTEM>, address: u32, data: &[u8]) -> bool {
-    let Some(memory) = ram(sram, mmio, address, data.len()) else {
-        return false;
-    };
-
-    memory.copy_from_slice(data);
-
-    #[cfg(feature = "jit")]
-    if matches!(address, MEM1_BASE..=MEM1_END | MEM2_BASE..=MEM2_END) {
-        mmio.queue_icbi_for_range(address, data.len() as u32);
-    }
-
-    true
-}
-
 pub(super) struct Memory<'a, const SYSTEM: SystemId> {
-    sram: &'a mut [u8],
+    internal_memory: &'a mut InternalMemory,
+    mapping: Mapping,
     mmio: &'a mut Mmio<SYSTEM>,
 }
 
 impl<const SYSTEM: SystemId> Memory<'_, SYSTEM> {
-    pub(super) fn read(&mut self, address: u32, len: usize) -> Vec<u8> {
-        match ram(self.sram, self.mmio, address, len) {
-            Some(slice) => slice.to_vec(),
-            None => {
-                tracing::error!(
-                    address = format!("{address:08X}"),
-                    len,
-                    "Starlet DMA read from unmapped memory"
-                );
-                vec![0; len]
-            }
+    fn load(&mut self, address: u32, output: &mut [u8]) -> bool {
+        if let Some(memory) = ram(self.mmio, address, output.len()) {
+            output.copy_from_slice(memory);
+            return true;
         }
+
+        self.internal_memory.read(self.mapping, address, output)
+    }
+
+    fn store(&mut self, address: u32, input: &[u8]) -> bool {
+        let Some(memory) = ram(self.mmio, address, input.len()) else {
+            return self.internal_memory.write(self.mapping, address, input);
+        };
+
+        memory.copy_from_slice(input);
+
+        #[cfg(feature = "jit")]
+        self.mmio.queue_icbi_for_range(address, input.len() as u32);
+
+        true
+    }
+
+    pub(super) fn read(&mut self, address: u32, len: usize) -> Vec<u8> {
+        let mut data = vec![0; len];
+        if self.load(address, &mut data) {
+            return data;
+        }
+
+        tracing::error!(
+            address = format!("{address:08X}"),
+            len,
+            "Starlet DMA read from unmapped memory"
+        );
+        vec![0; len]
     }
 
     pub(super) fn write(&mut self, address: u32, data: &[u8]) {
-        if !store(self.sram, self.mmio, address, data) {
+        if !self.store(address, data) {
             tracing::error!(
                 address = format!("{address:08X}"),
                 len = data.len(),
@@ -192,13 +187,17 @@ pub(super) struct Bus<'a, const SYSTEM: SystemId> {
 }
 
 impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
-    fn memory<const N: usize>(&mut self, address: u32) -> Option<[u8; N]> {
-        if let BOOT_ROM_BASE..=BOOT_ROM_END = address {
-            let offset = address as usize & (BOOT_ROM_SIZE - 1);
-            return Some(self.hw.boot_rom[offset..offset + N].try_into().unwrap());
+    fn memory_access(&mut self) -> Memory<'_, SYSTEM> {
+        Memory {
+            mapping: self.hw.mapping(),
+            internal_memory: &mut self.hw.internal_memory,
+            mmio: &mut *self.mmio,
         }
+    }
 
-        ram(&mut self.hw.sram, self.mmio, address, N).map(|memory| memory[..].try_into().unwrap())
+    fn memory<const N: usize>(&mut self, address: u32) -> Option<[u8; N]> {
+        let mut data = [0; N];
+        self.memory_access().load(address, &mut data).then_some(data)
     }
 
     fn read<const N: usize>(&mut self, address: u32) -> [u8; N] {
@@ -211,7 +210,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
     }
 
     fn write<const N: usize>(&mut self, address: u32, value: [u8; N]) {
-        if store(&mut self.hw.sram, self.mmio, address, &value) {
+        if self.memory_access().store(address, &value) {
             return;
         }
 
@@ -239,7 +238,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
     }
 
     pub(super) fn mapped(&mut self, address: u32) -> bool {
-        matches!(address, BOOT_ROM_BASE..=BOOT_ROM_END) || ram(&mut self.hw.sram, self.mmio, address, 1).is_some()
+        self.memory::<1>(address).is_some()
     }
 
     fn read_mmio<const N: usize>(&mut self, address: u32) -> u32 {
@@ -275,12 +274,18 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
     }
 
     fn write_mmio(&mut self, address: u32, value: u32) {
+        let mapping = self.hw.mapping();
         let Hardware {
-            sram, nand, aes, sha, ..
+            internal_memory,
+            nand,
+            aes,
+            sha,
+            ..
         } = &mut *self.hw;
 
         let mut memory = Memory {
-            sram,
+            internal_memory,
+            mapping,
             mmio: &mut *self.mmio,
         };
 

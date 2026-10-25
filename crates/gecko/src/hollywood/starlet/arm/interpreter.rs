@@ -7,18 +7,23 @@ const THUMB_SEMIHOSTING: u8 = 0xAB;
 
 impl Cpu {
     pub(super) fn execute(&mut self, mmio: &mut impl Bus, addr: u32, instruction: u32) {
-        let mut interpreter = Interpreter { cpu: self, mmio };
-        interpreter.execute(addr, instruction);
+        let mut interpreter = Interpreter {
+            cpu: self,
+            mmio,
+            instruction_address: addr,
+        };
+        interpreter.execute(instruction);
     }
 }
 
 pub(super) struct Interpreter<'a, B> {
     cpu: &'a mut Cpu,
     mmio: &'a mut B,
+    instruction_address: u32,
 }
 
 impl<B: Bus> Interpreter<'_, B> {
-    fn execute(&mut self, _addr: u32, instruction: u32) {
+    fn execute(&mut self, instruction: u32) {
         if self.cpu.is_thumb() {
             let instr = thumb::Instruction(instruction as u16);
             thumb::dispatch_ops(self, instr);
@@ -52,6 +57,16 @@ impl<B: Bus> Interpreter<'_, B> {
 
     fn load_word_rotated(&mut self, addr: u32) -> u32 {
         self.mmio.read32(addr & !0b11).rotate_right((addr & 0b11) * 8)
+    }
+
+    fn alignment_abort(&mut self, address: u32, width: u32) -> bool {
+        if !self.cpu.cp15.alignment_fault(address, width) {
+            return false;
+        }
+
+        let return_address = self.instruction_address.wrapping_add(8);
+        self.cpu.enter_exception(Mode::Abort, 0x10, return_address);
+        true
     }
 
     fn load_halfword_rotated(&mut self, addr: u32) -> u32 {
@@ -261,6 +276,12 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
             base.wrapping_sub(offset)
         };
         let address = if inst.pre() { updated_base } else { base };
+
+        let width = if inst.byte() { 1 } else { 4 };
+        if self.alignment_abort(address, width) {
+            return;
+        }
+
         let value = if rd == 15 {
             self.cpu.pc().wrapping_add(4)
         } else {
@@ -301,6 +322,11 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
             base.wrapping_sub(offset)
         };
         let address = if inst.pre() { updated_base } else { base };
+
+        let width = if inst.mnemonic() == arm::Mnemonic::Ldrsb { 1 } else { 2 };
+        if self.alignment_abort(address, width) {
+            return;
+        }
 
         let loaded = match inst.mnemonic() {
             arm::Mnemonic::Ldrh => Some(self.load_halfword_rotated(address)),
@@ -345,6 +371,11 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
             (false, false) => updated_base.wrapping_add(4),
             (false, true) => updated_base,
         };
+
+        if self.alignment_abort(start, 4) {
+            return;
+        }
+
         let restore_psr = inst.user() && op == arm::BlockTransferKind::Ldm && list & (1 << 15) != 0;
         let user_transfer = inst.user() && !restore_psr;
         let mode = self.cpu.cpsr.mode();
@@ -441,6 +472,11 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
     fn swp(&mut self, inst: arm::Instruction) {
         let rm = self.cpu.registers[inst.rm() as usize];
         let rn = self.cpu.registers[inst.rn() as usize];
+
+        let width = if inst.byte() { 1 } else { 4 };
+        if self.alignment_abort(rn, width) {
+            return;
+        }
 
         if inst.byte() {
             self.cpu.registers[inst.rd() as usize] = self.mmio.read8(rn) as u32;
@@ -611,6 +647,15 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
         let addr = self.cpu.registers[inst.rb() as usize].wrapping_add(self.cpu.registers[inst.ro() as usize]);
         let value = self.cpu.registers[rd];
 
+        let width = match op {
+            StrRegOffset | LdrRegOffset => 4,
+            StrhRegOffset | LdrhRegOffset | LdrshRegOffset => 2,
+            StrbRegOffset | LdrbRegOffset | LdrsbRegOffset => 1,
+        };
+        if self.alignment_abort(addr, width) {
+            return;
+        }
+
         let loaded = match op {
             StrRegOffset => {
                 self.mmio.write32(addr & !0b11, value);
@@ -646,6 +691,15 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
         let rd = rd as usize;
         let addr = base.wrapping_add(offset);
         let value = self.cpu.registers[rd];
+
+        let width = match op {
+            LdrWordImm | StrWordImm | LdrSp | StrSp | LdrLiteral => 4,
+            LdrhHalfImm | StrhHalfImm => 2,
+            LdrbByteImm | StrbByteImm => 1,
+        };
+        if self.alignment_abort(addr, width) {
+            return;
+        }
 
         let loaded = match op {
             StrWordImm | StrSp => {
@@ -704,6 +758,10 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
             Stmia | Ldmia | Pop => (base, base.wrapping_add(size)),
         };
 
+        if self.alignment_abort(start, 4) {
+            return;
+        }
+
         match op {
             Ldmia | Pop => {
                 // A loaded base register takes precedence over writeback.
@@ -742,6 +800,11 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
                 self.cpu.set_pc(self.cpu.pc().wrapping_add_signed(offset));
             }
             thumb::BranchKind::Bx => self.cpu.branch_exchange(self.cpu.registers[inst.high_src() as usize]),
+            thumb::BranchKind::Blx => {
+                let target = self.cpu.registers[inst.high_src() as usize];
+                self.cpu.set_lr(self.cpu.pc().wrapping_sub(2) | 1);
+                self.cpu.branch_exchange(target);
+            }
             thumb::BranchKind::Blh => {
                 let lr = self.cpu.pc().wrapping_add_signed(inst.prefix() as i32);
                 self.cpu.set_lr(lr);

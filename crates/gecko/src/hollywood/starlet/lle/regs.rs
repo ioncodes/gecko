@@ -29,6 +29,7 @@ pub(super) const SHA_H0: u32 = 0x08;
 pub(super) const SHA_H4: u32 = 0x18;
 
 pub(super) const HW_TIMER: u32 = 0x010;
+pub(super) const HW_SRNPROT: u32 = 0x060;
 pub(super) const HW_GPIO1OUT: u32 = 0x0E0;
 pub(super) const HW_SPARE0: u32 = 0x188;
 pub(super) const HW_BOOT0: u32 = 0x18C;
@@ -49,6 +50,15 @@ pub(super) struct Spare0 {
 pub(super) struct Boot0 {
     #[bits(0..=3)]
     pub status: u8,
+    #[bits(12)]
+    pub rom_disabled: bool,
+}
+
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone, Debug)]
+pub(super) struct SramProtection {
+    #[bits(5)]
+    pub bank_swap: bool,
 }
 
 #[chapa::bitfield(u32, order = lsb0)]

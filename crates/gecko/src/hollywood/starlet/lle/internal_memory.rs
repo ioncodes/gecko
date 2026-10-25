@@ -1,0 +1,137 @@
+use std::ops::Range;
+
+use super::regs::{Boot0, SramProtection};
+
+const BANK_A_SIZE: usize = 0x1_0000;
+const BANK_B_SIZE: usize = 0x8000;
+const SRAM_SIZE: usize = BANK_A_SIZE + BANK_B_SIZE;
+const BOOT_ROM_SIZE: usize = 0x2000;
+const WINDOW_SIZE: usize = 0x2_0000;
+
+const LOW_WINDOW_BASE: u32 = 0x0D40_0000;
+const LOW_WINDOW_END: u32 = LOW_WINDOW_BASE + WINDOW_SIZE as u32 - 1;
+const MIRROR_BASE: u32 = 0xFFF0_0000;
+const MIRROR_END: u32 = HIGH_WINDOW_BASE - 1;
+const HIGH_WINDOW_BASE: u32 = 0xFFFE_0000;
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Backing {
+    Rom,
+    Sram,
+}
+
+struct Region {
+    backing: Backing,
+    offset: usize,
+    remaining: usize,
+}
+
+#[derive(Copy, Clone)]
+pub(super) struct Mapping {
+    pub protection: SramProtection,
+    pub boot: Boot0,
+}
+
+impl Mapping {
+    fn region(self, address: u32) -> Option<Region> {
+        let high = match address {
+            LOW_WINDOW_BASE..=LOW_WINDOW_END | MIRROR_BASE..=MIRROR_END => false,
+            HIGH_WINDOW_BASE..=u32::MAX => true,
+            _ => return None,
+        };
+
+        let offset = address as usize & (WINDOW_SIZE - 1);
+        let upper_half = offset >= BANK_A_SIZE;
+        let swapped = self.protection.bank_swap();
+
+        if !self.boot.rom_disabled() && (high && upper_half) != swapped {
+            let offset = offset & (BOOT_ROM_SIZE - 1);
+            return Some(Region {
+                backing: Backing::Rom,
+                offset,
+                remaining: BOOT_ROM_SIZE - offset,
+            });
+        }
+
+        let offset = if swapped { offset ^ BANK_A_SIZE } else { offset };
+        let end = if offset < BANK_A_SIZE { BANK_A_SIZE } else { SRAM_SIZE };
+        if offset >= end {
+            return None;
+        }
+
+        Some(Region {
+            backing: Backing::Sram,
+            offset,
+            remaining: end - offset,
+        })
+    }
+
+    fn transfer(
+        self,
+        address: u32,
+        len: usize,
+        mut visit: impl FnMut(Backing, Range<usize>, Range<usize>) -> bool,
+    ) -> bool {
+        let mut position = 0;
+
+        while position < len {
+            let Some(current) = address.checked_add(position as u32) else {
+                return false;
+            };
+            let Some(region) = self.region(current) else {
+                return false;
+            };
+
+            let count = region.remaining.min(len - position);
+            let backing_range = region.offset..region.offset + count;
+            let buffer_range = position..position + count;
+
+            if !visit(region.backing, backing_range, buffer_range) {
+                return false;
+            }
+
+            position += count;
+        }
+
+        true
+    }
+}
+
+pub(super) struct InternalMemory {
+    boot_rom: &'static [u8],
+    sram: Box<[u8]>,
+}
+
+impl InternalMemory {
+    pub(super) fn new(boot_rom: &'static [u8]) -> Self {
+        assert_eq!(boot_rom.len(), BOOT_ROM_SIZE);
+
+        Self {
+            boot_rom,
+            sram: vec![0; SRAM_SIZE].into_boxed_slice(),
+        }
+    }
+
+    pub(super) fn read(&self, mapping: Mapping, address: u32, output: &mut [u8]) -> bool {
+        mapping.transfer(address, output.len(), |backing, source, buffer| {
+            let memory = match backing {
+                Backing::Rom => self.boot_rom,
+                Backing::Sram => &self.sram[..],
+            };
+
+            output[buffer].copy_from_slice(&memory[source]);
+            true
+        })
+    }
+
+    pub(super) fn write(&mut self, mapping: Mapping, address: u32, input: &[u8]) -> bool {
+        if !mapping.transfer(address, input.len(), |backing, _, _| backing == Backing::Sram) {
+            return false;
+        }
+
+        mapping.transfer(address, input.len(), |_, destination, buffer| {
+            self.sram[destination].copy_from_slice(&input[buffer]);
+            true
+        })
+    }
+}
