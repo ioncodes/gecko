@@ -22,17 +22,10 @@ impl Starlet {
         }
     }
 
-    pub(crate) fn run(&mut self, broadway_cycles: u64) {
-        match self {
-            Self::Hle(_) => {}
-            Self::Lle(lle) => lle.run(broadway_cycles),
-        }
-    }
-
     pub(crate) fn prepare_disc_boot(&mut self, game_code: [u8; 4], title_id: u64) {
         match self {
             Self::Hle(hle) => hle.prepare_disc_boot(game_code, title_id),
-            Self::Lle(lle) => lle.unimplemented(),
+            Self::Lle(_) => {}
         }
     }
 
@@ -46,56 +39,56 @@ impl Starlet {
     pub fn set_wiimote_buttons(&mut self, buttons: u16) -> bool {
         match self {
             Self::Hle(hle) => hle.set_wiimote_buttons(buttons),
-            Self::Lle(lle) => lle.unimplemented(),
+            Self::Lle(_) => false,
         }
     }
 
     pub fn set_wiimote_shake(&mut self, active: bool) {
         match self {
             Self::Hle(hle) => hle.set_wiimote_shake(active),
-            Self::Lle(lle) => lle.unimplemented(),
+            Self::Lle(_) => {}
         }
     }
 
     pub fn set_widescreen(&mut self, widescreen: bool) {
         match self {
             Self::Hle(hle) => hle.set_widescreen(widescreen),
-            Self::Lle(lle) => lle.unimplemented(),
+            Self::Lle(_) => {}
         }
     }
 
     pub fn set_wiimote_options(&mut self, attached: bool, sideways: bool) {
         match self {
             Self::Hle(hle) => hle.set_wiimote_options(attached, sideways),
-            Self::Lle(lle) => lle.unimplemented(),
+            Self::Lle(_) => {}
         }
     }
 
     pub fn set_wiimote_accel(&mut self, accel: Option<[f32; 3]>) {
         match self {
             Self::Hle(hle) => hle.set_wiimote_accel(accel),
-            Self::Lle(lle) => lle.unimplemented(),
+            Self::Lle(_) => {}
         }
     }
 
     pub fn wiimote_rumble(&self) -> bool {
         match self {
             Self::Hle(hle) => hle.wiimote_rumble(),
-            Self::Lle(lle) => lle.unimplemented(),
+            Self::Lle(_) => false,
         }
     }
 
     pub fn set_nunchuk(&mut self, buttons: u8, stick_x: u8, stick_y: u8) -> bool {
         match self {
             Self::Hle(hle) => hle.set_nunchuk(buttons, stick_x, stick_y),
-            Self::Lle(lle) => lle.unimplemented(),
+            Self::Lle(_) => false,
         }
     }
 
     pub fn set_ir_pointer(&mut self, pointer: Option<(u16, u16)>) -> bool {
         match self {
             Self::Hle(hle) => hle.set_ir_pointer(pointer),
-            Self::Lle(lle) => lle.unimplemented(),
+            Self::Lle(_) => false,
         }
     }
 
@@ -124,20 +117,27 @@ impl Starlet {
 pub(crate) fn on_ppc_request<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     match &sys.starlet {
         Starlet::Hle(_) => hle::on_ppc_request(sys),
-        Starlet::Lle(lle) => lle.unimplemented(),
+        Starlet::Lle(_) => {}
     }
 }
 
 pub(crate) fn on_ppc_ack<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     match &sys.starlet {
         Starlet::Hle(_) => hle::schedule_drain(sys),
-        Starlet::Lle(lle) => lle.unimplemented(),
+        Starlet::Lle(_) => {}
     }
 }
 
 pub(crate) fn deliver_pending<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     match &sys.starlet {
         Starlet::Hle(_) => hle::deliver_pending(sys),
-        Starlet::Lle(lle) => lle.unimplemented(),
+        Starlet::Lle(_) => {}
+    }
+}
+
+pub(crate) fn run<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, broadway_cycles: u64) {
+    match &mut sys.starlet {
+        Starlet::Hle(_) => {}
+        Starlet::Lle(lle) => lle.run(&mut sys.mmio, broadway_cycles),
     }
 }

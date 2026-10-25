@@ -2,6 +2,9 @@ use super::decoder::{arm, registers, thumb};
 use super::shift::Shift;
 use super::{Bus, Cpu, Mode, multiply};
 
+const ARM_SEMIHOSTING: u32 = 0x12_3456;
+const THUMB_SEMIHOSTING: u8 = 0xAB;
+
 impl Cpu {
     pub(super) fn execute(&mut self, mmio: &mut impl Bus, addr: u32, instruction: u32) {
         let mut interpreter = Interpreter { cpu: self, mmio };
@@ -25,6 +28,26 @@ impl<B: Bus> Interpreter<'_, B> {
                 arm::dispatch_ops(self, instr);
             }
         }
+    }
+
+    fn semihosting(&mut self) -> bool {
+        let [operation, parameter] = [self.cpu.registers[0], self.cpu.registers[1]];
+        let Some(result) = self.mmio.semihosting(operation, parameter) else {
+            return false;
+        };
+
+        self.cpu.registers[0] = result;
+        true
+    }
+
+    fn cp15_accessible(&mut self, inst: arm::Instruction) -> bool {
+        if !matches!(self.cpu.cpsr.mode(), Mode::User) && inst.coproc() == 15 {
+            return true;
+        }
+
+        let return_address = self.cpu.pc().wrapping_sub(4);
+        self.cpu.enter_exception(Mode::Undefined, 0x04, return_address);
+        false
     }
 
     fn load_word_rotated(&mut self, addr: u32) -> u32 {
@@ -68,6 +91,50 @@ impl<B: Bus> Interpreter<'_, B> {
 }
 
 impl<B: Bus> arm::Ops for Interpreter<'_, B> {
+    fn mcr(&mut self, inst: arm::Instruction) {
+        if !self.cp15_accessible(inst) {
+            return;
+        }
+
+        let value = self.cpu.registers[inst.rd() as usize];
+
+        if !self
+            .cpu
+            .cp15
+            .write(inst.opc1(), inst.crn(), inst.crm(), inst.opc2(), value)
+        {
+            panic!(
+                "unsupported CP15 write {:#010X} at {:#010X}",
+                inst.0,
+                self.cpu.pc().wrapping_sub(8)
+            );
+        }
+    }
+
+    fn mrc(&mut self, inst: arm::Instruction) {
+        if !self.cp15_accessible(inst) {
+            return;
+        }
+
+        let value = self
+            .cpu
+            .cp15
+            .read(inst.opc1(), inst.crn(), inst.crm(), inst.opc2())
+            .unwrap_or_else(|| {
+                panic!(
+                    "unsupported CP15 read {:#010X} at {:#010X}",
+                    inst.0,
+                    self.cpu.pc().wrapping_sub(8)
+                )
+            });
+
+        if inst.rd() == 15 {
+            self.cpu.cpsr = chapa::insert_bits!(self.cpu.cpsr; 28..=31; value);
+        } else {
+            self.cpu.registers[inst.rd() as usize] = value;
+        }
+    }
+
     fn data_processing(&mut self, _op: arm::DataProcessingKind, inst: arm::Instruction) {
         use arm::Mnemonic::*;
 
@@ -363,7 +430,10 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         }
     }
 
-    fn swi(&mut self, _inst: arm::Instruction) {
+    fn swi(&mut self, inst: arm::Instruction) {
+        if inst.comment() == ARM_SEMIHOSTING && self.semihosting() {
+            return;
+        }
         let return_address = self.cpu.pc().wrapping_sub(4);
         self.cpu.enter_exception(Mode::Supervisor, 0x08, return_address);
     }
@@ -382,9 +452,12 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
     }
 
     fn on_invalid(&mut self, inst: arm::Instruction) {
-        tracing::error!(pc = %format_args!("{:#010x}", self.cpu.pc()), instr = %format_args!("{:#010x}", inst.0), "SOMETHING FUCKY HAPPENED");
-        let return_address = self.cpu.pc().wrapping_sub(4);
-        self.cpu.enter_exception(Mode::Undefined, 0x04, return_address);
+        panic!(
+            "undefined ARM instruction {:#010X} at {:#010X}\n{}",
+            inst.0,
+            self.cpu.pc().wrapping_sub(8),
+            self.cpu
+        );
     }
 }
 
@@ -682,14 +755,20 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
         }
     }
 
-    fn swi(&mut self, _inst: thumb::Instruction) {
+    fn swi(&mut self, inst: thumb::Instruction) {
+        if inst.comment() == THUMB_SEMIHOSTING && self.semihosting() {
+            return;
+        }
         let return_address = self.cpu.pc().wrapping_sub(2);
         self.cpu.enter_exception(Mode::Supervisor, 0x08, return_address);
     }
 
     fn on_invalid(&mut self, inst: thumb::Instruction) {
-        tracing::error!(pc = %format_args!("{:#010x}", self.cpu.pc()), instr = %format_args!("{:#010x}", inst.0), "SOMETHING FUCKY HAPPENED");
-        let return_address = self.cpu.pc().wrapping_sub(2);
-        self.cpu.enter_exception(Mode::Undefined, 0x04, return_address);
+        panic!(
+            "undefined Thumb instruction {:#06X} at {:#010X}\n{}",
+            inst.0,
+            self.cpu.pc().wrapping_sub(4),
+            self.cpu
+        );
     }
 }

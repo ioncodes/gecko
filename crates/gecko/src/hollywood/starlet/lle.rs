@@ -1,23 +1,35 @@
+mod aes;
 mod bus;
+mod memory_controller;
+mod nand;
+mod regs;
+mod sha;
 
 use crate::hollywood::starlet::arm::Cpu;
-use bus::Bus;
+use crate::mmio::Mmio;
+use crate::system::SystemId;
+use bus::{Bus, Hardware};
+use std::fmt;
 
 static BOOT0: &[u8] = include_bytes!("../../../../../private/boot0.bin");
+static OTP: &[u8; 128] = include_bytes!("../../../../../private/otp.bin");
+const NAND_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../private/nand.nand");
 
 const RESET_VECTOR: u32 = 0xFFFF_0000;
 const BROADWAY_CYCLES_PER_STEP: u64 = 3;
 
 pub struct StarletLle {
     cpu: Cpu,
-    bus: Bus,
+    hw: Hardware,
+    pending_cycles: u64,
 }
 
 impl StarletLle {
     pub fn new() -> Self {
         Self {
             cpu: Cpu::new(),
-            bus: Bus::new(BOOT0),
+            hw: Hardware::new(BOOT0, OTP, NAND_PATH),
+            pending_cycles: 0,
         }
     }
 
@@ -28,13 +40,60 @@ impl StarletLle {
         self.cpu.set_pc(RESET_VECTOR);
     }
 
-    pub(crate) fn run(&mut self, broadway_cycles: u64) {
-        for _ in 0..broadway_cycles / BROADWAY_CYCLES_PER_STEP {
-            self.cpu.step(&mut self.bus);
-        }
-    }
-
     pub(super) fn unimplemented(&self) -> ! {
         unimplemented!("Starlet LLE is not implemented yet")
+    }
+
+    pub(super) fn run<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>, broadway_cycles: u64) {
+        self.pending_cycles += broadway_cycles;
+        let steps = self.pending_cycles / BROADWAY_CYCLES_PER_STEP;
+        self.pending_cycles %= BROADWAY_CYCLES_PER_STEP;
+
+        let mut bus = Bus { hw: &mut self.hw, mmio };
+
+        for _ in 0..steps {
+            if let [Some((address, word)), _] = self.cpu.pipeline.pending() {
+                if !bus.mapped(address) {
+                    panic!(
+                        "Starlet executed an instruction from unmapped address {address:#010X}\n{}",
+                        self.cpu
+                    );
+                }
+
+                tracing::trace!(
+                    "{}",
+                    Trace {
+                        cpu: &self.cpu,
+                        address,
+                        word
+                    }
+                );
+            }
+
+            self.cpu.step(&mut bus);
+            bus.hw.tick();
+        }
+    }
+}
+
+struct Trace<'a> {
+    cpu: &'a Cpu,
+    address: u32,
+    word: u32,
+}
+
+impl fmt::Display for Trace<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.cpu.is_thumb() {
+            let instr = disasm::starlet_thumb::Instruction(self.word as u16).to_string();
+            write!(f, "{:08X}  {:04X}      {instr:<40}", self.address, self.word)?;
+        } else {
+            let instr = disasm::starlet_arm::Instruction(self.word).to_string();
+            write!(f, "{:08X}  {:08X}  {instr:<40}", self.address, self.word)?;
+        }
+        for (i, value) in self.cpu.registers[..15].iter().enumerate() {
+            write!(f, "  r{i}={value:08X}")?;
+        }
+        write!(f, "  cpsr={:08X}", self.cpu.cpsr.raw())
     }
 }

@@ -272,7 +272,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             }
             #[cfg(not(feature = "jit"))]
             self.run_until_deadline_interp();
-            self.starlet.run(self.scheduler.cycles - start);
+            crate::hollywood::starlet::run(self, self.scheduler.cycles - start);
             // Drain all events that are now due
             self.drain_events();
         }

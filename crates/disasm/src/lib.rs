@@ -4,9 +4,11 @@ pub mod tokenizer;
 mod generated {
     chipi_macros::isa!("../../submodules/chipi-spec/gc-wii/gekko.chipi");
     chipi_macros::isa!("../../submodules/chipi-spec/gc-wii/dsp.chipi");
+    chipi_macros::isa!("../../submodules/chipi-spec/gc-wii/starlet_arm.chipi");
+    chipi_macros::isa!("../../submodules/chipi-spec/gc-wii/starlet_thumb.chipi");
 }
 
-pub use generated::{GcDsp as dsp, Gekko as gekko};
+pub use generated::{ARM as starlet_arm, GcDsp as dsp, Gekko as gekko, Thumb as starlet_thumb};
 
 pub fn decode_gekko(word: u32) -> Option<gekko::Instruction> {
     let instr = gekko::Instruction(word);

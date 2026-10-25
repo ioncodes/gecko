@@ -1,4 +1,5 @@
 mod bus;
+mod cp15;
 pub mod decoder;
 pub mod interpreter;
 mod multiply;
@@ -6,12 +7,14 @@ mod operand;
 mod pipeline;
 mod shift;
 
+use std::fmt;
 use std::ops::RangeInclusive;
 
 pub use bus::Bus;
 pub use pipeline::Pipeline;
 
 pub struct Cpu {
+    cp15: cp15::Cp15,
     pub registers: [u32; 16],
     pub cpsr: Psr,
     pub spsr: [Psr; 5],
@@ -23,6 +26,7 @@ pub struct Cpu {
 impl Cpu {
     pub fn new() -> Self {
         Self {
+            cp15: cp15::Cp15::new(),
             pipeline: Pipeline::default(),
             registers: [0; 16],
             cpsr: Psr::default(),
@@ -126,7 +130,7 @@ impl Cpu {
         self.cpsr.set_mode(mode);
         self.cpsr.set_t(false);
         self.cpsr.set_i(true);
-        self.set_pc(vector);
+        self.set_pc(self.cp15.vector_base() | vector);
     }
 
     // SPSR_<current mode> -> CPSR
@@ -158,6 +162,31 @@ impl Cpu {
                 self.registers[i] = self.banks[index][i];
             }
         }
+    }
+}
+
+impl fmt::Display for Cpu {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, value) in self.registers.iter().enumerate() {
+            let separator = if i % 4 == 3 { "\n" } else { "  " };
+            write!(f, "{:>3} {value:08X}{separator}", format!("r{i}"))?;
+        }
+
+        let cpsr = self.cpsr;
+        let flag = |set: bool, name: char| if set { name } else { '-' };
+        write!(
+            f,
+            "cpsr {:08X} {}{}{}{} {}{} {} {}",
+            cpsr.raw(),
+            flag(cpsr.n(), 'N'),
+            flag(cpsr.z(), 'Z'),
+            flag(cpsr.c(), 'C'),
+            flag(cpsr.v(), 'V'),
+            flag(cpsr.i(), 'I'),
+            flag(cpsr.f(), 'F'),
+            if cpsr.t() { "Thumb" } else { "ARM" },
+            cpsr.mode().name()
+        )
     }
 }
 
