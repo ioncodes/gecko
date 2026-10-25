@@ -6,6 +6,12 @@ pub(super) const SHA_BASE: u32 = 0x0D03_0000;
 pub(super) const SHA_END: u32 = SHA_BASE + ENGINE_SIZE - 1;
 const ENGINE_SIZE: u32 = 0x20;
 
+pub(super) const USB_BASE: u32 = 0x0D05_0000;
+pub(super) const USB_END: u32 = USB_BASE + PERIPHERAL_SIZE - 1;
+pub(super) const SDIO_BASE: u32 = 0x0D08_0000;
+pub(super) const SDIO_END: u32 = SDIO_BASE + PERIPHERAL_SIZE - 1;
+const PERIPHERAL_SIZE: u32 = 0x100;
+
 pub(super) const HW_BASE: u32 = 0x0D80_0000;
 pub(super) const HW_END: u32 = HW_BASE + HW_SIZE - 1;
 pub(super) const HW_SIZE: u32 = 0x400;
@@ -29,6 +35,7 @@ pub(super) const SHA_H0: u32 = 0x08;
 pub(super) const SHA_H4: u32 = 0x18;
 
 pub(super) const HW_TIMER: u32 = 0x010;
+pub(super) const HW_ALARM: u32 = 0x014;
 pub(super) const HW_ARMIRQFLAG: u32 = 0x038;
 pub(super) const HW_ARMIRQMASK: u32 = 0x03C;
 pub(super) const HW_SRNPROT: u32 = 0x060;
@@ -41,6 +48,8 @@ pub(super) const HW_EFUSEDATA: u32 = 0x1F0;
 #[chapa::bitfield(u32, order = lsb0)]
 #[derive(Copy, Clone, Debug)]
 pub(super) struct ArmInterrupts {
+    #[bits(0)]
+    pub timer: bool,
     #[bits(1)]
     pub nand: bool,
     #[bits(2)]

@@ -1,11 +1,12 @@
 use super::aes::Aes;
 use super::internal_memory::{InternalMemory, Mapping};
 use super::memory_controller::{self, MemoryController};
+use super::modules::{Sdio, Usb};
 use super::nand::Nand;
 use super::regs::{
-    AES_BASE, AES_END, ArmInterrupts, Boot0, EfuseAddr, Gpio1Out, HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE, HW_BOOT0,
-    HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_GPIO1OUT, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, NAND_BASE, NAND_END,
-    SHA_BASE, SHA_END, Spare0, SramProtection,
+    AES_BASE, AES_END, ArmInterrupts, Boot0, EfuseAddr, Gpio1Out, HW_ALARM, HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE,
+    HW_BOOT0, HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_GPIO1OUT, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, NAND_BASE,
+    NAND_END, SDIO_BASE, SDIO_END, SHA_BASE, SHA_END, Spare0, SramProtection, USB_BASE, USB_END,
 };
 use super::sha::Sha;
 use crate::hollywood::starlet::arm;
@@ -26,6 +27,8 @@ pub(super) struct Hardware {
     aes: Aes,
     sha: Sha,
     memory_controller: MemoryController,
+    usb: Usb,
+    sdio: Sdio,
 
     steps: u64,
     previous_debug: u8,
@@ -46,6 +49,8 @@ impl Hardware {
             aes: Aes::new(),
             sha: Sha::new(),
             memory_controller: MemoryController::default(),
+            usb: Usb::default(),
+            sdio: Sdio::default(),
 
             steps: 0,
             previous_debug: 0,
@@ -56,6 +61,14 @@ impl Hardware {
     #[inline(always)]
     pub(super) fn tick(&mut self) {
         self.steps += 1;
+
+        if self.steps.is_multiple_of(TIMER_DIVIDER) && self.timer() == self.regs[HW_ALARM as usize / 4] {
+            self.interrupt_status.set_timer(true);
+        }
+    }
+
+    fn timer(&self) -> u32 {
+        (self.steps / TIMER_DIVIDER) as u32
     }
 
     pub(super) fn irq_pending(&self) -> bool {
@@ -71,7 +84,7 @@ impl Hardware {
 
     fn read_reg(&self, offset: u32) -> u32 {
         match offset {
-            HW_TIMER => (self.steps / TIMER_DIVIDER) as u32,
+            HW_TIMER => self.timer(),
             HW_ARMIRQFLAG => self.interrupt_status.raw(),
             HW_BOOT0 => {
                 // We don't know WTF this bullshit is, maybe some HMASTER thing but just a guess
@@ -260,6 +273,8 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
 
         let aligned = address & !3;
         let word = match aligned {
+            USB_BASE..=USB_END => self.hw.usb.read(aligned - USB_BASE),
+            SDIO_BASE..=SDIO_END => self.hw.sdio.read(aligned - SDIO_BASE),
             NAND_BASE..=NAND_END => self.hw.nand.read(aligned - NAND_BASE),
             AES_BASE..=AES_END => self.hw.aes.read(aligned - AES_BASE),
             SHA_BASE..=SHA_END => self.hw.sha.read(aligned - SHA_BASE),
@@ -284,6 +299,8 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
             nand,
             aes,
             sha,
+            usb,
+            sdio,
             interrupt_status,
             ..
         } = &mut *self.hw;
@@ -295,6 +312,8 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
         };
 
         match address {
+            USB_BASE..=USB_END => usb.write(address - USB_BASE, value),
+            SDIO_BASE..=SDIO_END => sdio.write(address - SDIO_BASE, value),
             NAND_BASE..=NAND_END => nand.write(address - NAND_BASE, value, &mut memory, interrupt_status),
             AES_BASE..=AES_END => aes.write(address - AES_BASE, value, &mut memory, interrupt_status),
             SHA_BASE..=SHA_END => sha.write(address - SHA_BASE, value, &mut memory, interrupt_status),

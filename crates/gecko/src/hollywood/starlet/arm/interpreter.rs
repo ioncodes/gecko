@@ -525,6 +525,10 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         self.cpu.enter_exception(Mode::Supervisor, 0x08, return_address);
     }
 
+    fn clz(&mut self, inst: arm::Instruction) {
+        self.cpu.registers[inst.rd() as usize] = self.cpu.registers[inst.rm() as usize].leading_zeros();
+    }
+
     fn swp(&mut self, inst: arm::Instruction) {
         let rm = self.cpu.registers[inst.rm() as usize];
         let rn = self.cpu.registers[inst.rn() as usize];
