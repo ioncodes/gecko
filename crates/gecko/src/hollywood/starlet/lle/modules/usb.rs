@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 const REVISION: u32 = 0x00;
 const CONTROL: u32 = 0x04;
 const COMMAND_STATUS: u32 = 0x08;
@@ -39,12 +41,18 @@ struct InterruptEnable {
 
 #[derive(Default)]
 pub(crate) struct Usb {
+    unhandled_registers: BTreeMap<u32, u32>,
     control: Control,
     interrupt_enable: InterruptEnable,
 }
 
 impl Usb {
     pub(crate) fn read(&self, offset: u32) -> u32 {
+        if let Some(&value) = self.unhandled_registers.get(&offset) {
+            tracing::error!(offset = format!("{offset:#04X}"), "unhandled OHCI register read");
+            return value;
+        }
+
         match offset {
             REVISION => OHCI_REVISION,
             CONTROL => self.control.raw(),
@@ -58,6 +66,7 @@ impl Usb {
     }
 
     pub(crate) fn write(&mut self, offset: u32, value: u32) {
+        self.unhandled_registers.remove(&offset);
         match offset {
             COMMAND_STATUS if value & !CommandStatus::RESET_MASK == 0 => {
                 if CommandStatus::from_raw(value).reset() {
@@ -72,11 +81,14 @@ impl Usb {
                     self.interrupt_enable.set_master(offset == INTERRUPT_ENABLE);
                 }
             }
-            _ => tracing::error!(
-                offset = format!("{offset:#04X}"),
-                value = format!("{value:08X}"),
-                "unhandled OHCI register write"
-            ),
+            _ => {
+                tracing::error!(
+                    offset = format!("{offset:#04X}"),
+                    value = format!("{value:08X}"),
+                    "unhandled OHCI register write"
+                );
+                self.unhandled_registers.insert(offset, value);
+            }
         }
     }
 }

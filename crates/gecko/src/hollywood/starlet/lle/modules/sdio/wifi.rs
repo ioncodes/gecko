@@ -58,6 +58,7 @@ const WIRELESS: u32 = 1;
 
 const CHIP_ID: u32 = 0x000;
 const MAC_CONTROL: u32 = 0x120;
+const INTERRUPT_STATUS: u32 = 0x128;
 const OBJECT_ADDRESS: u32 = 0x160;
 const OBJECT_DATA: u32 = 0x164;
 const CFP_START: u32 = 0x18C;
@@ -212,6 +213,24 @@ struct Halfwords {
     pub high: u16,
 }
 
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone, Debug, Default)]
+struct MacControl {
+    #[bits(0)]
+    pub enabled: bool,
+    #[bits(1)]
+    pub microcode_run: bool,
+    #[bits(2)]
+    pub microcode_jump_zero: bool,
+}
+
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone, Debug, Default)]
+struct InterruptStatus {
+    #[bits(0)]
+    pub mac_suspended: bool,
+}
+
 #[derive(Copy, Clone)]
 pub(super) enum Transfer {
     Read(u32),
@@ -231,7 +250,8 @@ pub(super) struct Wifi {
     block_size: [u8; 2],
 
     target_state: [u32; CORES.len()],
-    mac_control: u32,
+    mac_control: MacControl,
+    interrupt_status: InterruptStatus,
     object_address: u32,
     object_data: BTreeMap<u32, u32>,
     cfp_start: u32,
@@ -378,7 +398,8 @@ impl Wifi {
                 .with_number(CHIP_NUMBER)
                 .with_cores(CORES.len() as u8)
                 .raw(),
-            (WIRELESS, MAC_CONTROL) => self.mac_control,
+            (WIRELESS, MAC_CONTROL) => self.mac_control.raw(),
+            (WIRELESS, INTERRUPT_STATUS) => self.interrupt_status.raw(),
             (WIRELESS, OBJECT_ADDRESS) => self.object_address,
             (WIRELESS, OBJECT_DATA) => self.object_data.get(&self.object_address).copied().unwrap_or(0),
             (WIRELESS, CFP_START | CFP_START_LOW) => self.cfp_start,
@@ -420,7 +441,10 @@ impl Wifi {
         let offset = address % CORE_SIZE;
 
         match (core, offset) {
-            (WIRELESS, MAC_CONTROL) => self.mac_control = value,
+            (WIRELESS, MAC_CONTROL) => self.set_mac_control(MacControl::from_raw(value)),
+            (WIRELESS, INTERRUPT_STATUS) => {
+                self.interrupt_status = InterruptStatus::from_raw(self.interrupt_status.raw() & !value);
+            }
             (WIRELESS, OBJECT_ADDRESS) => self.object_address = value,
             (WIRELESS, OBJECT_DATA) => {
                 self.object_data.insert(self.object_address, value);
@@ -439,6 +463,15 @@ impl Wifi {
                 "unhandled wifi backplane write"
             ),
         }
+    }
+
+    fn set_mac_control(&mut self, control: MacControl) {
+        let was_running = self.mac_control.microcode_run() && !self.mac_control.microcode_jump_zero();
+        let running = control.microcode_run() && !control.microcode_jump_zero();
+        if running && !control.enabled() && (!was_running || self.mac_control.enabled()) {
+            self.interrupt_status.set_mac_suspended(true);
+        }
+        self.mac_control = control;
     }
 }
 

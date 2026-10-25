@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::aes::Aes;
 use super::internal_memory::{InternalMemory, Mapping};
 use super::memory_controller::{self, MemoryController};
@@ -20,6 +22,7 @@ const TIMER_DIVIDER: u64 = 128;
 pub(super) struct Hardware {
     internal_memory: InternalMemory,
     otp: [u32; 32],
+    unhandled_registers: BTreeMap<u32, u32>,
 
     regs: Box<[u32; HW_SIZE as usize / 4]>,
     interrupt_status: ArmInterrupts,
@@ -42,6 +45,7 @@ impl Hardware {
         Self {
             internal_memory: InternalMemory::new(boot_rom),
             otp: std::array::from_fn(|i| u32::from_be_bytes(otp_words[i])),
+            unhandled_registers: BTreeMap::new(),
 
             regs: Box::new([0; HW_SIZE as usize / 4]),
             interrupt_status: ArmInterrupts::zeroed(),
@@ -285,7 +289,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
                     width = N * 8,
                     "unmapped Starlet read"
                 );
-                0
+                self.hw.unhandled_registers.get(&aligned).copied().unwrap_or(0)
             }
         };
 
@@ -325,6 +329,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
                     value = format!("{value:08X}"),
                     "unmapped Starlet write"
                 );
+                self.hw.unhandled_registers.insert(address, value);
             }
         }
     }

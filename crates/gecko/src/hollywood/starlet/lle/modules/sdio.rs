@@ -1,5 +1,7 @@
 mod wifi;
 
+use std::collections::BTreeMap;
+
 use wifi::{Transfer, Wifi};
 
 const BLOCK_SIZE_COUNT: u32 = 0x04;
@@ -103,6 +105,7 @@ struct InterruptStatus {
 
 #[derive(Default)]
 pub(crate) struct Sdio {
+    unhandled_registers: BTreeMap<u32, u32>,
     argument: u32,
     response: u32,
     block_size_count: u32,
@@ -118,6 +121,11 @@ pub(crate) struct Sdio {
 
 impl Sdio {
     pub(crate) fn read(&mut self, offset: u32) -> u32 {
+        if let Some(&value) = self.unhandled_registers.get(&offset) {
+            tracing::error!(offset = format!("{offset:#04X}"), "unhandled SDIO register read");
+            return value;
+        }
+
         match offset {
             BLOCK_SIZE_COUNT => self.block_size_count,
             ARGUMENT => self.argument,
@@ -142,6 +150,7 @@ impl Sdio {
     }
 
     pub(crate) fn write(&mut self, offset: u32, value: u32) {
+        self.unhandled_registers.remove(&offset);
         match offset {
             BLOCK_SIZE_COUNT => self.block_size_count = value,
             ARGUMENT => self.argument = value,
@@ -154,11 +163,14 @@ impl Sdio {
             }
             STATUS_ENABLE => self.status_enable = value,
             SIGNAL_ENABLE if value == 0 => {}
-            _ => tracing::error!(
-                offset = format!("{offset:#04X}"),
-                value = format!("{value:08X}"),
-                "unhandled SDIO register write"
-            ),
+            _ => {
+                tracing::error!(
+                    offset = format!("{offset:#04X}"),
+                    value = format!("{value:08X}"),
+                    "unhandled SDIO register write"
+                );
+                self.unhandled_registers.insert(offset, value);
+            }
         }
     }
 
@@ -225,6 +237,7 @@ impl Sdio {
         let control = HostPowerControl::from_raw(value);
         if control.power() && control.voltage() != VOLTAGE_3V3 {
             tracing::error!(voltage = control.voltage(), "unsupported SDIO bus voltage");
+            self.unhandled_registers.insert(HOST_POWER_CONTROL, value);
             return;
         }
 
@@ -245,6 +258,7 @@ impl Sdio {
 
         if clock.reset_command() || clock.reset_data() {
             tracing::error!(value = format!("{value:08X}"), "unsupported partial SDIO reset");
+            self.unhandled_registers.insert(CLOCK_TIMEOUT_RESET, value);
             return;
         }
 
