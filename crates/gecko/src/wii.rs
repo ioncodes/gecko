@@ -2,7 +2,8 @@ pub(crate) mod ios;
 
 use crate::gekko::IPL_RESET_VECTOR;
 use crate::hollywood::regs::{Cause, PpcCtrl};
-use crate::hollywood::starlet::{self, Starlet, lle::StarletLle};
+use crate::hollywood::starlet::lle::StarletLle;
+use crate::hollywood::starlet::{self, Starlet};
 use crate::mmio::PHYS_MASK;
 use crate::mmio::constants::IPL_BASE;
 use crate::mmio::traits::{MmioAccess, WriteMask};
