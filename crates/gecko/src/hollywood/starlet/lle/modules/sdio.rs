@@ -104,6 +104,13 @@ struct InterruptStatus {
     pub buffer_read_ready: bool,
 }
 
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone, Debug, Default)]
+struct SignalEnable {
+    #[bits(8)]
+    pub card_interrupt: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Sdio {
     unhandled_registers: BTreeMap<u32, u32>,
@@ -113,6 +120,7 @@ pub(crate) struct Sdio {
     status_enable: u32,
 
     interrupt_status: InterruptStatus,
+    signal_enable: SignalEnable,
     control: HostPowerControl,
     clock: ClockControl,
     transfer: Option<Transfer>,
@@ -137,7 +145,8 @@ impl Sdio {
             CLOCK_TIMEOUT_RESET => self.clock.raw(),
             INTERRUPT_STATUS => self.interrupt_status.raw(),
             STATUS_ENABLE => self.status_enable,
-            SIGNAL_ENABLE | SLOT_VERSION => 0,
+            SIGNAL_ENABLE => self.signal_enable.raw(),
+            SLOT_VERSION => 0,
             CAPABILITIES => Capabilities::zeroed()
                 .with_timeout_clock(TIMEOUT_CLOCK_FREQUENCY)
                 .with_sdma(true)
@@ -163,7 +172,9 @@ impl Sdio {
                 self.interrupt_status = InterruptStatus::from_raw(self.interrupt_status.raw() & !value);
             }
             STATUS_ENABLE => self.status_enable = value,
-            SIGNAL_ENABLE if value == 0 => {}
+            SIGNAL_ENABLE if value & !SignalEnable::CARD_INTERRUPT_MASK == 0 => {
+                self.signal_enable = SignalEnable::from_raw(value);
+            }
             _ => {
                 tracing::error!(
                     offset = format!("{offset:#04X}"),
@@ -206,6 +217,12 @@ impl Sdio {
     }
 
     fn read_buffer(&mut self) -> u32 {
+        if let Some(Transfer::Write(argument)) = self.transfer
+            && argument.count() == 2
+        {
+            return 0;
+        }
+
         let Some(Transfer::Read(data)) = self.transfer else {
             tracing::error!("SDIO buffer read without a pending read transfer");
             return 0;
