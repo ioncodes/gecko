@@ -510,6 +510,7 @@ fn main() {
             EmulatorVariant::Wii(Wii::with_image_and_starlet_lle(
                 &dol,
                 args.console.as_ref().filter(|_| args.starlet_lle),
+                gecko::sdcard::SdCard::default(),
             ))
         } else {
             EmulatorVariant::Gc(GameCube::with_image(&dol))

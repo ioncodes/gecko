@@ -118,7 +118,7 @@ pub fn boot_dol(
 
     let backend = if wii {
         Backend::Wii(finalize_wii(
-            Wii::with_image_and_starlet_lle(&dol, starlet_lle),
+            Wii::with_image_and_starlet_lle(&dol, starlet_lle, gecko::sdcard::SdCard::default()),
             dsp_rom,
             coef_rom,
             sink,

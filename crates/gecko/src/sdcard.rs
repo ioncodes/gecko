@@ -14,7 +14,7 @@ pub struct SdCard {
 
 impl SdCard {
     pub fn from_folder(path: &Path) -> io::Result<Self> {
-        let mut stream = Cursor::new(Vec::with_capacity(MAX_CAPACITY));
+        let mut stream = Cursor::new(vec![0; MAX_CAPACITY]);
         fatfs::format_volume(
             &mut stream,
             FormatVolumeOptions::new()
@@ -33,15 +33,6 @@ impl SdCard {
 
     pub fn is_inserted(&self) -> bool {
         self.image.is_some()
-    }
-
-    pub(crate) fn insert_image(&mut self, image: Vec<u8>) {
-        assert!(
-            !image.is_empty() && image.len().is_multiple_of(CAPACITY_UNIT) && image.len() <= MAX_CAPACITY,
-            "SD card image must be a nonzero multiple of 256 KiB up to 1 GiB"
-        );
-
-        self.image = Some(image);
     }
 
     pub(crate) fn image(&self) -> &[u8] {

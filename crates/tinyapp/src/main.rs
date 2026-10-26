@@ -64,7 +64,7 @@ pub enum UserEvent {
     after_help = "Repository: https://github.com/ioncodes/gecko"
 )]
 struct Args {
-    /// Boot BootMii's armboot.bin with a local SD card image.
+    /// Boot BootMii's armboot.bin with an SD card folder.
     #[arg(
         long,
         requires = "sd_card",
@@ -72,9 +72,11 @@ struct Args {
         conflicts_with_all = ["system_menu", "dol", "ipl", "dvd"]
     )]
     bootmii: Option<String>,
-    /// SD card image for BootMii.
-    #[arg(long, requires = "bootmii")]
-    sd_card: Option<String>,
+
+    /// Folder to import into an in-memory FAT SD card.
+    #[arg(long, value_name = "FOLDER")]
+    sd_card: Option<std::path::PathBuf>,
+    
     /// Boot the Wii System Menu from NAND using Starlet LLE. Allows --dvd.
     #[arg(long, requires = "console_files", conflicts_with_all = ["dol", "ipl"])]
     system_menu: bool,
@@ -288,15 +290,22 @@ fn main() {
     //   --ipl [+ --dvd] : GameCube real IPL boot (with_ipl)
     //   --dvd <path>    : autodetect Wii vs GC, HLE boot via apploader
     //   --system-menu [+ --dvd] or no boot input: Wii System Menu from NAND
-    if let (Some(armboot), Some(sd_card)) = (&args.bootmii, &args.sd_card) {
+    let sd_card = args
+        .sd_card
+        .as_ref()
+        .map_or_else(gecko::sdcard::SdCard::default, |path| {
+            gecko::sdcard::SdCard::from_folder(path)
+                .unwrap_or_else(|err| panic!("failed to create SD card from {}: {err}", path.display()))
+        });
+
+    if let Some(armboot) = &args.bootmii {
         let armboot = std::fs::read(armboot).expect("failed to read BootMii ARM image");
-        let sd_card = std::fs::read(sd_card).expect("failed to read SD card image");
 
         let mut emulator = Wii::boot_bootmii(args.required_console(), armboot, sd_card);
         configure(&mut emulator, &args);
         run(emulator, present_mode, &args, Some("BootMii".to_string()));
     } else if args.system_menu || (args.dol.is_none() && args.ipl.is_none() && args.dvd.is_none()) {
-        let mut emulator = Wii::boot_system_menu(args.required_console());
+        let mut emulator = Wii::boot_system_menu(args.required_console(), sd_card);
         if let Some(ref dvd_path) = args.dvd {
             emulator.insert_dvd(load_dvd(dvd_path));
         }
@@ -307,7 +316,7 @@ fn main() {
         let game_id = gecko::jit::cache::dol_cache_id(&data);
         let dol = Dol::parse(data);
         if args.wii {
-            let mut emulator = Wii::with_image_and_starlet_lle(&dol, args.starlet_lle_console());
+            let mut emulator = Wii::with_image_and_starlet_lle(&dol, args.starlet_lle_console(), sd_card);
             configure(&mut emulator, &args);
             run(emulator, present_mode, &args, Some(game_id));
         } else {
@@ -333,7 +342,9 @@ fn main() {
         let game_id = dvd.header().game_id();
         if dvd.header().is_wii() {
             tracing::info!("Detected Wii disc, booting via apploader HLE");
-            let builder = Wii::apploader_hle(dvd).starlet_lle(args.starlet_lle_console().cloned());
+            let builder = Wii::apploader_hle(dvd)
+                .starlet_lle(args.starlet_lle_console().cloned())
+                .sd_card(sd_card);
             #[cfg(feature = "scripting")]
             let builder = if let Some(ref path) = args.script {
                 let host = scripting::LuaHost::from_file(path).expect("failed to load script");
