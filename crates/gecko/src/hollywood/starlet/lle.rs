@@ -20,7 +20,7 @@ use crate::system::SystemId;
 use bus::{Bus, Hardware};
 pub(crate) use regs::EXI_BOOT_SIZE;
 use std::fmt;
-use std::fs::File;
+use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 
 const OTP_SIZE: usize = 128;
@@ -68,6 +68,16 @@ pub struct ConsoleFiles {
         )
     )]
     pub nand: PathBuf,
+
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long,
+            requires = "nand",
+            help = "Keep NAND writes in memory without modifying the image"
+        )
+    )]
+    pub nand_read_only: bool,
 }
 
 impl ConsoleFiles {
@@ -81,8 +91,13 @@ impl ConsoleFiles {
             .unwrap_or_else(|otp: Vec<u8>| panic!("{} must be {OTP_SIZE} bytes, not {}", self.otp.display(), otp.len()))
     }
 
-    fn open_nand(&self) -> File {
-        File::open(&self.nand).unwrap_or_else(|err| panic!("failed to open {}: {err}", self.nand.display()))
+    fn open_nand(&self) -> nand::Nand {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(!self.nand_read_only)
+            .open(&self.nand)
+            .unwrap_or_else(|err| panic!("failed to open {}: {err}", self.nand.display()));
+        nand::Nand::new(file, self.nand_read_only)
     }
 }
 

@@ -5,7 +5,7 @@ use super::regs::{ArmInterrupts, NAND_ADDR0, NAND_ADDR1, NAND_CONFIG, NAND_CTRL,
 use crate::system::SystemId;
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 const PAGE_SIZE: usize = 0x800;
 const SPARE_SIZE: usize = 0x40;
@@ -38,6 +38,7 @@ const CHIP_ID: [u8; 64] = {
 
 pub(super) struct Nand {
     file: File,
+    read_only: bool,
     pages: BTreeMap<u32, Vec<u8>>,
     program: Option<(u32, Vec<u8>)>,
     erase: Option<u32>,
@@ -51,9 +52,10 @@ pub(super) struct Nand {
 }
 
 impl Nand {
-    pub(super) fn new(file: File) -> Self {
+    pub(super) fn new(file: File, read_only: bool) -> Self {
         Self {
             file,
+            read_only,
             pages: BTreeMap::new(),
             program: None,
             erase: None,
@@ -132,13 +134,13 @@ impl Nand {
                 for (byte, programmed) in stored.iter_mut().zip(data) {
                     *byte &= programmed;
                 }
-                self.pages.insert(page, stored);
+                self.store_page(page, stored);
             }
             CMD_ERASE => self.erase = Some(self.addr1 / PAGES_PER_BLOCK * PAGES_PER_BLOCK),
             CMD_ERASE_CONFIRM => {
                 let first = self.erase.take().expect("NAND erase confirm without block setup");
                 for page in first..first + PAGES_PER_BLOCK {
-                    self.pages.insert(page, vec![0xFF; RAW_PAGE_SIZE]);
+                    self.store_page(page, vec![0xFF; RAW_PAGE_SIZE]);
                 }
             }
             CMD_READ_START => tracing::info!(
@@ -203,6 +205,24 @@ impl Nand {
         if len > count {
             data[column + count..column + len].copy_from_slice(&memory.read(self.eccbuf, len - count));
         }
+    }
+
+    fn store_page(&mut self, page: u32, data: Vec<u8>) {
+        if self.read_only {
+            self.pages.insert(page, data);
+            return;
+        }
+
+        let offset = page as u64 * RAW_PAGE_SIZE as u64;
+        let size = self.file.metadata().expect("failed to read NAND image size").len();
+        assert!(
+            offset + data.len() as u64 <= size,
+            "NAND write exceeds image at page {page:#X}"
+        );
+        self.file
+            .seek(SeekFrom::Start(offset))
+            .and_then(|_| self.file.write_all(&data))
+            .unwrap_or_else(|err| panic!("NAND write failed at page {page:#X}: {err}"));
     }
 
     fn read_page(&mut self, page: u32, column: u32, len: usize) -> Vec<u8> {

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::fs::File;
 
 use super::aes::Aes;
 use super::internal_memory::{InternalMemory, Mapping};
@@ -56,7 +55,7 @@ pub(super) struct Hardware {
 }
 
 impl Hardware {
-    pub(super) fn new(boot_rom: Vec<u8>, otp: &[u8; 128], nand: File) -> Self {
+    pub(super) fn new(boot_rom: Vec<u8>, otp: &[u8; 128], nand: Nand) -> Self {
         let (otp_words, _) = otp.as_chunks();
 
         Self {
@@ -68,7 +67,7 @@ impl Hardware {
 
             regs: Box::new([0; HW_SIZE as usize / 4]),
             interrupt_status: ArmInterrupts::zeroed(),
-            nand: Nand::new(nand),
+            nand,
             aes: Aes::new(),
             sha: Sha::new(),
             memory_controller: MemoryController::default(),

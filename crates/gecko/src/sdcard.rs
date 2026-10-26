@@ -14,7 +14,7 @@ pub struct SdCard {
 
 impl SdCard {
     pub fn from_folder(path: &Path) -> io::Result<Self> {
-        let mut stream = Cursor::new(vec![0; 64 * 1024 * 1024]);
+        let mut stream = Cursor::new(Vec::with_capacity(MAX_CAPACITY));
         fatfs::format_volume(
             &mut stream,
             FormatVolumeOptions::new()
