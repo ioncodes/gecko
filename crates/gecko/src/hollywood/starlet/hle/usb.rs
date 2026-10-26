@@ -4,6 +4,8 @@ mod l2cap;
 mod wiimote;
 
 use crate::hollywood::starlet::hle::{DeviceContext, IosDevice};
+use crate::mmio::Mmio;
+use crate::system::SystemId;
 pub(crate) use bluetooth::{WIIMOTE_ADDR, WIIMOTE_NAME};
 use std::collections::VecDeque;
 pub use wiimote::{
@@ -51,12 +53,7 @@ impl Bluetooth {
 
 impl IosDevice for Bluetooth {
     fn ioctlv(&mut self, ctx: &mut DeviceContext<'_>, cmd: u32, _in_count: u32, _io_count: u32, vec_ptr: u32) -> i32 {
-        match cmd {
-            USB_CTRL => self.handle_control(ctx, vec_ptr),
-            USB_INTR => self.handle_interrupt(ctx, vec_ptr),
-            USB_BULK => self.handle_bulk(ctx, vec_ptr),
-            _ => 0,
-        }
+        self.transfer(ctx.mmio, cmd, vec_ptr)
     }
 
     fn set_wiimote_buttons(&mut self, buttons: u16) -> bool {
@@ -104,23 +101,32 @@ impl IosDevice for Bluetooth {
 }
 
 impl Bluetooth {
-    fn handle_control(&mut self, ctx: &mut DeviceContext<'_>, vec_ptr: u32) -> i32 {
-        let bm_request = ctx.mmio.phys_read_u8(super::vec_data(ctx.mmio, vec_ptr, 0));
-        let b_request = ctx.mmio.phys_read_u8(super::vec_data(ctx.mmio, vec_ptr, 1));
+    pub(crate) fn transfer<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>, cmd: u32, vec_ptr: u32) -> i32 {
+        match cmd {
+            USB_CTRL => self.handle_control(mmio, vec_ptr),
+            USB_INTR => self.handle_interrupt(mmio, vec_ptr),
+            USB_BULK => self.handle_bulk(mmio, vec_ptr),
+            _ => 0,
+        }
+    }
+
+    fn handle_control<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>, vec_ptr: u32) -> i32 {
+        let bm_request = mmio.phys_read_u8(super::vec_data(mmio, vec_ptr, 0));
+        let b_request = mmio.phys_read_u8(super::vec_data(mmio, vec_ptr, 1));
         if bm_request != 0x20 || b_request != 0 {
             return 0;
         }
 
         let w_length = {
-            let p = super::vec_data(ctx.mmio, vec_ptr, 4);
-            u16::from_le_bytes([ctx.mmio.phys_read_u8(p), ctx.mmio.phys_read_u8(p + 1)])
+            let p = super::vec_data(mmio, vec_ptr, 4);
+            u16::from_le_bytes([mmio.phys_read_u8(p), mmio.phys_read_u8(p + 1)])
         };
         if w_length < 3 {
             return 0;
         }
 
-        let data_ptr = super::vec_data(ctx.mmio, vec_ptr, 6);
-        let packet = ctx.mmio.phys_slice(data_ptr, w_length as usize).to_vec();
+        let data_ptr = super::vec_data(mmio, vec_ptr, 6);
+        let packet = mmio.phys_slice(data_ptr, w_length as usize).to_vec();
         if packet.len() < 2 {
             return 0;
         }
@@ -129,15 +135,15 @@ impl Bluetooth {
         0
     }
 
-    fn handle_bulk(&mut self, ctx: &mut DeviceContext<'_>, vec_ptr: u32) -> i32 {
-        let endpoint = ctx.mmio.phys_read_u8(super::vec_data(ctx.mmio, vec_ptr, 0));
-        let len_p = super::vec_data(ctx.mmio, vec_ptr, 1);
-        let w_length = u16::from_le_bytes([ctx.mmio.phys_read_u8(len_p), ctx.mmio.phys_read_u8(len_p + 1)]);
-        let buf_ptr = super::vec_data(ctx.mmio, vec_ptr, 2);
+    fn handle_bulk<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>, vec_ptr: u32) -> i32 {
+        let endpoint = mmio.phys_read_u8(super::vec_data(mmio, vec_ptr, 0));
+        let len_p = super::vec_data(mmio, vec_ptr, 1);
+        let w_length = u16::from_le_bytes([mmio.phys_read_u8(len_p), mmio.phys_read_u8(len_p + 1)]);
+        let buf_ptr = super::vec_data(mmio, vec_ptr, 2);
 
         match endpoint {
             EP_BULK_OUT => {
-                let packet = ctx.mmio.phys_slice(buf_ptr, w_length as usize).to_vec();
+                let packet = mmio.phys_slice(buf_ptr, w_length as usize).to_vec();
                 tracing::debug!(
                     bytes = format!("{packet:02X?}"),
                     "received Bluetooth ACL frame from guest"
@@ -154,8 +160,7 @@ impl Bluetooth {
                 };
 
                 let delivered = packet.len().min(w_length as usize);
-                ctx.mmio
-                    .phys_slice_mut(buf_ptr, delivered)
+                mmio.phys_slice_mut(buf_ptr, delivered)
                     .copy_from_slice(&packet[..delivered]);
 
                 tracing::debug!(
@@ -172,8 +177,8 @@ impl Bluetooth {
 
     /// HCI event receive (interrupt IN endpoint 0x81). Deliver the next
     /// queued event, or reply length 0 (the SDK seems to tolerate that).
-    fn handle_interrupt(&mut self, ctx: &mut DeviceContext<'_>, vec_ptr: u32) -> i32 {
-        if ctx.mmio.phys_read_u8(super::vec_data(ctx.mmio, vec_ptr, 0)) != EP_INT_IN {
+    fn handle_interrupt<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>, vec_ptr: u32) -> i32 {
+        if mmio.phys_read_u8(super::vec_data(mmio, vec_ptr, 0)) != EP_INT_IN {
             return 0;
         }
 
@@ -181,8 +186,8 @@ impl Bluetooth {
             return 0;
         };
 
-        let buf_ptr = super::vec_data(ctx.mmio, vec_ptr, 2);
-        ctx.mmio.phys_slice_mut(buf_ptr, event.len()).copy_from_slice(&event);
+        let buf_ptr = super::vec_data(mmio, vec_ptr, 2);
+        mmio.phys_slice_mut(buf_ptr, event.len()).copy_from_slice(&event);
 
         tracing::debug!(
             event = format!("{:02X?}", &event),

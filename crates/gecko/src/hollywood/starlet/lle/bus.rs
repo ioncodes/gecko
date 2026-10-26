@@ -10,7 +10,7 @@ use super::regs::{
     ExiControl, Gpio1Out, HW_ALARM, HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE, HW_BOOT0, HW_DIFLAGS, HW_EFUSEADDR,
     HW_EFUSEDATA, HW_END, HW_EXICTRL, HW_GPIO1OUT, HW_IPC_ARMCTRL, HW_IPC_ARMMSG, HW_IPC_PPCCTRL, HW_IPC_PPCMSG,
     HW_PPCIRQFLAG, HW_PPCIRQMASK, HW_RESETS, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, NAND_BASE, NAND_END, Resets,
-    SDIO_BASE, SDIO_END, SHA_BASE, SHA_END, Spare0, SramProtection, USB_BASE, USB_END,
+    SDIO_BASE, SDIO_END, SHA_BASE, SHA_END, Spare0, SramProtection, USB0_BASE, USB0_END, USB1_BASE, USB1_END,
 };
 use super::sha::Sha;
 use crate::hollywood::ipc::Ipc;
@@ -37,7 +37,7 @@ pub(super) struct Hardware {
     aes: Aes,
     sha: Sha,
     memory_controller: MemoryController,
-    usb: Usb,
+    usb: [Usb; 2],
     sdio: Sdio,
 
     steps: u64,
@@ -62,7 +62,7 @@ impl Hardware {
             aes: Aes::new(),
             sha: Sha::new(),
             memory_controller: MemoryController::default(),
-            usb: Usb::default(),
+            usb: std::array::from_fn(|_| Usb::default()),
             sdio: Sdio::default(),
 
             steps: 0,
@@ -314,7 +314,8 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
                 let offset = (aligned - EXI_BOOT_BASE) as usize;
                 u32::from_be_bytes(self.hw.boot_code[offset..offset + 4].try_into().unwrap())
             }
-            USB_BASE..=USB_END => self.hw.usb.read(aligned - USB_BASE),
+            USB0_BASE..=USB0_END => self.hw.usb[0].read(aligned - USB0_BASE),
+            USB1_BASE..=USB1_END => self.hw.usb[1].read(aligned - USB1_BASE),
             SDIO_BASE..=SDIO_END => self.hw.sdio.read(aligned - SDIO_BASE),
             NAND_BASE..=NAND_END => self.hw.nand.read(aligned - NAND_BASE),
             AES_BASE..=AES_END => self.hw.aes.read(aligned - AES_BASE),
@@ -365,7 +366,8 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
                 let offset = (address - EXI_BOOT_BASE) as usize;
                 self.hw.boot_code[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
             }
-            USB_BASE..=USB_END => usb.write(address - USB_BASE, value),
+            USB0_BASE..=USB0_END => usb[0].write(address - USB0_BASE, value),
+            USB1_BASE..=USB1_END => usb[1].write(address - USB1_BASE, value),
             SDIO_BASE..=SDIO_END => sdio.write(address - SDIO_BASE, value),
             NAND_BASE..=NAND_END => nand.write(address - NAND_BASE, value, &mut memory, interrupt_status),
             AES_BASE..=AES_END => aes.write(address - AES_BASE, value, &mut memory, interrupt_status),

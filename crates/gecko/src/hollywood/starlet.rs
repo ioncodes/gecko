@@ -2,6 +2,7 @@ pub mod arm;
 pub mod hle;
 pub mod lle;
 
+use self::hle::IosDevice;
 use crate::savestate::{StateError, StateReader, StateWriter};
 use crate::{System, SystemId};
 
@@ -50,14 +51,14 @@ impl Starlet {
     pub fn set_wiimote_buttons(&mut self, buttons: u16) -> bool {
         match self {
             Self::Hle(hle) => hle.set_wiimote_buttons(buttons),
-            Self::Lle(_) => false,
+            Self::Lle(lle) => lle.bluetooth.device.set_wiimote_buttons(buttons),
         }
     }
 
     pub fn set_wiimote_shake(&mut self, active: bool) {
         match self {
             Self::Hle(hle) => hle.set_wiimote_shake(active),
-            Self::Lle(_) => {}
+            Self::Lle(lle) => lle.bluetooth.device.set_wiimote_shake(active),
         }
     }
 
@@ -71,42 +72,42 @@ impl Starlet {
     pub fn set_wiimote_options(&mut self, attached: bool, sideways: bool) {
         match self {
             Self::Hle(hle) => hle.set_wiimote_options(attached, sideways),
-            Self::Lle(_) => {}
+            Self::Lle(lle) => lle.bluetooth.device.set_wiimote_options(attached, sideways),
         }
     }
 
     pub fn set_wiimote_accel(&mut self, accel: Option<[f32; 3]>) {
         match self {
             Self::Hle(hle) => hle.set_wiimote_accel(accel),
-            Self::Lle(_) => {}
+            Self::Lle(lle) => lle.bluetooth.device.set_wiimote_accel(accel),
         }
     }
 
     pub fn wiimote_rumble(&self) -> bool {
         match self {
             Self::Hle(hle) => hle.wiimote_rumble(),
-            Self::Lle(_) => false,
+            Self::Lle(lle) => lle.bluetooth.device.wiimote_rumble(),
         }
     }
 
     pub fn set_nunchuk(&mut self, buttons: u8, stick_x: u8, stick_y: u8) -> bool {
         match self {
             Self::Hle(hle) => hle.set_nunchuk(buttons, stick_x, stick_y),
-            Self::Lle(_) => false,
+            Self::Lle(lle) => lle.bluetooth.device.set_nunchuk(buttons, stick_x, stick_y),
         }
     }
 
     pub fn set_ir_pointer(&mut self, pointer: Option<(u16, u16)>) -> bool {
         match self {
             Self::Hle(hle) => hle.set_ir_pointer(pointer),
-            Self::Lle(_) => false,
+            Self::Lle(lle) => lle.bluetooth.device.set_ir_pointer(pointer),
         }
     }
 
     pub(crate) fn tick_wiimote(&mut self) {
         match self {
             Self::Hle(hle) => hle.tick_wiimote(),
-            Self::Lle(_) => {}
+            Self::Lle(lle) => lle.bluetooth.device.tick_input_report(),
         }
     }
 

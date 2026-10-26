@@ -5,6 +5,7 @@ const CONTROL: u32 = 0x04;
 const COMMAND_STATUS: u32 = 0x08;
 const INTERRUPT_ENABLE: u32 = 0x10;
 const INTERRUPT_DISABLE: u32 = 0x14;
+const ROOT_HUB_DESCRIPTOR_A: u32 = 0x48;
 
 const OHCI_REVISION: u32 = 0x10;
 
@@ -39,6 +40,15 @@ struct InterruptEnable {
     pub master: bool,
 }
 
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone, Debug)]
+struct RootHubDescriptorA {
+    #[bits(0..=7)]
+    pub port_count: u8,
+    #[bits(24..=31)]
+    pub power_good_time: u8,
+}
+
 #[derive(Default)]
 pub(crate) struct Usb {
     unhandled_registers: BTreeMap<u32, u32>,
@@ -58,6 +68,10 @@ impl Usb {
             CONTROL => self.control.raw(),
             COMMAND_STATUS => CommandStatus::zeroed().raw(),
             INTERRUPT_ENABLE | INTERRUPT_DISABLE => self.interrupt_enable.raw(),
+            ROOT_HUB_DESCRIPTOR_A => RootHubDescriptorA::zeroed()
+                .with_port_count(1)
+                .with_power_good_time(1)
+                .raw(),
             _ => {
                 tracing::error!(offset = format!("{offset:#04X}"), "unhandled OHCI register read");
                 0

@@ -25,6 +25,7 @@ const BROADWAY_CYCLES_PER_STEP: u64 = 3;
 
 pub struct StarletLle {
     cpu: Cpu,
+    pub(super) bluetooth: modules::Bluetooth,
     hw: Hardware,
     pending_cycles: u64,
 }
@@ -33,6 +34,7 @@ impl StarletLle {
     pub fn new() -> Self {
         Self {
             cpu: Cpu::new(),
+            bluetooth: modules::Bluetooth::new(),
             hw: Hardware::new(BOOT0, OTP, NAND_PATH),
             pending_cycles: 0,
         }
@@ -89,6 +91,7 @@ impl StarletLle {
                 );
             }
 
+            self.bluetooth.dispatch(&mut self.cpu, bus.mmio);
             self.cpu.step(&mut bus);
             bus.hw.tick();
         }
