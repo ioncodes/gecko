@@ -16,7 +16,7 @@ const INTERRUPT_STATUS: u32 = 0x30;
 const STATUS_ENABLE: u32 = 0x34;
 const SIGNAL_ENABLE: u32 = 0x38;
 const CAPABILITIES: u32 = 0x40;
-const SLOT_VERSION: u32 = 0xFC;
+const SLOT_STATUS_VERSION: u32 = 0xFC;
 
 const CMD_GO_IDLE: u8 = 0;
 const CMD_ALL_SEND_CID: u8 = 2;
@@ -59,6 +59,13 @@ struct InterruptStatus {
     pub command_complete: bool,
     #[bits(1)]
     pub transfer_complete: bool,
+}
+
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone)]
+struct SlotStatusVersion {
+    #[bits(0)]
+    pub slot0_interrupt: bool,
 }
 
 #[chapa::bitfield(u32, order = lsb0)]
@@ -206,7 +213,9 @@ impl SdCard {
                 .with_dma(true)
                 .with_voltage_3v3(true)
                 .raw(),
-            SLOT_VERSION => 0,
+            SLOT_STATUS_VERSION => SlotStatusVersion::zeroed()
+                .with_slot0_interrupt(self.irq_pending())
+                .raw(),
             _ => {
                 tracing::error!(offset = format!("{offset:#04X}"), "unhandled SD card register read");
                 registers.unhandled.get(&offset).copied().unwrap_or(0)
