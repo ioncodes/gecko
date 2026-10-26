@@ -34,7 +34,7 @@ impl TranslationCache {
 
 impl Cpu {
     #[inline]
-    pub(super) fn translate(&mut self, bus: &mut impl Bus, address: u32) -> u32 {
+    pub(crate) fn translate(&mut self, bus: &mut impl Bus, address: u32) -> u32 {
         if !self.cp15.control.mmu() {
             return address;
         }

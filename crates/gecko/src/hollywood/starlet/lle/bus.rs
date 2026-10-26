@@ -6,11 +6,12 @@ use super::memory_controller::{self, MemoryController};
 use super::modules::{DiscInterface, Sdio, Usb};
 use super::nand::Nand;
 use super::regs::{
-    AES_BASE, AES_END, ArmInterrupts, Boot0, DI_COVER, DiFlags, EXI_BOOT_BASE, EXI_BOOT_END, EXI_BOOT_SIZE, EfuseAddr,
-    ExiControl, Gpio1Out, HW_ALARM, HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE, HW_BOOT0, HW_DIFLAGS, HW_EFUSEADDR,
-    HW_EFUSEDATA, HW_END, HW_EXICTRL, HW_GPIO1OUT, HW_IPC_ARMCTRL, HW_IPC_ARMMSG, HW_IPC_PPCCTRL, HW_IPC_PPCMSG,
-    HW_PPCIRQFLAG, HW_PPCIRQMASK, HW_RESETS, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, NAND_BASE, NAND_END, Resets,
-    SDIO_BASE, SDIO_END, SHA_BASE, SHA_END, Spare0, SramProtection, USB0_BASE, USB0_END, USB1_BASE, USB1_END,
+    AES_BASE, AES_END, ArmInterrupts, Boot0, DI_COVER, DI_STATUS, DiFlags, EXI_BOOT_BASE, EXI_BOOT_END, EXI_BOOT_SIZE,
+    EfuseAddr, ExiControl, Gpio1Out, HW_ALARM, HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE, HW_BOOT0, HW_DIFLAGS,
+    HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_EXICTRL, HW_GPIO1OUT, HW_IPC_ARMCTRL, HW_IPC_ARMMSG, HW_IPC_PPCCTRL,
+    HW_IPC_PPCMSG, HW_PPCIRQFLAG, HW_PPCIRQMASK, HW_RESETS, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, NAND_BASE,
+    NAND_END, Resets, SDIO_BASE, SDIO_END, SHA_BASE, SHA_END, Spare0, SramProtection, USB0_BASE, USB0_END, USB1_BASE,
+    USB1_END,
 };
 use super::sha::Sha;
 use crate::hollywood::ipc::Ipc;
@@ -39,7 +40,7 @@ pub(super) struct Hardware {
     memory_controller: MemoryController,
     usb: [Usb; 2],
     pub(super) sdio: Sdio,
-    disc_interface: DiscInterface,
+    pub(super) disc_interface: DiscInterface,
 
     steps: u64,
     previous_debug: u8,
@@ -126,6 +127,12 @@ impl Hardware {
     pub(super) fn update_ipc_interrupt(&mut self, ipc: &Ipc) {
         if ipc.arm_irq_pending() {
             self.interrupt_status.set_ipc(true);
+        }
+    }
+
+    pub(super) fn update_disc_interrupt(&mut self) {
+        if self.disc_interface.interrupt_pending() {
+            self.interrupt_status.set_disc_interface(true);
         }
     }
 
@@ -353,6 +360,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
 
         let aligned = address & !3;
         let word = match aligned {
+            DI_STATUS => self.hw.disc_interface.read_status(),
             DI_COVER => self.hw.disc_interface.read_cover(),
             EXI_BOOT_BASE..=EXI_BOOT_END => {
                 let offset = (aligned - EXI_BOOT_BASE) as usize;
@@ -406,7 +414,11 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
         };
 
         match address {
-            DI_COVER => self.hw.disc_interface.write_cover(value),
+            DI_STATUS => self.hw.disc_interface.write_status(value),
+            DI_COVER => {
+                self.hw.disc_interface.write_cover(value);
+                self.hw.update_disc_interrupt();
+            }
             EXI_BOOT_BASE..=EXI_BOOT_END => {
                 let offset = (address - EXI_BOOT_BASE) as usize;
                 self.hw.boot_code[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
@@ -429,6 +441,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
                 }
 
                 self.hw.update_ipc_interrupt(self.ipc);
+                self.hw.update_disc_interrupt();
             }
             _ => {
                 tracing::error!(

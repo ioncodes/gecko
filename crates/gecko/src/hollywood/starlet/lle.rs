@@ -8,6 +8,7 @@ mod regs;
 mod sha;
 mod skip;
 
+use crate::dvd::DvdInterface;
 use crate::hollywood::ipc::Ipc;
 use crate::hollywood::irq::Irq;
 use crate::hollywood::starlet::arm::Cpu;
@@ -70,6 +71,7 @@ impl StarletLle {
         mmio: &mut Mmio<SYSTEM>,
         ipc: &mut Ipc,
         irq: &mut Irq,
+        di: &mut DvdInterface,
         broadway_cycles: u64,
     ) {
         self.pending_cycles += broadway_cycles;
@@ -84,6 +86,10 @@ impl StarletLle {
         };
 
         bus.hw.update_ipc_interrupt(bus.ipc);
+        bus.hw
+            .disc_interface
+            .set_cover(di.dvd.is_none() || di.cover.cover_status());
+        bus.hw.update_disc_interrupt();
 
         let mut remaining = steps;
         while remaining != 0 {
@@ -109,6 +115,12 @@ impl StarletLle {
             }
 
             self.bluetooth.dispatch(&mut self.cpu, bus.mmio);
+            if let Some(entry) = modules::DiscInterface::entry(&self.cpu) {
+                let request = self.cpu.translate(&mut bus, self.cpu.registers[0]);
+                bus.hw
+                    .disc_interface
+                    .dispatch(&mut self.cpu, bus.mmio, di, entry, request);
+            }
             bus.hw.sdio.dispatch(&mut self.cpu);
             self.cpu.step(&mut bus);
             remaining -= 1;

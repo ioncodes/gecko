@@ -35,9 +35,26 @@ pub trait Dvd: Send {
 
     fn read_raw_disc(&self, offset: usize, buf: &mut [u8]);
 
+    fn has_partition(&self, partition_offset: u64) -> bool {
+        partition_offset == self.data_partition_offset()
+    }
+
+    fn read_partition_into(&self, partition_offset: u64, offset: usize, buf: &mut [u8]) {
+        assert_eq!(
+            partition_offset,
+            self.data_partition_offset(),
+            "unsupported disc partition"
+        );
+        self.read_disc_into(offset, buf);
+    }
+
     /// Returns the data partition's TMD `(size, absolute body offset)`.
     fn tmd_descriptor(&self) -> (u32, usize) {
-        let partition_offset = self.data_partition_offset() as usize;
+        self.partition_tmd_descriptor(self.data_partition_offset())
+    }
+
+    fn partition_tmd_descriptor(&self, partition_offset: u64) -> (u32, usize) {
+        let partition_offset = partition_offset as usize;
 
         // Partition header layout: ticket at +0, TMD descriptor at +0x2A4:
         // size, then offset (>>2).
@@ -73,6 +90,14 @@ pub trait Dvd: Send {
 }
 
 impl<T: Dvd + ?Sized> Dvd for Box<T> {
+    fn has_partition(&self, partition_offset: u64) -> bool {
+        (**self).has_partition(partition_offset)
+    }
+
+    fn read_partition_into(&self, partition_offset: u64, offset: usize, buf: &mut [u8]) {
+        (**self).read_partition_into(partition_offset, offset, buf);
+    }
+
     fn header(&self) -> &Header {
         (**self).header()
     }

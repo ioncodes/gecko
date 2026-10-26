@@ -30,33 +30,44 @@ pub struct DiStatusRegister {
 }
 crate::mmio_reg!(DiStatusRegister: u32 @ 0xCC006000);
 
+impl DiStatusRegister {
+    pub(crate) fn interrupt_pending(&self) -> bool {
+        (self.break_complete() && self.break_complete_mask())
+            || (self.device_error() && self.device_error_mask())
+            || (self.transfer_complete() && self.transfer_complete_mask())
+    }
+
+    pub(crate) fn apply_write(self, written: Self) -> Self {
+        let mut sr = self;
+
+        if written.break_complete() {
+            sr = sr.with_break_complete(false);
+        }
+        if written.device_error() {
+            sr = sr.with_device_error(false);
+        }
+        if written.transfer_complete() {
+            sr = sr.with_transfer_complete(false);
+        }
+
+        sr.with_break_complete_mask(written.break_complete_mask())
+            .with_device_error_mask(written.device_error_mask())
+            .with_transfer_complete_mask(written.transfer_complete_mask())
+    }
+}
+
 impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for DiStatusRegister {
     fn read(sys: &mut System<SYSTEM>) -> Self {
         sys.di.status
     }
 
     fn write(self, sys: &mut System<SYSTEM>, _: WriteMask) {
-        let mut sr = sys.di.status;
-
-        if self.break_complete() {
-            sr = sr.with_break_complete(false);
-        }
-        if self.device_error() {
-            sr = sr.with_device_error(false);
-        }
-        if self.transfer_complete() {
-            sr = sr.with_transfer_complete(false);
-        }
+        let mut sr = sys.di.status.apply_write(self);
 
         // TODO: 0 has no effect?
         if self.brk() {
             sr = sr.with_brk(true);
         }
-
-        sr = sr
-            .with_break_complete_mask(self.break_complete_mask())
-            .with_device_error_mask(self.device_error_mask())
-            .with_transfer_complete_mask(self.transfer_complete_mask());
 
         sys.di.status = sr;
         dvd::refresh_interrupts(sys);
@@ -79,21 +90,29 @@ pub struct DiCoverRegister {
 }
 crate::mmio_reg!(DiCoverRegister: u32 @ 0xCC006004);
 
+impl DiCoverRegister {
+    pub(crate) fn interrupt_pending(&self) -> bool {
+        self.cover_interrupt() && self.cover_interrupt_mask()
+    }
+
+    pub(crate) fn apply_write(self, written: Self) -> Self {
+        let mut cvr = self;
+
+        if written.cover_interrupt() {
+            cvr = cvr.with_cover_interrupt(false);
+        }
+
+        cvr.with_cover_interrupt_mask(written.cover_interrupt_mask())
+    }
+}
+
 impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for DiCoverRegister {
     fn read(sys: &mut System<SYSTEM>) -> Self {
         sys.di.cover
     }
 
     fn write(self, sys: &mut System<SYSTEM>, _: WriteMask) {
-        let mut cvr = sys.di.cover;
-
-        if self.cover_interrupt() {
-            cvr = cvr.with_cover_interrupt(false);
-        }
-
-        cvr = cvr.with_cover_interrupt_mask(self.cover_interrupt_mask());
-
-        sys.di.cover = cvr;
+        sys.di.cover = sys.di.cover.apply_write(self);
         dvd::refresh_interrupts(sys);
     }
 }

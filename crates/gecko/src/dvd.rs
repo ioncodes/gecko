@@ -1,6 +1,9 @@
 pub mod regs;
 
+use crate::flipper::pi::{InterruptFlag, ProcessorInterface};
 use crate::system::{System, SystemId};
+
+pub(crate) const DRIVE_INFO: [u8; 0x20] = [0x69; 0x20]; // TODO: Drive Info?
 
 pub enum Command {
     DriveInfo,
@@ -42,10 +45,16 @@ impl DvdInterface {
 
     #[inline(always)]
     pub fn interrupt_active(&self) -> bool {
-        (self.status.break_complete() && self.status.break_complete_mask())
-            || (self.status.device_error() && self.status.device_error_mask())
-            || (self.status.transfer_complete() && self.status.transfer_complete_mask())
-            || (self.cover.cover_interrupt() && self.cover.cover_interrupt_mask())
+        self.status.interrupt_pending() || self.cover.interrupt_pending()
+    }
+
+    #[inline(always)]
+    pub(crate) fn refresh_interrupt(&self, pi: &mut ProcessorInterface) {
+        if self.interrupt_active() {
+            pi.assert_interrupt(InterruptFlag::Di);
+        } else {
+            pi.clear_interrupt(InterruptFlag::Di);
+        }
     }
 
     #[inline(always)]
@@ -94,13 +103,7 @@ crate::mmio_device_dispatch! {
 
 #[inline(always)]
 pub fn refresh_interrupts<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
-    use crate::flipper::pi::InterruptFlag;
-
-    if sys.di.interrupt_active() {
-        sys.pi.assert_interrupt(InterruptFlag::Di);
-    } else {
-        sys.pi.clear_interrupt(InterruptFlag::Di);
-    }
+    sys.di.refresh_interrupt(&mut sys.pi);
 }
 
 pub fn start_transfer<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
@@ -147,10 +150,10 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
     match cmd {
         Command::DriveInfo => {
             let dst = sys.di.dma_address.address();
-            let buffer = sys.mmio.phys_slice_mut(dst, 0x20);
-            buffer.copy_from_slice(&[0x69; 0x20]); // TODO: Drive Info?
+            let buffer = sys.mmio.phys_slice_mut(dst, DRIVE_INFO.len());
+            buffer.copy_from_slice(&DRIVE_INFO);
             #[cfg(feature = "jit")]
-            sys.mmio.queue_icbi_for_range(dst, 0x20);
+            sys.mmio.queue_icbi_for_range(dst, DRIVE_INFO.len() as u32);
         }
         Command::ReadSectorData => {
             let src = sys.di.cmdbuf1 << 2;

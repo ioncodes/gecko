@@ -236,6 +236,24 @@ impl Rvz {
             file_data: data,
         }
     }
+
+    fn find_partition(&self, partition_offset: u64) -> Option<&WiiPartition> {
+        self.partitions
+            .iter()
+            .find(|partition| self::partition_offset(partition) == partition_offset)
+    }
+
+    fn read_decrypted(&self, partition: &WiiPartition, offset: u64, buf: &mut [u8]) {
+        self::read_partition_decrypted(
+            &self.file_data,
+            self.chunk_size,
+            self.compression,
+            &self.groups,
+            partition,
+            offset,
+            buf,
+        );
+    }
 }
 
 fn parse_raw_data(blob: &[u8], count: u32) -> Vec<RawData> {
@@ -506,6 +524,10 @@ fn pick_data_partition(
     panic!("Wii RVZ has no data partition (type=0) matching any RVZ partition entry");
 }
 
+fn partition_offset(partition: &WiiPartition) -> u64 {
+    u64::from(partition.data[0].first_sector) * WII_BLOCK_TOTAL_SIZE - WII_PARTITION_DATA_OFFSET
+}
+
 fn partition_user_size(partition: &WiiPartition) -> u64 {
     partition
         .data
@@ -719,6 +741,19 @@ impl Lfg {
 }
 
 impl crate::Dvd for Rvz {
+    fn has_partition(&self, partition_offset: u64) -> bool {
+        self.find_partition(partition_offset).is_some()
+    }
+
+    fn read_partition_into(&self, partition_offset: u64, offset: usize, buf: &mut [u8]) {
+        let partition = self.find_partition(partition_offset).expect("RVZ partition not found");
+        assert!(
+            offset as u64 + buf.len() as u64 <= self::partition_user_size(partition),
+            "read past end of RVZ partition"
+        );
+        self.read_decrypted(partition, offset as u64, buf);
+    }
+
     fn header(&self) -> &Header {
         &self.header
     }
@@ -744,23 +779,13 @@ impl crate::Dvd for Rvz {
                 offset as u64,
                 buf,
             ),
-            Some(idx) => self::read_partition_decrypted(
-                &self.file_data,
-                self.chunk_size,
-                self.compression,
-                &self.groups,
-                &self.partitions[idx],
-                offset as u64,
-                buf,
-            ),
+            Some(idx) => self.read_decrypted(&self.partitions[idx], offset as u64, buf),
         }
     }
 
     fn data_partition_offset(&self) -> u64 {
         match self.data_partition {
-            Some(idx) => {
-                (self.partitions[idx].data[0].first_sector as u64) * WII_BLOCK_TOTAL_SIZE - WII_PARTITION_DATA_OFFSET
-            }
+            Some(idx) => self::partition_offset(&self.partitions[idx]),
             None => 0,
         }
     }
