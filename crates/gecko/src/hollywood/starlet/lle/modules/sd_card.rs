@@ -24,14 +24,18 @@ const CMD_SEND_RELATIVE_ADDRESS: u8 = 3;
 const CMD_SELECT_CARD: u8 = 7;
 const CMD_SEND_IF_COND: u8 = 8;
 const CMD_SEND_CSD: u8 = 9;
+const CMD_SEND_CID: u8 = 10;
 const CMD_SET_BLOCK_LENGTH: u8 = 16;
+const CMD_READ_SINGLE_BLOCK: u8 = 17;
 const CMD_READ_MULTIPLE_BLOCK: u8 = 18;
+const ACMD_SET_BUS_WIDTH: u8 = 6;
 const ACMD_SEND_OP_COND: u8 = 41;
 const CMD_APP_COMMAND: u8 = 55;
 
 const CLOCK_MHZ: u8 = 48;
 const SECTOR_SIZE: usize = 512;
 const RELATIVE_ADDRESS: u16 = 1;
+const BUS_WIDTH_4_BIT: u32 = 2;
 
 const CAPACITY_UNIT: usize = 256 * 1024;
 
@@ -287,6 +291,12 @@ impl SdCard {
         card: &mut crate::sdcard::SdCard,
     ) {
         let argument = self.registers.argument;
+        tracing::debug!(
+            index = command.index(),
+            argument = format!("{argument:#010X}"),
+            command = format!("{:08X}", command.raw()),
+            "SD card command"
+        );
         let app_command = std::mem::take(&mut self.app_command);
         let card_status = self.card_status();
         let mut status = InterruptStatus::zeroed().with_command_complete(true);
@@ -295,7 +305,7 @@ impl SdCard {
 
         match command.index() {
             CMD_GO_IDLE => self.selected = false,
-            CMD_ALL_SEND_CID => {}
+            CMD_ALL_SEND_CID | CMD_SEND_CID => {}
             CMD_SEND_RELATIVE_ADDRESS => {
                 self.response[0] = card_status.with_relative_address(RELATIVE_ADDRESS).raw();
             }
@@ -309,7 +319,7 @@ impl SdCard {
                 assert_eq!(argument, SECTOR_SIZE as u32, "SD card block length");
                 self.response[0] = card_status.raw();
             }
-            CMD_READ_MULTIPLE_BLOCK => {
+            CMD_READ_SINGLE_BLOCK | CMD_READ_MULTIPLE_BLOCK => {
                 assert!(command.dma() && command.read(), "SD card read requires DMA");
 
                 let blocks = BlockSizeCount::from_raw(self.registers.block_size_count);
@@ -320,6 +330,9 @@ impl SdCard {
                 memory.write(self.registers.dma_address, &card.image()[start..start + length]);
 
                 status.set_transfer_complete(true);
+                self.response[0] = card_status.raw();
+            }
+            ACMD_SET_BUS_WIDTH if app_command && argument == BUS_WIDTH_4_BIT => {
                 self.response[0] = card_status.raw();
             }
             ACMD_SEND_OP_COND if app_command => {
