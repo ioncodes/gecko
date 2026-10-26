@@ -125,6 +125,8 @@ const NUNCHUK_CALIBRATION: [u8; 16] = [
 
 const NUNCHUK_KEY_REG_BASE: u8 = 0x40;
 const NUNCHUK_KEY_LEN: usize = 16;
+const NUNCHUK_INIT_ADDRESS: u32 = 0xA400F0;
+const NUNCHUK_INIT_VALUE: u8 = 0x55;
 
 const WIIMOTE_ACCEL_ZERO_G: i32 = WIIMOTE_EEPROM_CALIBRATION[0x16] as i32;
 const WIIMOTE_ACCEL_ONE_G: i32 = WIIMOTE_EEPROM_CALIBRATION[0x1A] as i32;
@@ -470,7 +472,11 @@ impl WiimoteState {
                 let size = body[4] as usize;
                 let payload = &body[5..5 + size.min(body.len().saturating_sub(5)).min(16)];
 
-                tracing::debug!(addr = format!("{address:#08x}"), "Wiimote write memory");
+                tracing::debug!(
+                    addr = format!("{address:#08x}"),
+                    data = format!("{payload:02X?}"),
+                    "Wiimote write memory"
+                );
 
                 if address_space == 0 {
                     let end = (address as usize + payload.len()).min(self.eeprom.len());
@@ -582,6 +588,13 @@ impl WiimoteState {
     /// bytes and register read responses to encrypted output.
     fn observe_register_write(&mut self, address: u32, payload: &[u8]) {
         if !self.nunchuk_attached {
+            return;
+        }
+
+        if address == NUNCHUK_INIT_ADDRESS && payload.first() == Some(&NUNCHUK_INIT_VALUE) {
+            self.nunchuk_key_buf = [0; NUNCHUK_KEY_LEN];
+            self.nunchuk_key_valid = 0;
+            self.nunchuk_cipher = Cipher::IDENTITY;
             return;
         }
 
