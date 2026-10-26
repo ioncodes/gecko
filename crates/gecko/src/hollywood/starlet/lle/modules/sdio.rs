@@ -1,3 +1,4 @@
+mod microcode;
 mod wifi;
 
 use std::collections::BTreeMap;

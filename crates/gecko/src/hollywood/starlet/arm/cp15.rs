@@ -1,3 +1,5 @@
+use super::mmu::TranslationCache;
+
 #[chapa::bitfield(u32, order = lsb0)]
 #[derive(Copy, Clone)]
 pub(super) struct Control {
@@ -27,6 +29,7 @@ pub(super) struct TranslationTableBase {
 pub(super) struct Cp15 {
     pub(super) control: Control,
     pub(super) translation_table_base: TranslationTableBase,
+    pub(super) translations: TranslationCache,
     data_fault_status: u32,
     fault_address: u32,
 }
@@ -36,6 +39,7 @@ impl Cp15 {
         Self {
             control: Control::from_raw(0x0005_2078 | (1 << 7)),
             translation_table_base: TranslationTableBase::zeroed(),
+            translations: TranslationCache::new(),
             data_fault_status: 0,
             fault_address: 0,
         }
@@ -83,13 +87,17 @@ impl Cp15 {
                     self.control.raw()
                 );
                 self.control = Control::from_raw(value);
+                self.translations.clear();
             }
-            (0, 2, 0, 0) => self.translation_table_base = TranslationTableBase::from_raw(value),
+            (0, 2, 0, 0) => {
+                self.translation_table_base = TranslationTableBase::from_raw(value);
+                self.translations.clear();
+            }
             (0, 3, 0, 0) | (0, 5, 0, 1) => {}
             (0, 5, 0, 0) => self.data_fault_status = value & 0xFF,
             (0, 6, 0, 0) => self.fault_address = value,
             (0, 7, 5 | 6 | 7, 0) | (0, 7, 6 | 10 | 14, 1) | (0, 7, 10, 4) => {}
-            (0, 8, 5 | 6 | 7, 0 | 1) => {}
+            (0, 8, 5 | 6 | 7, 0 | 1) => self.translations.clear(),
             _ => return false,
         }
 

@@ -1,12 +1,12 @@
 mod aes;
 mod bus;
-mod idle;
 mod internal_memory;
 mod memory_controller;
 mod modules;
 mod nand;
 mod regs;
 mod sha;
+mod skip;
 
 use crate::hollywood::ipc::Ipc;
 use crate::hollywood::irq::Irq;
@@ -91,7 +91,7 @@ impl StarletLle {
                 self.cpu.take_irq();
             }
 
-            let skipped = idle::skip(&self.cpu, &mut bus, remaining);
+            let skipped = skip::firmware_loop(&mut self.cpu, &mut bus, remaining);
             if skipped != 0 {
                 remaining -= skipped;
                 continue;
@@ -109,6 +109,7 @@ impl StarletLle {
             }
 
             self.bluetooth.dispatch(&mut self.cpu, bus.mmio);
+            bus.hw.sdio.dispatch(&mut self.cpu);
             self.cpu.step(&mut bus);
             remaining -= 1;
             bus.hw.tick();

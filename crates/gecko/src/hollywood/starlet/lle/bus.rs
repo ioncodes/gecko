@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use super::aes::Aes;
 use super::internal_memory::{InternalMemory, Mapping};
 use super::memory_controller::{self, MemoryController};
-use super::modules::{Sdio, Usb};
+use super::modules::{DiscInterface, Sdio, Usb};
 use super::nand::Nand;
 use super::regs::{
-    AES_BASE, AES_END, ArmInterrupts, Boot0, DiFlags, EXI_BOOT_BASE, EXI_BOOT_END, EXI_BOOT_SIZE, EfuseAddr,
+    AES_BASE, AES_END, ArmInterrupts, Boot0, DI_COVER, DiFlags, EXI_BOOT_BASE, EXI_BOOT_END, EXI_BOOT_SIZE, EfuseAddr,
     ExiControl, Gpio1Out, HW_ALARM, HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE, HW_BOOT0, HW_DIFLAGS, HW_EFUSEADDR,
     HW_EFUSEDATA, HW_END, HW_EXICTRL, HW_GPIO1OUT, HW_IPC_ARMCTRL, HW_IPC_ARMMSG, HW_IPC_PPCCTRL, HW_IPC_PPCMSG,
     HW_PPCIRQFLAG, HW_PPCIRQMASK, HW_RESETS, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, NAND_BASE, NAND_END, Resets,
@@ -38,7 +38,8 @@ pub(super) struct Hardware {
     sha: Sha,
     memory_controller: MemoryController,
     usb: [Usb; 2],
-    sdio: Sdio,
+    pub(super) sdio: Sdio,
+    disc_interface: DiscInterface,
 
     steps: u64,
     previous_debug: u8,
@@ -64,6 +65,7 @@ impl Hardware {
             memory_controller: MemoryController::default(),
             usb: std::array::from_fn(|_| Usb::default()),
             sdio: Sdio::default(),
+            disc_interface: DiscInterface::default(),
 
             steps: 0,
             previous_debug: 0,
@@ -91,7 +93,7 @@ impl Hardware {
         } else {
             u64::from(ticks)
         };
-        let until_alarm = ticks * TIMER_DIVIDER - self.steps % TIMER_DIVIDER;
+        let until_alarm = self.steps_until(ticks);
         let skipped = budget.min(until_alarm) / loop_steps * loop_steps;
 
         self.steps += skipped;
@@ -102,6 +104,21 @@ impl Hardware {
         skipped
     }
 
+    pub(super) fn skip_delay(&mut self, budget: u64, start: u32, deadline: u32) -> u64 {
+        let now = self.timer();
+        if now <= start || now >= deadline {
+            return 0;
+        }
+
+        let until_deadline = self.steps_until(u64::from(deadline - now));
+        self.skip_idle(budget.min(until_deadline), 1)
+    }
+
+    fn steps_until(&self, ticks: u64) -> u64 {
+        ticks * TIMER_DIVIDER - self.steps % TIMER_DIVIDER
+    }
+
+    #[inline]
     pub(super) fn irq_pending(&self) -> bool {
         self.interrupt_status.raw() & self.reg(HW_ARMIRQMASK) != 0
     }
@@ -112,6 +129,7 @@ impl Hardware {
         }
     }
 
+    #[inline]
     fn mapping(&self) -> Mapping {
         Mapping {
             protection: SramProtection::from_raw(self.reg(HW_SRNPROT)),
@@ -119,6 +137,7 @@ impl Hardware {
         }
     }
 
+    #[inline]
     fn reg(&self, offset: u32) -> u32 {
         self.regs[offset as usize / 4]
     }
@@ -189,6 +208,7 @@ impl Hardware {
     }
 }
 
+#[inline]
 fn ram<const SYSTEM: SystemId>(mmio: &mut Mmio<SYSTEM>, address: u32, len: usize) -> Option<&mut [u8]> {
     let last = u32::try_from(len.checked_sub(1)?).ok()?;
     let end = address.checked_add(last)?;
@@ -271,11 +291,16 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
         }
     }
 
+    #[inline]
     fn memory<const N: usize>(&mut self, address: u32) -> Option<[u8; N]> {
-        let mut data = [0; N];
-        self.memory_access().load(address, &mut data).then_some(data)
+        if let Some(memory) = ram(self.mmio, address, N) {
+            return memory.first_chunk().copied();
+        }
+
+        self.hw.internal_memory.read_array(self.hw.mapping(), address)
     }
 
+    #[inline]
     fn read<const N: usize>(&mut self, address: u32) -> [u8; N] {
         if let Some(value) = self.memory(address) {
             return value;
@@ -328,6 +353,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
 
         let aligned = address & !3;
         let word = match aligned {
+            DI_COVER => self.hw.disc_interface.read_cover(),
             EXI_BOOT_BASE..=EXI_BOOT_END => {
                 let offset = (aligned - EXI_BOOT_BASE) as usize;
                 u32::from_be_bytes(self.hw.boot_code[offset..offset + 4].try_into().unwrap())
@@ -380,6 +406,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
         };
 
         match address {
+            DI_COVER => self.hw.disc_interface.write_cover(value),
             EXI_BOOT_BASE..=EXI_BOOT_END => {
                 let offset = (address - EXI_BOOT_BASE) as usize;
                 self.hw.boot_code[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
@@ -458,10 +485,12 @@ impl<const SYSTEM: SystemId> arm::Bus for Bus<'_, SYSTEM> {
         self.write(address, value.to_be_bytes());
     }
 
+    #[inline]
     fn fetch16(&mut self, address: u32) -> u16 {
         u16::from_be_bytes(self.memory(address).unwrap_or_default())
     }
 
+    #[inline]
     fn fetch32(&mut self, address: u32) -> u32 {
         u32::from_be_bytes(self.memory(address).unwrap_or_default())
     }

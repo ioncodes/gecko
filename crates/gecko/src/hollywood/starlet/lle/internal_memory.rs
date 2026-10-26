@@ -33,6 +33,7 @@ pub(super) struct Mapping {
 }
 
 impl Mapping {
+    #[inline]
     fn region(self, address: u32) -> Option<Region> {
         let high = match address {
             LOW_WINDOW_BASE..=LOW_WINDOW_END | MIRROR_BASE..=MIRROR_END => false,
@@ -112,16 +113,29 @@ impl InternalMemory {
         }
     }
 
+    #[inline]
+    pub(super) fn read_array<const N: usize>(&self, mapping: Mapping, address: u32) -> Option<[u8; N]> {
+        let region = mapping.region(address)?;
+        if N <= region.remaining {
+            return self.backing(region.backing)[region.offset..].first_chunk().copied();
+        }
+
+        let mut data = [0; N];
+        self.read(mapping, address, &mut data).then_some(data)
+    }
+
     pub(super) fn read(&self, mapping: Mapping, address: u32, output: &mut [u8]) -> bool {
         mapping.transfer(address, output.len(), |backing, source, buffer| {
-            let memory = match backing {
-                Backing::Rom => self.boot_rom,
-                Backing::Sram => &self.sram[..],
-            };
-
-            output[buffer].copy_from_slice(&memory[source]);
+            output[buffer].copy_from_slice(&self.backing(backing)[source]);
             true
         })
+    }
+
+    fn backing(&self, backing: Backing) -> &[u8] {
+        match backing {
+            Backing::Rom => self.boot_rom,
+            Backing::Sram => &self.sram,
+        }
     }
 
     pub(super) fn write(&mut self, mapping: Mapping, address: u32, input: &[u8]) -> bool {

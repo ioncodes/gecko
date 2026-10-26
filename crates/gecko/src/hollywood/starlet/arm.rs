@@ -37,6 +37,7 @@ impl Cpu {
         }
     }
 
+    #[inline]
     pub fn step(&mut self, mmio: &mut impl Bus) {
         let instruction = self.fetch_instruction(mmio);
         if let Some((addr, instruction)) = self.pipeline.advance(self.pc(), instruction) {
@@ -60,7 +61,8 @@ impl Cpu {
         self.pipeline.flush();
     }
 
-    pub(crate) fn fetch_instruction(&self, mmio: &mut impl Bus) -> u32 {
+    #[inline]
+    pub(crate) fn fetch_instruction(&mut self, mmio: &mut impl Bus) -> u32 {
         let address = self.translate(mmio, self.pc());
         if self.is_thumb() {
             u32::from(mmio.fetch16(address & !0b1))
@@ -69,10 +71,12 @@ impl Cpu {
         }
     }
 
+    #[inline]
     pub fn pc(&self) -> u32 {
         self.registers[15]
     }
 
+    #[inline]
     pub fn set_pc(&mut self, value: u32) {
         self.flush_pipeline();
         self.registers[15] = value & if self.is_thumb() { !0b1 } else { !0b11 };
@@ -94,6 +98,7 @@ impl Cpu {
         self.registers[14] = value;
     }
 
+    #[inline]
     pub(crate) fn set_register(&mut self, index: usize, value: u32) {
         if index == 15 {
             self.set_pc(value);
@@ -102,10 +107,12 @@ impl Cpu {
         }
     }
 
+    #[inline]
     pub fn is_thumb(&self) -> bool {
         self.cpsr.t()
     }
 
+    #[inline]
     pub(crate) fn instruction_width(&self) -> u32 {
         if self.is_thumb() { 2 } else { 4 }
     }

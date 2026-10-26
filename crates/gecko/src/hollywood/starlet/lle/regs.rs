@@ -14,6 +14,8 @@ pub(super) const SDIO_BASE: u32 = 0x0D08_0000;
 pub(super) const SDIO_END: u32 = SDIO_BASE + PERIPHERAL_SIZE - 1;
 const PERIPHERAL_SIZE: u32 = 0x100;
 
+pub(super) const DI_COVER: u32 = 0x0D80_6004;
+
 pub(super) const HW_BASE: u32 = 0x0D80_0000;
 pub(super) const HW_END: u32 = HW_BASE + HW_SIZE - 1;
 pub(super) const HW_SIZE: u32 = 0x400;
