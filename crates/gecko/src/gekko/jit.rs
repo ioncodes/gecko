@@ -644,11 +644,13 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
                 continue;
             }
 
-            let mut buf = Vec::with_capacity(count as usize);
-            for i in 0..count {
-                let instr_pc = b.pc.wrapping_add(i * 4);
-                buf.push(sys.mmio.fetch_instruction(instr_pc));
-            }
+            let Some(buf) = (0..count)
+                .map(|i| sys.mmio.try_fetch_instruction(b.pc.wrapping_add(i * 4)))
+                .collect::<Option<Vec<_>>>()
+            else {
+                skipped += 1;
+                continue;
+            };
 
             let actual = crate::jit::cache::hash_words(buf.into_iter());
             if actual != b.hash {

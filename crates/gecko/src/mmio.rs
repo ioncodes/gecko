@@ -733,6 +733,12 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         }
     }
 
+    pub(crate) fn try_fetch_instruction(&self, addr: u32) -> Option<u32> {
+        let (slice, offset) = self.resolve(virt_to_phys(addr));
+        let bytes = slice.get(offset..offset + 4)?;
+        Some(u32::from_be_bytes(bytes.try_into().unwrap()))
+    }
+
     #[inline(always)]
     pub fn ram_read_u8(&self, phys: u32) -> u8 {
         let value = self.ram[phys as usize];
