@@ -1,5 +1,7 @@
 use super::mmu::TranslationCache;
 
+pub(super) const WAIT_FOR_INTERRUPT: (u8, u8, u8, u8) = (0, 7, 0, 4);
+
 #[chapa::bitfield(u32, order = lsb0)]
 #[derive(Copy, Clone)]
 pub(super) struct Control {

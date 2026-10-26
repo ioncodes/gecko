@@ -64,8 +64,8 @@ fn slow_read_u32<const SYSTEM: SystemId>(sys: *mut System<SYSTEM>, ea: u32) -> u
     unsafe { (*sys).read_u32(ea) }
 }
 #[inline(always)]
-fn slow_write_u8<const SYSTEM: SystemId>(sys: *mut System<SYSTEM>, ea: u32, v: u8) {
-    unsafe { (*sys).write_u8(ea, v) }
+fn slow_write_u8<const SYSTEM: SystemId>(sys: *mut System<SYSTEM>, ea: u32, v: u32) {
+    unsafe { (*sys).store_byte(ea, v) }
 }
 #[inline(always)]
 fn slow_write_u16<const SYSTEM: SystemId>(sys: *mut System<SYSTEM>, ea: u32, v: u16) {
@@ -86,7 +86,7 @@ pub extern "C" fn read_u32_gc(sys: *mut core::ffi::c_void, ea: u32) -> u32 {
     slow_read_u32::<GC>(sys.cast(), ea)
 }
 pub extern "C" fn write_u8_gc(sys: *mut core::ffi::c_void, ea: u32, v: u32) {
-    slow_write_u8::<GC>(sys.cast(), ea, v as u8);
+    slow_write_u8::<GC>(sys.cast(), ea, v);
 }
 pub extern "C" fn write_u16_gc(sys: *mut core::ffi::c_void, ea: u32, v: u32) {
     slow_write_u16::<GC>(sys.cast(), ea, v as u16);
@@ -105,7 +105,7 @@ pub extern "C" fn read_u32_wii(sys: *mut core::ffi::c_void, ea: u32) -> u32 {
     slow_read_u32::<WII>(sys.cast(), ea)
 }
 pub extern "C" fn write_u8_wii(sys: *mut core::ffi::c_void, ea: u32, v: u32) {
-    slow_write_u8::<WII>(sys.cast(), ea, v as u8);
+    slow_write_u8::<WII>(sys.cast(), ea, v);
 }
 pub extern "C" fn write_u16_wii(sys: *mut core::ffi::c_void, ea: u32, v: u32) {
     slow_write_u16::<WII>(sys.cast(), ea, v as u16);

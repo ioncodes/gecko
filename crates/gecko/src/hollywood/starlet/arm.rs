@@ -22,6 +22,7 @@ pub struct Cpu {
     pub banks: [[u32; 16]; 5],
     pub user_bank: [u32; 16],
     pub pipeline: Pipeline,
+    waiting_for_interrupt: bool,
 }
 
 impl Cpu {
@@ -29,6 +30,7 @@ impl Cpu {
         Self {
             cp15: cp15::Cp15::new(),
             pipeline: Pipeline::default(),
+            waiting_for_interrupt: false,
             registers: [0; 16],
             cpsr: Psr::default(),
             spsr: [Psr::zeroed(); 5],
@@ -39,6 +41,10 @@ impl Cpu {
 
     #[inline]
     pub fn step(&mut self, mmio: &mut impl Bus) {
+        if self.waiting_for_interrupt {
+            return;
+        }
+        
         let instruction = self.fetch_instruction(mmio);
         if let Some((addr, instruction)) = self.pipeline.advance(self.pc(), instruction) {
             self.execute(mmio, addr, instruction);
@@ -55,6 +61,17 @@ impl Cpu {
         let [decode, fetch] = self.pipeline.pending();
         let next_address = decode.or(fetch).map_or(self.pc(), |(address, _)| address);
         self.enter_exception(Mode::Irq, 0x18, next_address.wrapping_add(4));
+    }
+
+    pub(crate) fn update_irq(&mut self, pending: bool) {
+        if !pending {
+            return;
+        }
+
+        self.waiting_for_interrupt = false;
+        if !self.cpsr.i() {
+            self.take_irq();
+        }
     }
 
     pub(crate) fn flush_pipeline(&mut self) {

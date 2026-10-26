@@ -1,4 +1,5 @@
 mod aes;
+mod bootmii;
 mod bus;
 mod internal_memory;
 mod memory_controller;
@@ -9,6 +10,7 @@ mod sha;
 mod skip;
 
 use crate::dvd::DvdInterface;
+use crate::flipper::exi::ExternalInterface;
 use crate::hollywood::ipc::Ipc;
 use crate::hollywood::irq::Irq;
 use crate::hollywood::starlet::arm::Cpu;
@@ -20,7 +22,7 @@ use std::fmt;
 
 static BOOT0: &[u8] = include_bytes!("../../../../../private/boot0.bin");
 static OTP: &[u8; 128] = include_bytes!("../../../../../private/otp.bin");
-const NAND_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../private/nand.nand");
+const NAND_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../private/nand.bin");
 const NAND_KEY_OFFSET: usize = 0x58;
 const NAND_KEY_SIZE: usize = 16;
 
@@ -32,6 +34,7 @@ pub struct StarletLle {
     pub(super) bluetooth: modules::Bluetooth,
     hw: Hardware,
     pending_cycles: u64,
+    bootmii: Option<bootmii::BootMii>,
 }
 
 impl StarletLle {
@@ -48,7 +51,15 @@ impl StarletLle {
             bluetooth: modules::Bluetooth::new(wiimote_address),
             hw,
             pending_cycles: 0,
+            bootmii: None,
         }
+    }
+
+    pub(crate) fn with_bootmii(armboot: Vec<u8>, sd_card: Vec<u8>) -> Self {
+        let mut lle = Self::new();
+        lle.bootmii = Some(bootmii::BootMii::new(armboot));
+        lle.hw.sd_card.insert(sd_card);
+        lle
     }
 
     pub(crate) fn initialize(&mut self) {
@@ -72,6 +83,7 @@ impl StarletLle {
         ipc: &mut Ipc,
         irq: &mut Irq,
         di: &mut DvdInterface,
+        exi: &mut ExternalInterface,
         broadway_cycles: u64,
     ) {
         self.pending_cycles += broadway_cycles;
@@ -83,6 +95,7 @@ impl StarletLle {
             mmio,
             ipc,
             irq,
+            exi,
         };
 
         bus.hw.update_ipc_interrupt(bus.ipc);
@@ -97,14 +110,16 @@ impl StarletLle {
 
         let mut remaining = steps;
         while remaining != 0 {
-            if !self.cpu.cpsr.i() && bus.hw.irq_pending() {
-                self.cpu.take_irq();
-            }
+            self.cpu.update_irq(bus.hw.irq_pending());
 
-            let skipped = skip::firmware_loop(&mut self.cpu, &mut bus, remaining);
-            if skipped != 0 {
-                remaining -= skipped;
-                continue;
+            if let Some(bootmii) = &mut self.bootmii {
+                bootmii.dispatch(&mut self.cpu, &mut bus);
+            } else {
+                let skipped = skip::firmware_loop(&mut self.cpu, &mut bus, remaining);
+                if skipped != 0 {
+                    remaining -= skipped;
+                    continue;
+                }
             }
 
             if let [Some((address, word)), _] = self.cpu.pipeline.pending() {
@@ -118,14 +133,19 @@ impl StarletLle {
                 );
             }
 
-            self.bluetooth.dispatch(&mut self.cpu, bus.mmio);
-            if let Some(entry) = bus.hw.disc_interface.entry(&self.cpu) {
-                let request = self.cpu.translate(&mut bus, self.cpu.registers[0]);
-                bus.hw
-                    .disc_interface
-                    .dispatch(&mut self.cpu, bus.mmio, di, entry, request);
+            if self.bootmii.is_none() {
+                self.bluetooth.dispatch(&mut self.cpu, bus.mmio);
+
+                if let Some(entry) = bus.hw.disc_interface.entry(&self.cpu) {
+                    let request = self.cpu.translate(&mut bus, self.cpu.registers[0]);
+                    bus.hw
+                        .disc_interface
+                        .dispatch(&mut self.cpu, bus.mmio, di, entry, request);
+                }
+
+                bus.hw.sdio.dispatch(&mut self.cpu);
             }
-            bus.hw.sdio.dispatch(&mut self.cpu);
+
             self.cpu.step(&mut bus);
             remaining -= 1;
             bus.hw.tick();

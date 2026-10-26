@@ -44,17 +44,18 @@ const IOS_BOOT_SLICE_CYCLES: u64 = 4096;
 const IOS_BOOT_TIMEOUT_CYCLES: u64 = crate::scheduler::cpu_clock(WII) * 10;
 
 impl Wii {
-    pub fn boot_system_menu() -> Self {
-        let mut emu = Self::with_starlet(IPL_RESET_VECTOR, true);
-        emu.gekko.msr.set_ip(true);
+    pub fn boot_bootmii(armboot: Vec<u8>, sd_card: Vec<u8>) -> Self {
+        let mut emu = Self::with_starlet(IPL_RESET_VECTOR, Some(StarletLle::with_bootmii(armboot, sd_card)));
+        Self::release_broadway(&mut emu, "BootMii did not release Broadway");
 
-        let code = Self::run_starlet_until(&mut emu, "IOS did not release Broadway for NAND boot", |emu| {
-            emu.starlet.take_broadway_boot()
-        });
-        let offset = ((IPL_RESET_VECTOR & PHYS_MASK) - IPL_BASE) as usize;
-        emu.mmio.ipl.resize(offset + code.len(), 0);
-        emu.mmio.ipl[offset..].copy_from_slice(&code);
+        emu
+    }
+
+    pub fn boot_system_menu() -> Self {
+        let mut emu = Self::with_starlet(IPL_RESET_VECTOR, Some(StarletLle::new()));
+        Self::release_broadway(&mut emu, "IOS did not release Broadway for NAND boot");
         tracing::info!("IOS released Broadway for NAND boot");
+
         emu
     }
 
@@ -63,20 +64,29 @@ impl Wii {
     }
 
     fn new_with_starlet_lle(entrypoint: u32, starlet_lle: bool) -> Self {
-        let mut emu = Self::with_starlet(entrypoint, starlet_lle);
+        let mut emu = Self::with_starlet(entrypoint, starlet_lle.then(StarletLle::new));
         if starlet_lle {
             Self::boot_ios(&mut emu);
         }
         emu
     }
 
-    fn with_starlet(entrypoint: u32, starlet_lle: bool) -> Self {
+    fn with_starlet(entrypoint: u32, lle: Option<StarletLle>) -> Self {
         let mut emu = Self::with_scheduler(entrypoint, Scheduler::new_wii());
-        if starlet_lle {
-            emu.starlet = Starlet::Lle(StarletLle::new());
+        if let Some(lle) = lle {
+            emu.starlet = Starlet::Lle(lle);
         }
         emu.starlet.initialize();
         emu
+    }
+
+    fn release_broadway(emu: &mut Wii, timeout: &str) {
+        emu.gekko.msr.set_ip(true);
+
+        let code = Self::run_starlet_until(emu, timeout, |emu| emu.starlet.take_broadway_boot());
+        let offset = ((IPL_RESET_VECTOR & PHYS_MASK) - IPL_BASE) as usize;
+        emu.mmio.ipl.resize(offset + code.len(), 0);
+        emu.mmio.ipl[offset..].copy_from_slice(&code);
     }
 
     fn run_starlet_until<T>(emu: &mut Wii, timeout: &str, mut poll: impl FnMut(&mut Wii) -> Option<T>) -> T {

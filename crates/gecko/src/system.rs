@@ -839,7 +839,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     pub fn apply_host_input(&mut self, input: &HostInput) {
         match input {
-            HostInput::Gc(pad) if SYSTEM == GC => {
+            HostInput::Gc(pad) => {
                 self.si.pad_state[0] = *pad;
             }
             HostInput::Wii {

@@ -12,6 +12,7 @@ use crate::gekko::jit::block::{BlockSpec, TermKind};
 use crate::gekko::jit::idle::{self, IdleClass};
 use crate::gekko::jit::{BlockEntry, ExternFuncs, abi};
 use crate::gekko::spr::Spr;
+use crate::mmio::constants::UNCACHED_ALIAS;
 use crate::system::SystemId;
 
 mod gqr;
@@ -4863,6 +4864,9 @@ pub(crate) fn emit_store_at_ea<const SYSTEM: SystemId>(
     update: bool,
 ) {
     let val32 = gpr_load::<SYSTEM>(builder, ctx_ptr, rs);
+    let uncached_merge =
+        matches!(size, MemSize::U8).then(|| emit_uncached_store_branch(builder, ctx_ptr, ea, val32, slow));
+
     let (host_ptr, host_addr) = emit_host_lookup::<SYSTEM>(builder, ctx_ptr, ea);
     emit_fastmem_store::<SYSTEM>(
         builder,
@@ -4876,9 +4880,43 @@ pub(crate) fn emit_store_at_ea<const SYSTEM: SystemId>(
         cause_smc_write,
     );
 
+    if let Some(merge) = uncached_merge {
+        builder.ins().jump(merge, &[]);
+        builder.switch_to_block(merge);
+        builder.seal_block(merge);
+    }
+
     if update {
         gpr_store::<SYSTEM>(builder, ctx_ptr, ra, ea);
     }
+}
+
+fn emit_uncached_store_branch(
+    builder: &mut FunctionBuilder,
+    ctx_ptr: Value,
+    ea: Value,
+    value: Value,
+    slow: FuncRef,
+) -> Block {
+    let alias = i64::from(UNCACHED_ALIAS);
+    let region = builder.ins().band_imm(ea, alias);
+    let uncached = builder.ins().icmp_imm(IntCC::Equal, region, alias);
+
+    let slow_block = builder.create_block();
+    let fast_block = builder.create_block();
+    let merge = builder.create_block();
+    builder.set_cold_block(slow_block);
+    builder.ins().brif(uncached, slow_block, &[], fast_block, &[]);
+
+    builder.switch_to_block(slow_block);
+    builder.seal_block(slow_block);
+    builder.ins().call(slow, &[ctx_ptr, ea, value]);
+    builder.ins().jump(merge, &[]);
+
+    builder.switch_to_block(fast_block);
+    builder.seal_block(fast_block);
+
+    merge
 }
 
 pub(crate) fn emit_fastmem_store<const SYSTEM: SystemId>(

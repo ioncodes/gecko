@@ -1,11 +1,13 @@
 #[cfg(feature = "hooks")]
 use crate::hooks::HookFlags;
 use crate::mmio::constants::{
-    AI_BASE, AI_END, CP_BASE, CP_END, DI_BASE, DI_END, DSP_BASE, DSP_END, EFB_DEPTH_BASE, EFB_DEPTH_END, EXI_BASE,
-    EXI_END, GX_FIFO_BASE, GX_FIFO_END, HOLLYWOOD_COMPAT_BASE, HOLLYWOOD_COMPAT_END, HOLLYWOOD_GPIO_ARM_BASE,
-    HOLLYWOOD_GPIO_ARM_END, HOLLYWOOD_GPIO_PPC_BASE, HOLLYWOOD_GPIO_PPC_END, HOLLYWOOD_IRQ_BASE, HOLLYWOOD_IRQ_END,
+    AI_BASE, AI_END, CP_BASE, CP_END, DI_BASE, DI_END, DSP_BASE, DSP_END, EFB_DEPTH_BASE, EFB_DEPTH_END,
+    EXI_ALIAS_BASE, EXI_ALIAS_END, EXI_BASE, EXI_END, GX_FIFO_BASE, GX_FIFO_END, HOLLYWOOD_COMPAT_BASE,
+    HOLLYWOOD_COMPAT_END, HOLLYWOOD_GPIO_ARM_BASE, HOLLYWOOD_GPIO_ARM_END, HOLLYWOOD_GPIO_PPC_BASE,
+    HOLLYWOOD_GPIO_PPC_END, HOLLYWOOD_IRQ_ALIAS_BASE, HOLLYWOOD_IRQ_ALIAS_END, HOLLYWOOD_IRQ_BASE, HOLLYWOOD_IRQ_END,
     HOLLYWOOD_PLL_AI_BASE, HOLLYWOOD_PLL_AI_END, HW_HOLLYWOOD_BASE, HW_HOLLYWOOD_END, HW_REG_BASE, HW_REG_END,
-    IPC_BASE, IPC_END, MI_BASE, MI_END, PE_BASE, PE_END, PI_BASE, PI_END, RAM_END, SI_BASE, SI_END, VI_BASE, VI_END,
+    IPC_ALIAS_BASE, IPC_ALIAS_END, IPC_BASE, IPC_END, MEM2_BASE, MEM2_END, MI_BASE, MI_END, PE_BASE, PE_END, PI_BASE,
+    PI_END, RAM_END, SI_BASE, SI_END, UNCACHED_ALIAS, VI_BASE, VI_END,
 };
 use crate::system::{System, SystemId, WII};
 
@@ -170,10 +172,16 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     /// Simply route these back.
     #[inline(always)]
     fn reroute_hollywood_mirrors(phys: u32) -> u32 {
-        if SYSTEM == WII && matches!(phys, 0x0D00_6000..=0x0D00_6FFF) {
-            phys - 0x0100_0000
-        } else {
-            phys
+        if SYSTEM != WII {
+            return phys;
+        }
+
+        match phys {
+            IPC_ALIAS_BASE..=IPC_ALIAS_END => phys - IPC_ALIAS_BASE + IPC_BASE,
+            HOLLYWOOD_IRQ_ALIAS_BASE..=HOLLYWOOD_IRQ_ALIAS_END => phys - HOLLYWOOD_IRQ_ALIAS_BASE + HOLLYWOOD_IRQ_BASE,
+            EXI_ALIAS_BASE..=EXI_ALIAS_END => phys - EXI_ALIAS_BASE + EXI_BASE,
+            0x0D00_6000..=0x0D00_6FFF => phys - 0x0100_0000,
+            _ => phys,
         }
     }
 
@@ -219,6 +227,34 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     }
 
     // Write fast path for RAM access
+
+    #[inline(always)]
+    pub(crate) fn store_byte(&mut self, addr: u32, value: u32) {
+        if addr & UNCACHED_ALIAS == UNCACHED_ALIAS {
+            let phys = self.translate_addr(addr);
+            if phys <= RAM_END || (SYSTEM == WII && (MEM2_BASE..=MEM2_END).contains(&phys)) {
+                self.store_uncached_byte(phys, value);
+                return;
+            }
+        }
+
+        self.write_u8(addr, value as u8);
+    }
+
+    fn store_uncached_byte(&mut self, phys: u32, value: u32) {
+        const WORD_BYTES: u32 = size_of::<u32>() as u32;
+        const BUS_BYTES: u32 = size_of::<u64>() as u32;
+
+        let base = phys & !(BUS_BYTES - 1);
+        let word = value.rotate_right((phys % WORD_BYTES + 1) * u8::BITS);
+
+        self.sync_deferred_efb_writeback(base, BUS_BYTES as usize);
+        self.mmio.phys_write_u32(base, word);
+        self.mmio.phys_write_u32(base + WORD_BYTES, word);
+
+        #[cfg(feature = "jit")]
+        self.mmio.queue_icbi_for_range(base, BUS_BYTES);
+    }
 
     #[inline(always)]
     pub fn write_u8(&mut self, addr: u32, val: u8) {

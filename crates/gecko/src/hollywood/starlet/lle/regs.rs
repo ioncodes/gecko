@@ -10,6 +10,8 @@ pub(super) const USB0_BASE: u32 = 0x0D05_0000;
 pub(super) const USB0_END: u32 = USB0_BASE + PERIPHERAL_SIZE - 1;
 pub(super) const USB1_BASE: u32 = 0x0D06_0000;
 pub(super) const USB1_END: u32 = USB1_BASE + PERIPHERAL_SIZE - 1;
+pub(super) const SD_CARD_BASE: u32 = 0x0D07_0000;
+pub(super) const SD_CARD_END: u32 = SD_CARD_BASE + PERIPHERAL_SIZE - 1;
 pub(super) const SDIO_BASE: u32 = 0x0D08_0000;
 pub(super) const SDIO_END: u32 = SDIO_BASE + PERIPHERAL_SIZE - 1;
 const PERIPHERAL_SIZE: u32 = 0x100;
@@ -102,6 +104,8 @@ pub(super) struct ArmInterrupts {
     pub aes: bool,
     #[bits(3)]
     pub sha: bool,
+    #[bits(7)]
+    pub sd_card: bool,
     #[bits(18)]
     pub disc_interface: bool,
     #[bits(31)]

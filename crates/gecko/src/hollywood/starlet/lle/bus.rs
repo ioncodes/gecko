@@ -3,23 +3,26 @@ use std::collections::BTreeMap;
 use super::aes::Aes;
 use super::internal_memory::{InternalMemory, Mapping};
 use super::memory_controller::{self, MemoryController};
-use super::modules::{DiscInterface, Sdio, Usb};
+use super::modules::{DiscInterface, SdCard, Sdio, Usb};
 use super::nand::Nand;
 use super::regs::{
     AES_BASE, AES_END, ArmInterrupts, Boot0, DI_COVER, DI_STATUS, DI_TRANSFER_END, DI_TRANSFER_START, DiFlags,
     EXI_BOOT_BASE, EXI_BOOT_END, EXI_BOOT_SIZE, EfuseAddr, ExiControl, Gpio1Out, HW_ALARM, HW_ARMIRQFLAG,
     HW_ARMIRQMASK, HW_BASE, HW_BOOT0, HW_DIFLAGS, HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_EXICTRL, HW_GPIO1OUT,
     HW_IPC_ARMCTRL, HW_IPC_ARMMSG, HW_IPC_PPCCTRL, HW_IPC_PPCMSG, HW_PPCIRQFLAG, HW_PPCIRQMASK, HW_RESETS, HW_SIZE,
-    HW_SPARE0, HW_SRNPROT, HW_TIMER, HW_USB_RESET, NAND_BASE, NAND_END, Resets, SDIO_BASE, SDIO_END, SHA_BASE, SHA_END,
-    Spare0, SramProtection, USB_RESET_ALL, USB0_BASE, USB0_END, USB1_BASE, USB1_END,
+    HW_SPARE0, HW_SRNPROT, HW_TIMER, HW_USB_RESET, NAND_BASE, NAND_END, Resets, SD_CARD_BASE, SD_CARD_END, SDIO_BASE,
+    SDIO_END, SHA_BASE, SHA_END, Spare0, SramProtection, USB_RESET_ALL, USB0_BASE, USB0_END, USB1_BASE, USB1_END,
 };
 use super::sha::Sha;
+use crate::flipper::exi::ExternalInterface;
 use crate::hollywood::ipc::Ipc;
 use crate::hollywood::irq::Irq;
 use crate::hollywood::regs::{ArmCtrl, ArmMsg, Cause, Mask, PpcCtrl, PpcMsg};
 use crate::hollywood::starlet::arm;
 use crate::mmio::Mmio;
-use crate::mmio::constants::{MEM2_BASE, MEM2_END, RAM_BASE as MEM1_BASE, RAM_END as MEM1_END};
+use crate::mmio::constants::{
+    EXI_ALIAS_BASE, EXI_ALIAS_END, MEM2_BASE, MEM2_END, RAM_BASE as MEM1_BASE, RAM_END as MEM1_END,
+};
 use crate::mmio::traits::read_be_subword;
 use crate::system::SystemId;
 
@@ -41,6 +44,7 @@ pub(super) struct Hardware {
     usb: [Usb; 2],
     pub(super) usb_reset_pending: bool,
     pub(super) sdio: Sdio,
+    pub(super) sd_card: SdCard,
     pub(super) disc_interface: DiscInterface,
 
     steps: u64,
@@ -68,6 +72,7 @@ impl Hardware {
             usb: Default::default(),
             usb_reset_pending: false,
             sdio: Sdio::default(),
+            sd_card: SdCard::default(),
             disc_interface: DiscInterface::default(),
 
             steps: 0,
@@ -79,6 +84,10 @@ impl Hardware {
     #[inline(always)]
     pub(super) fn tick(&mut self) {
         self.steps += 1;
+
+        if self.sd_card.irq_pending() {
+            self.interrupt_status.set_sd_card(true);
+        }
 
         if self.steps.is_multiple_of(TIMER_DIVIDER) && self.timer() == self.reg(HW_ALARM) {
             self.interrupt_status.set_timer(true);
@@ -289,6 +298,7 @@ impl<const SYSTEM: SystemId> Memory<'_, SYSTEM> {
 }
 
 pub(super) struct Bus<'a, const SYSTEM: SystemId> {
+    pub(super) exi: &'a mut ExternalInterface,
     pub(super) hw: &'a mut Hardware,
     pub(super) mmio: &'a mut Mmio<SYSTEM>,
     pub(super) ipc: &'a mut Ipc,
@@ -366,6 +376,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
 
         let aligned = address & !3;
         let word = match aligned {
+            EXI_ALIAS_BASE..=EXI_ALIAS_END => self.exi.read_starlet(aligned - EXI_ALIAS_BASE),
             DI_STATUS => self.hw.disc_interface.read_status(),
             DI_TRANSFER_START..=DI_TRANSFER_END => self.hw.disc_interface.read_transfer(aligned - DI_STATUS),
             DI_COVER => self.hw.disc_interface.read_cover(),
@@ -376,6 +387,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
             USB0_BASE..=USB0_END => self.hw.usb[0].read(aligned - USB0_BASE),
             USB1_BASE..=USB1_END => self.hw.usb[1].read(aligned - USB1_BASE),
             SDIO_BASE..=SDIO_END => self.hw.sdio.read(aligned - SDIO_BASE),
+            SD_CARD_BASE..=SD_CARD_END => self.hw.sd_card.read(aligned - SD_CARD_BASE),
             NAND_BASE..=NAND_END => self.hw.nand.read(aligned - NAND_BASE),
             AES_BASE..=AES_END => self.hw.aes.read(aligned - AES_BASE),
             SHA_BASE..=SHA_END => self.hw.sha.read(aligned - SHA_BASE),
@@ -410,6 +422,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
             sha,
             usb,
             sdio,
+            sd_card,
             interrupt_status,
             ..
         } = &mut *self.hw;
@@ -421,6 +434,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
         };
 
         match address {
+            EXI_ALIAS_BASE..=EXI_ALIAS_END => self.exi.write_starlet::<SYSTEM>(address - EXI_ALIAS_BASE, value),
             DI_STATUS => {
                 self.hw.disc_interface.write_status(value);
                 self.hw.update_disc_interrupt();
@@ -437,6 +451,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
             USB0_BASE..=USB0_END => usb[0].write(address - USB0_BASE, value),
             USB1_BASE..=USB1_END => usb[1].write(address - USB1_BASE, value),
             SDIO_BASE..=SDIO_END => sdio.write(address - SDIO_BASE, value),
+            SD_CARD_BASE..=SD_CARD_END => sd_card.write(address - SD_CARD_BASE, value, &mut memory),
             NAND_BASE..=NAND_END => nand.write(address - NAND_BASE, value, &mut memory, interrupt_status),
             AES_BASE..=AES_END => aes.write(address - AES_BASE, value, &mut memory, interrupt_status),
             SHA_BASE..=SHA_END => sha.write(address - SHA_BASE, value, &mut memory, interrupt_status),

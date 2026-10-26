@@ -256,7 +256,7 @@ impl DiscInterface {
             self.control.raw()
         );
         assert_eq!(self.dma_length, self.commands[2]);
-        
+
         if let Some(disc) = &dvd.dvd {
             let position = match command {
                 Some(Command::ReadSectorData) => (self.commands[1] as usize) << 2,
@@ -269,7 +269,7 @@ impl DiscInterface {
 
             #[cfg(feature = "jit")]
             mmio.queue_icbi_for_range(self.dma_address, self.dma_length);
-            
+
             self.dma_address += self.dma_length;
             self.dma_length = 0;
             self.status.set_transfer_complete(true);

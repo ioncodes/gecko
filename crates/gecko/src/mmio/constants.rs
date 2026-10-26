@@ -1,6 +1,7 @@
 pub const RAM_BASE: u32 = 0x0000_0000;
 pub const RAM_END: u32 = 0x017F_FFFF;
 pub const RAM_SIZE: usize = 0x0180_0000; // 24 MB
+pub(crate) const UNCACHED_ALIAS: u32 = 0xC000_0000;
 
 pub const EFB_BASE: u32 = 0x0800_0000;
 pub const EFB_END: u32 = 0x081F_FFFF;
@@ -40,6 +41,8 @@ pub const SI_END: u32 = 0x0C00_67FF;
 
 pub const EXI_BASE: u32 = 0x0C00_6800;
 pub const EXI_END: u32 = 0x0C00_6BFF;
+pub const EXI_ALIAS_BASE: u32 = 0x0D80_6800;
+pub const EXI_ALIAS_END: u32 = 0x0D80_683B;
 
 pub const AI_BASE: u32 = 0x0C00_6C00;
 pub const AI_END: u32 = 0x0C00_6FFF;
@@ -69,10 +72,14 @@ pub const HW_HOLLYWOOD_END: u32 = 0x0D80_FFFF;
 // [Wii] IPC registers (HW_IPC_PPCMSG / PPCCTRL / ARMMSG)
 pub const IPC_BASE: u32 = 0x0D00_0000;
 pub const IPC_END: u32 = 0x0D00_000F;
+pub const IPC_ALIAS_BASE: u32 = 0x0D80_0000;
+pub const IPC_ALIAS_END: u32 = IPC_ALIAS_BASE + (IPC_END - IPC_BASE);
 
 // [Wii] Hollywood interrupt controller
 pub const HOLLYWOOD_IRQ_BASE: u32 = 0x0D00_0030;
 pub const HOLLYWOOD_IRQ_END: u32 = 0x0D00_003F;
+pub const HOLLYWOOD_IRQ_ALIAS_BASE: u32 = 0x0D80_0030;
+pub const HOLLYWOOD_IRQ_ALIAS_END: u32 = 0x0D80_0037;
 
 // [Wii] PPC-side mirror of the Hollywood GPIO controller (8 x 32-bit regs)
 pub const HOLLYWOOD_GPIO_PPC_BASE: u32 = 0x0D80_00C0;

@@ -1,6 +1,6 @@
 use super::decoder::{arm, registers, thumb};
 use super::shift::Shift;
-use super::{Bus, Cpu, Mode, multiply};
+use super::{Bus, Cpu, Mode, cp15, multiply};
 
 const ARM_SEMIHOSTING: u32 = 0x12_3456;
 const THUMB_SEMIHOSTING: u8 = 0xAB;
@@ -165,6 +165,11 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         }
 
         let value = self.cpu.registers[inst.rd() as usize];
+
+        if (inst.opc1(), inst.crn(), inst.crm(), inst.opc2()) == cp15::WAIT_FOR_INTERRUPT {
+            self.cpu.waiting_for_interrupt = true;
+            return;
+        }
 
         if !self
             .cpu

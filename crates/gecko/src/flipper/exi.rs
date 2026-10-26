@@ -4,9 +4,11 @@ pub mod memcard;
 pub mod regs;
 
 use crate::flipper::exi::regs::TransferType;
+use crate::mmio::traits::MmioRegister;
 use crate::system::{System, SystemId};
 
 const DEVICE_STATE_CAPACITY: usize = 256;
+const BROADWAY_BASE: u32 = regs::Channel0Status::ADDR;
 
 pub struct ExternalInterface {
     // Channel 0
@@ -33,6 +35,71 @@ pub struct ExternalInterface {
 }
 
 impl ExternalInterface {
+    pub(crate) fn read_starlet(&self, offset: u32) -> u32 {
+        match BROADWAY_BASE + offset {
+            regs::Channel1Control::ADDR => self.ch1_cr.raw(),
+            regs::Channel1Data::ADDR => self.ch1_data.raw(),
+            _ => unimplemented!("Starlet EXI read at offset {offset:#04X}"),
+        }
+    }
+
+    pub(crate) fn write_starlet<const SYSTEM: SystemId>(&mut self, offset: u32, value: u32) {
+        match BROADWAY_BASE + offset {
+            regs::Channel0Status::ADDR => {
+                let value = regs::Channel0Status::from_raw(value);
+                regs::write_csr(&mut self.ch0_csr, value);
+                self.select_immediate_device::<0>(value.chip_select());
+            }
+            regs::Channel1Status::ADDR => {
+                let value = regs::Channel1Status::from_raw(value);
+                regs::write_csr(&mut self.ch1_csr, value);
+                self.select_immediate_device::<1>(value.chip_select());
+            }
+            regs::Channel2Status::ADDR => {
+                let value = regs::Channel2Status::from_raw(value);
+                regs::write_csr(&mut self.ch2_csr, value);
+                self.select_immediate_device::<2>(value.chip_select());
+            }
+            regs::Channel1Data::ADDR => self.ch1_data = regs::Channel1Data::from_raw(value),
+            regs::Channel1Control::ADDR => {
+                let value = regs::Channel1Control::from_raw(value);
+                let was_started = self.ch1_cr.transfer_start();
+                self.ch1_cr = value;
+
+                if value.transfer_start() && !was_started {
+                    assert!(!value.dma_mode(), "Starlet EXI DMA at offset {offset:#04X}");
+                    self.start_immediate_transfer::<1, SYSTEM>();
+                }
+            }
+            _ => unimplemented!("Starlet EXI write at offset {offset:#04X} = {value:#010X}"),
+        }
+    }
+
+    fn select_immediate_device<const CHANNEL: usize>(&mut self, chip_select: u8) {
+        assert!(
+            self.select_device::<CHANNEL>(chip_select).is_none(),
+            "Starlet EXI delayed command on channel {CHANNEL}"
+        );
+    }
+
+    fn select_device<const CHANNEL: usize>(&mut self, new_cs: u8) -> Option<u64> {
+        let prev = self.prev_cs[CHANNEL];
+        self.prev_cs[CHANNEL] = new_cs;
+
+        if new_cs != prev {
+            if new_cs != 0 {
+                if let Some(slot) = Self::cs_to_slot(new_cs)
+                    && let Some(device) = &mut self.devices[CHANNEL][slot]
+                {
+                    device.on_select();
+                }
+            } else if let Some(slot) = Self::cs_to_slot(prev) {
+                return self.devices[CHANNEL][slot].as_mut().and_then(|d| d.on_deselect());
+            }
+        }
+        None
+    }
+
     pub fn new() -> Self {
         ExternalInterface {
             ch0_csr: regs::Channel0Status::from_raw(0),
@@ -253,24 +320,10 @@ pub fn refresh_interrupts<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
 
 #[inline(always)]
 pub fn on_chip_select_written<const CHANNEL: usize, const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, new_cs: u8) {
-    let prev = sys.exi.prev_cs[CHANNEL];
-
-    if new_cs != prev {
-        if new_cs != 0 {
-            if let Some(slot) = ExternalInterface::cs_to_slot(new_cs)
-                && let Some(device) = &mut sys.exi.devices[CHANNEL][slot]
-            {
-                device.on_select();
-            }
-        } else if let Some(slot) = ExternalInterface::cs_to_slot(prev)
-            && let Some(delay) = sys.exi.devices[CHANNEL][slot].as_mut().and_then(|d| d.on_deselect())
-        {
-            sys.scheduler
-                .schedule_in(delay, crate::scheduler::Handler::memcard_cmd_done(CHANNEL));
-        }
+    if let Some(delay) = sys.exi.select_device::<CHANNEL>(new_cs) {
+        sys.scheduler
+            .schedule_in(delay, crate::scheduler::Handler::memcard_cmd_done(CHANNEL));
     }
-
-    sys.exi.prev_cs[CHANNEL] = new_cs;
 }
 
 pub(crate) fn memcard_cmd_done<const CHANNEL: usize, const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {

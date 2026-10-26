@@ -63,6 +63,12 @@ pub enum UserEvent {
     after_help = "Repository: https://github.com/ioncodes/gecko"
 )]
 struct Args {
+    /// Boot BootMii's armboot.bin with a local SD card image.
+    #[arg(long, requires = "sd_card", conflicts_with_all = ["system_menu", "dol", "ipl", "dvd"])]
+    bootmii: Option<String>,
+    /// SD card image for BootMii.
+    #[arg(long, requires = "bootmii")]
+    sd_card: Option<String>,
     /// Boot the Wii System Menu from NAND using Starlet LLE. Allows --dvd.
     #[arg(long, conflicts_with_all = ["dol", "ipl"])]
     system_menu: bool,
@@ -272,7 +278,14 @@ fn main() {
     //   --ipl [+ --dvd] : GameCube real IPL boot (with_ipl)
     //   --dvd <path>    : autodetect Wii vs GC, HLE boot via apploader
     //   --system-menu [+ --dvd] or no boot input: Wii System Menu from NAND
-    if args.system_menu || (args.dol.is_none() && args.ipl.is_none() && args.dvd.is_none()) {
+    if let (Some(armboot), Some(sd_card)) = (&args.bootmii, &args.sd_card) {
+        let armboot = std::fs::read(armboot).expect("failed to read BootMii ARM image");
+        let sd_card = std::fs::read(sd_card).expect("failed to read SD card image");
+
+        let mut emulator = Wii::boot_bootmii(armboot, sd_card);
+        configure(&mut emulator, &args);
+        run(emulator, present_mode, &args, Some("BootMii".to_string()));
+    } else if args.system_menu || (args.dol.is_none() && args.ipl.is_none() && args.dvd.is_none()) {
         let mut emulator = Wii::boot_system_menu();
         if let Some(ref dvd_path) = args.dvd {
             emulator.insert_dvd(load_dvd(dvd_path));
@@ -334,6 +347,14 @@ fn load_dvd(path: &str) -> Box<dyn image::Dvd> {
     image::load_dvd(std::fs::read(path).expect("failed to read DVD"))
 }
 
+fn initial_input<const SYSTEM: SystemId>(args: &Args) -> HostInput {
+    if args.bootmii.is_some() {
+        HostInput::gc_connected()
+    } else {
+        HostInput::neutral_for(SYSTEM).with_wii_options(!args.no_nunchuk, args.sideways)
+    }
+}
+
 fn configure<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, args: &Args) {
     emulator.set_execution_mode(if args.interpreter {
         gecko::ExecutionMode::Interpreter
@@ -376,7 +397,7 @@ fn configure<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, args: &Args)
         }
     }
 
-    emulator.apply_host_input(&HostInput::neutral_for(SYSTEM).with_wii_options(!args.no_nunchuk, args.sideways));
+    emulator.apply_host_input(&initial_input::<SYSTEM>(args));
 
     #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
     {
@@ -452,9 +473,7 @@ fn run<const SYSTEM: SystemId>(
         let _ = std::fs::write(path, "wall_secs,fps,native_pct,vsyncs\n");
     }
 
-    let input = Arc::new(Mutex::new(
-        HostInput::neutral_for(SYSTEM).with_wii_options(!args.no_nunchuk, args.sideways),
-    ));
+    let input = Arc::new(Mutex::new(initial_input::<SYSTEM>(args)));
 
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap();
     let proxy = event_loop.create_proxy();
