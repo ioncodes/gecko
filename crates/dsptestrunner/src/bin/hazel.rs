@@ -4,8 +4,6 @@ use gecko::gamecube::GameCube;
 use gecko::hooks::{AddressFilter, BusAddressFilter, HookFilters, HookFlags, HookState, Host};
 use image::Dol;
 
-const DSP_IROM: &[u8] = include_bytes!("../../../../private/dsp_rom.bin");
-
 const STDOUT_ADDR: u32 = 0x0C00_7000;
 const FAIL_COUNT_ADDR: u32 = 0x0C00_7004;
 const PASS_COUNT_ADDR: u32 = 0x0C00_7008;
@@ -104,11 +102,16 @@ impl Host<{ gecko::system::GC }> for DspTestHarness {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).expect("Usage: hazel <path-to-dol>");
+    let mut args = std::env::args().skip(1);
+    let (Some(dol_path), Some(irom_path)) = (args.next(), args.next()) else {
+        panic!("Usage: hazel <path-to-dol> <path-to-dsp-irom>");
+    };
 
-    let dol = Dol::parse(std::fs::read(&path).expect("Failed to read DOL file"));
+    let dol = Dol::parse(std::fs::read(&dol_path).expect("Failed to read DOL file"));
+    let irom = std::fs::read(&irom_path).expect("Failed to read DSP IROM");
+
     let mut gamecube = GameCube::with_image(&dol);
-    gamecube.dsp.load_irom(DSP_IROM);
+    gamecube.dsp.load_irom(&irom);
 
     let state = Arc::new(Mutex::new(DspTestState {
         stdout_buf: String::new(),

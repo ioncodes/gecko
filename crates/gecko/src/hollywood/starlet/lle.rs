@@ -19,15 +19,75 @@ use crate::system::SystemId;
 use bus::{Bus, Hardware};
 pub(crate) use regs::EXI_BOOT_SIZE;
 use std::fmt;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 
-static BOOT0: &[u8] = include_bytes!("../../../../../private/boot0.bin");
-static OTP: &[u8; 128] = include_bytes!("../../../../../private/otp.bin");
-const NAND_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../private/nand.bin");
+const OTP_SIZE: usize = 128;
 const NAND_KEY_OFFSET: usize = 0x58;
 const NAND_KEY_SIZE: usize = 16;
 
 const RESET_VECTOR: u32 = 0xFFFF_0000;
 const BROADWAY_CYCLES_PER_STEP: u64 = 3;
+
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "clap", derive(clap::Args), group(id = "console_files"))]
+pub struct ConsoleFiles {
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long,
+            required = false,
+            requires = "otp",
+            requires = "nand",
+            help = "Starlet boot ROM for Starlet LLE"
+        )
+    )]
+    pub boot0: PathBuf,
+
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long,
+            required = false,
+            requires = "boot0",
+            requires = "nand",
+            help = "Console OTP dump for Starlet LLE"
+        )
+    )]
+    pub otp: PathBuf,
+
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long,
+            required = false,
+            requires = "boot0",
+            requires = "otp",
+            help = "NAND image for Starlet LLE"
+        )
+    )]
+    pub nand: PathBuf,
+}
+
+impl ConsoleFiles {
+    fn read_boot0(&self) -> Vec<u8> {
+        read(&self.boot0)
+    }
+
+    fn read_otp(&self) -> [u8; OTP_SIZE] {
+        read(&self.otp)
+            .try_into()
+            .unwrap_or_else(|otp: Vec<u8>| panic!("{} must be {OTP_SIZE} bytes, not {}", self.otp.display(), otp.len()))
+    }
+
+    fn open_nand(&self) -> File {
+        File::open(&self.nand).unwrap_or_else(|err| panic!("failed to open {}: {err}", self.nand.display()))
+    }
+}
+
+fn read(path: &Path) -> Vec<u8> {
+    std::fs::read(path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
+}
 
 pub struct StarletLle {
     cpu: Cpu,
@@ -38,10 +98,11 @@ pub struct StarletLle {
 }
 
 impl StarletLle {
-    pub fn new() -> Self {
-        let mut hw = Hardware::new(BOOT0, OTP, NAND_PATH);
+    pub fn new(files: &ConsoleFiles) -> Self {
+        let otp = files.read_otp();
+        let mut hw = Hardware::new(files.read_boot0(), &otp, files.open_nand());
 
-        let nand_key = OTP[NAND_KEY_OFFSET..].first_chunk::<NAND_KEY_SIZE>().unwrap();
+        let nand_key = otp[NAND_KEY_OFFSET..].first_chunk::<NAND_KEY_SIZE>().unwrap();
         let sysconf = hw.nand.read_sysconf(nand_key);
         let wiimote_address = super::hle::sysconf::paired_wiimote_address(&sysconf)
             .expect("NAND SYSCONF has no paired Wiimote for the Bluetooth bridge");
@@ -55,8 +116,8 @@ impl StarletLle {
         }
     }
 
-    pub(crate) fn with_bootmii(armboot: Vec<u8>, sd_card: Vec<u8>) -> Self {
-        let mut lle = Self::new();
+    pub(crate) fn with_bootmii(files: &ConsoleFiles, armboot: Vec<u8>, sd_card: Vec<u8>) -> Self {
+        let mut lle = Self::new(files);
         lle.bootmii = Some(bootmii::BootMii::new(armboot));
         lle.hw.sd_card.insert(sd_card);
         lle

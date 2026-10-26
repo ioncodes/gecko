@@ -8,7 +8,7 @@ scripting-mut-traps = ["gecko/hooks-mut-traps", "scripting/hooks-mut-traps"]
 renderdoc-capture = ["backend-wgpu/renderdoc-capture"]
 
 [dependencies]
-gecko = { path = "../gecko", features = ["hooks", "audio-wav-dump"] }
+gecko = { path = "../gecko", features = ["hooks", "audio-wav-dump", "clap"] }
 scripting = { path = "../scripting" }
 image = { path = "../image", features = ["symbols"] }
 dbglib = { path = "../dbglib" }

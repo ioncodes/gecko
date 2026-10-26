@@ -99,16 +99,16 @@ impl Mapping {
 }
 
 pub(super) struct InternalMemory {
-    boot_rom: &'static [u8],
+    boot_rom: Box<[u8]>,
     sram: Box<[u8]>,
 }
 
 impl InternalMemory {
-    pub(super) fn new(boot_rom: &'static [u8]) -> Self {
-        assert_eq!(boot_rom.len(), BOOT_ROM_SIZE);
+    pub(super) fn new(boot_rom: Vec<u8>) -> Self {
+        assert_eq!(boot_rom.len(), BOOT_ROM_SIZE, "boot0 must be {BOOT_ROM_SIZE} bytes");
 
         Self {
-            boot_rom,
+            boot_rom: boot_rom.into_boxed_slice(),
             sram: vec![0; SRAM_SIZE].into_boxed_slice(),
         }
     }
@@ -133,7 +133,7 @@ impl InternalMemory {
 
     fn backing(&self, backing: Backing) -> &[u8] {
         match backing {
-            Backing::Rom => self.boot_rom,
+            Backing::Rom => &self.boot_rom,
             Backing::Sram => &self.sram,
         }
     }

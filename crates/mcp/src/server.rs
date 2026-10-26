@@ -256,7 +256,7 @@ impl McpServer {
                 self.shared.device.clone(),
                 self.shared.queue.clone(),
                 self.shared.introspect.clone(),
-                self.shared.starlet_lle,
+                self.shared.starlet_lle.as_ref(),
             )
         }))
         .map_err(|_| McpError::internal_error("emulator boot panicked", None))?;

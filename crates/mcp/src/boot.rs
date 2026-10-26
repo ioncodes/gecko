@@ -63,7 +63,7 @@ pub fn boot(
     device: wgpu::Device,
     queue: wgpu::Queue,
     introspect: Arc<Mutex<Introspection>>,
-    starlet_lle: bool,
+    starlet_lle: Option<&gecko::ConsoleFiles>,
 ) -> BootResult {
     let dvd = image::load_dvd(disc_bytes);
 
@@ -78,7 +78,7 @@ pub fn boot(
 
     let backend = if dvd.header().is_wii() {
         Backend::Wii(finalize_wii(
-            Wii::apploader_hle(dvd).starlet_lle(starlet_lle).build(),
+            Wii::apploader_hle(dvd).starlet_lle(starlet_lle.cloned()).build(),
             dsp_rom,
             coef_rom,
             sink,
@@ -111,7 +111,7 @@ pub fn boot_dol(
     device: wgpu::Device,
     queue: wgpu::Queue,
     introspect: Arc<Mutex<Introspection>>,
-    starlet_lle: bool,
+    starlet_lle: Option<&gecko::ConsoleFiles>,
 ) -> BootResult {
     let dol = Dol::parse(dol_bytes);
     let sink = make_sink(gx, device, queue, introspect);

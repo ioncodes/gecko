@@ -20,7 +20,7 @@ hotpath-cpu = ["hotpath", "hotpath/hotpath-cpu"]
 hotpath-tui = ["hotpath", "hotpath/tui"]
 
 [dependencies]
-gecko = { path = "../gecko" }
+gecko = { path = "../gecko", features = ["clap"] }
 hostinput = { path = "../hostinput" }
 scripting = { path = "../scripting", optional = true }
 image = { path = "../image" }

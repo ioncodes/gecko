@@ -34,8 +34,8 @@ unsafe impl std::alloc::GlobalAlloc for DefaultMiMalloc {
 static GLOBAL: hotpath::CountingAllocator<DefaultMiMalloc> = hotpath::CountingAllocator::new();
 
 use backend_wgpu::sink::TargetAspect;
-use clap::Parser;
-use gecko::HostInput;
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
 #[cfg(feature = "audio-wav-dump")]
 use gecko::audio::WavAudioSink;
 use gecko::audio::{AudioSink, EmptyAudioSink, MultiplexAudioSink};
@@ -44,6 +44,7 @@ use gecko::gamecube::GameCube;
 use gecko::hollywood::starlet::hle::usb as wiimote;
 use gecko::system::{self, System, SystemId};
 use gecko::wii::Wii;
+use gecko::{ConsoleFiles, HostInput};
 use image::Dol;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -64,20 +65,29 @@ pub enum UserEvent {
 )]
 struct Args {
     /// Boot BootMii's armboot.bin with a local SD card image.
-    #[arg(long, requires = "sd_card", conflicts_with_all = ["system_menu", "dol", "ipl", "dvd"])]
+    #[arg(
+        long,
+        requires = "sd_card",
+        requires = "console_files",
+        conflicts_with_all = ["system_menu", "dol", "ipl", "dvd"]
+    )]
     bootmii: Option<String>,
     /// SD card image for BootMii.
     #[arg(long, requires = "bootmii")]
     sd_card: Option<String>,
     /// Boot the Wii System Menu from NAND using Starlet LLE. Allows --dvd.
-    #[arg(long, conflicts_with_all = ["dol", "ipl"])]
+    #[arg(long, requires = "console_files", conflicts_with_all = ["dol", "ipl"])]
     system_menu: bool,
     #[arg(
         long,
         default_value_t = false,
-        help = "Use Starlet LLE instead of HLE (not implemented yet)"
+        requires = "console_files",
+        help = "Use Starlet LLE instead of HLE"
     )]
     starlet_lle: bool,
+
+    #[command(flatten)]
+    console: Option<ConsoleFiles>,
 
     /// Path to the DOL file (GameCube homebrew by default)
     #[arg(long)]
@@ -282,11 +292,11 @@ fn main() {
         let armboot = std::fs::read(armboot).expect("failed to read BootMii ARM image");
         let sd_card = std::fs::read(sd_card).expect("failed to read SD card image");
 
-        let mut emulator = Wii::boot_bootmii(armboot, sd_card);
+        let mut emulator = Wii::boot_bootmii(args.required_console(), armboot, sd_card);
         configure(&mut emulator, &args);
         run(emulator, present_mode, &args, Some("BootMii".to_string()));
     } else if args.system_menu || (args.dol.is_none() && args.ipl.is_none() && args.dvd.is_none()) {
-        let mut emulator = Wii::boot_system_menu();
+        let mut emulator = Wii::boot_system_menu(args.required_console());
         if let Some(ref dvd_path) = args.dvd {
             emulator.insert_dvd(load_dvd(dvd_path));
         }
@@ -297,7 +307,7 @@ fn main() {
         let game_id = gecko::jit::cache::dol_cache_id(&data);
         let dol = Dol::parse(data);
         if args.wii {
-            let mut emulator = Wii::with_image_and_starlet_lle(&dol, args.starlet_lle);
+            let mut emulator = Wii::with_image_and_starlet_lle(&dol, args.starlet_lle_console());
             configure(&mut emulator, &args);
             run(emulator, present_mode, &args, Some(game_id));
         } else {
@@ -323,7 +333,7 @@ fn main() {
         let game_id = dvd.header().game_id();
         if dvd.header().is_wii() {
             tracing::info!("Detected Wii disc, booting via apploader HLE");
-            let builder = Wii::apploader_hle(dvd).starlet_lle(args.starlet_lle);
+            let builder = Wii::apploader_hle(dvd).starlet_lle(args.starlet_lle_console().cloned());
             #[cfg(feature = "scripting")]
             let builder = if let Some(ref path) = args.script {
                 let host = scripting::LuaHost::from_file(path).expect("failed to load script");
@@ -340,6 +350,23 @@ fn main() {
             configure(&mut emulator, &args);
             run(emulator, present_mode, &args, Some(game_id));
         }
+    }
+}
+
+impl Args {
+    fn required_console(&self) -> &ConsoleFiles {
+        self.console.as_ref().unwrap_or_else(|| {
+            Self::command()
+                .error(
+                    ErrorKind::MissingRequiredArgument,
+                    "Starlet LLE requires --boot0, --otp and --nand",
+                )
+                .exit()
+        })
+    }
+
+    fn starlet_lle_console(&self) -> Option<&ConsoleFiles> {
+        self.console.as_ref().filter(|_| self.starlet_lle)
     }
 }
 

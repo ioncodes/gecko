@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use backend_wgpu::capture;
+use gecko::ConsoleFiles;
 use iced::keyboard::key::Code;
 use iced::theme::Mode;
 use iced::widget::{Stack, button, column, container, row, scrollable, stack, text};
@@ -146,7 +147,7 @@ pub struct App {
     config: Config,
     cli_gcn_override: Option<PathBuf>,
     cli_wii_override: Option<PathBuf>,
-    starlet_lle: bool,
+    starlet_lle: Option<ConsoleFiles>,
     games: Vec<Game>,
     search: String,
     search_lc: String,
@@ -170,7 +171,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn boot(cli_gcn: Option<PathBuf>, cli_wii: Option<PathBuf>, starlet_lle: bool) -> (Self, Task<Message>) {
+    pub fn boot(
+        cli_gcn: Option<PathBuf>,
+        cli_wii: Option<PathBuf>,
+        starlet_lle: Option<ConsoleFiles>,
+    ) -> (Self, Task<Message>) {
         let config_path = config::config_path();
         let config = config::load(&config_path);
         let setup = Setup::new(&config, cli_gcn.clone(), cli_wii.clone());
@@ -1145,7 +1150,7 @@ impl App {
     }
 
     fn launch_game(&self, game: Game) -> Task<Message> {
-        let state = PlayerState::new(&game, &self.config, self.starlet_lle);
+        let state = PlayerState::new(&game, &self.config, self.starlet_lle.clone());
         let (_, open) = window::open(window::Settings {
             size: iced::Size::new(960.0, 720.0),
             ..window::Settings::default()

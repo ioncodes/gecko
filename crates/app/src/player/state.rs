@@ -9,7 +9,7 @@ use gecko::fps::{self, FpsShared};
 use gecko::gamecube::GameCube;
 use gecko::hollywood::starlet::hle::usb;
 use gecko::wii::Wii;
-use gecko::{HostInput, system};
+use gecko::{ConsoleFiles, HostInput, system};
 use iced::keyboard::key::{Code, Physical};
 use iced::mouse::Button as MouseButton;
 
@@ -19,7 +19,7 @@ use crate::keybinds::{Hotkey, Keymap};
 use crate::player::{audio, emu_thread, input};
 
 struct BootParams {
-    starlet_lle: bool,
+    starlet_lle: Option<ConsoleFiles>,
     disc_path: PathBuf,
     format: Format,
     dsp_path: Option<PathBuf>,
@@ -72,7 +72,7 @@ impl std::fmt::Debug for PlayerState {
 }
 
 impl PlayerState {
-    pub fn new(game: &Game, config: &Config, starlet_lle: bool) -> Arc<Self> {
+    pub fn new(game: &Game, config: &Config, starlet_lle: Option<ConsoleFiles>) -> Arc<Self> {
         let aspect = config.aspect.target(game.platform);
         let neutral = match game.platform {
             Platform::Wii => HostInput::wii_neutral().with_wii_options(
@@ -339,7 +339,7 @@ fn player_thread(
         let dol = image::Dol::parse(data);
         match state.platform {
             Platform::Wii => {
-                let emu = Wii::with_image_and_starlet_lle(&dol, params.starlet_lle);
+                let emu = Wii::with_image_and_starlet_lle(&dol, params.starlet_lle.as_ref());
                 self::finish_boot(state, params, renderer, sink, emu, game_id)
             }
             Platform::Gcn => self::finish_boot(state, params, renderer, sink, GameCube::with_image(&dol), game_id),
@@ -352,7 +352,7 @@ fn player_thread(
 
     match state.platform {
         Platform::Wii => {
-            let emu = Wii::apploader_hle(dvd).starlet_lle(params.starlet_lle).build();
+            let emu = Wii::apploader_hle(dvd).starlet_lle(params.starlet_lle.clone()).build();
             self::finish_boot(state, params, renderer, sink, emu, game_id)
         }
         Platform::Gcn => {

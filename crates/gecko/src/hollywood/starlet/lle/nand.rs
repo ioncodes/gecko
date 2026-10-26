@@ -51,9 +51,9 @@ pub(super) struct Nand {
 }
 
 impl Nand {
-    pub(super) fn open(path: &str) -> Self {
+    pub(super) fn new(file: File) -> Self {
         Self {
-            file: File::open(path).unwrap_or_else(|err| panic!("failed to open {path}: {err}")),
+            file,
             pages: BTreeMap::new(),
             program: None,
             erase: None,

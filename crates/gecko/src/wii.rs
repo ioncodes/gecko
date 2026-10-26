@@ -2,7 +2,7 @@ pub(crate) mod ios;
 
 use crate::gekko::IPL_RESET_VECTOR;
 use crate::hollywood::regs::{Cause, PpcCtrl};
-use crate::hollywood::starlet::lle::StarletLle;
+use crate::hollywood::starlet::lle::{ConsoleFiles, StarletLle};
 use crate::hollywood::starlet::{self, Starlet};
 use crate::mmio::PHYS_MASK;
 use crate::mmio::constants::IPL_BASE;
@@ -44,15 +44,16 @@ const IOS_BOOT_SLICE_CYCLES: u64 = 4096;
 const IOS_BOOT_TIMEOUT_CYCLES: u64 = crate::scheduler::cpu_clock(WII) * 10;
 
 impl Wii {
-    pub fn boot_bootmii(armboot: Vec<u8>, sd_card: Vec<u8>) -> Self {
-        let mut emu = Self::with_starlet(IPL_RESET_VECTOR, Some(StarletLle::with_bootmii(armboot, sd_card)));
+    pub fn boot_bootmii(files: &ConsoleFiles, armboot: Vec<u8>, sd_card: Vec<u8>) -> Self {
+        let lle = StarletLle::with_bootmii(files, armboot, sd_card);
+        let mut emu = Self::with_starlet(IPL_RESET_VECTOR, Some(lle));
         Self::release_broadway(&mut emu, "BootMii did not release Broadway");
 
         emu
     }
 
-    pub fn boot_system_menu() -> Self {
-        let mut emu = Self::with_starlet(IPL_RESET_VECTOR, Some(StarletLle::new()));
+    pub fn boot_system_menu(files: &ConsoleFiles) -> Self {
+        let mut emu = Self::with_starlet(IPL_RESET_VECTOR, Some(StarletLle::new(files)));
         Self::release_broadway(&mut emu, "IOS did not release Broadway for NAND boot");
         tracing::info!("IOS released Broadway for NAND boot");
 
@@ -60,12 +61,12 @@ impl Wii {
     }
 
     pub fn new(entrypoint: u32) -> Self {
-        Self::new_with_starlet_lle(entrypoint, false)
+        Self::new_with_starlet_lle(entrypoint, None)
     }
 
-    fn new_with_starlet_lle(entrypoint: u32, starlet_lle: bool) -> Self {
-        let mut emu = Self::with_starlet(entrypoint, starlet_lle.then(StarletLle::new));
-        if starlet_lle {
+    fn new_with_starlet_lle(entrypoint: u32, starlet_lle: Option<&ConsoleFiles>) -> Self {
+        let mut emu = Self::with_starlet(entrypoint, starlet_lle.map(StarletLle::new));
+        if starlet_lle.is_some() {
             Self::boot_ios(&mut emu);
         }
         emu
@@ -123,10 +124,10 @@ impl Wii {
     }
 
     pub fn with_image(exe: &impl Executable) -> Self {
-        Self::with_image_and_starlet_lle(exe, false)
+        Self::with_image_and_starlet_lle(exe, None)
     }
 
-    pub fn with_image_and_starlet_lle(exe: &impl Executable, starlet_lle: bool) -> Self {
+    pub fn with_image_and_starlet_lle(exe: &impl Executable, starlet_lle: Option<&ConsoleFiles>) -> Self {
         let mut emu = Self::new_with_starlet_lle(exe.entry_point(), starlet_lle);
         Self::setup_bats(&mut emu);
         Self::setup_msr_hid(&mut emu);
@@ -140,7 +141,7 @@ impl Wii {
     pub fn apploader_hle(dvd: Box<dyn image::Dvd>) -> ApploaderHleBuilder {
         ApploaderHleBuilder {
             dvd,
-            starlet_lle: false,
+            starlet_lle: None,
             #[cfg(feature = "hooks")]
             host: None,
         }
@@ -148,7 +149,7 @@ impl Wii {
 
     fn apploader_hle_run(
         dvd: Box<dyn image::Dvd>,
-        starlet_lle: bool,
+        starlet_lle: Option<ConsoleFiles>,
         #[cfg(feature = "hooks")] host: Option<Box<dyn crate::hooks::Host<{ WII }> + Send>>,
     ) -> Self {
         assert!(dvd.header().is_wii(), "apploader HLE only supports Wii discs");
@@ -160,7 +161,7 @@ impl Wii {
         let apploader_version = String::from_utf8_lossy(&dvd.apploader().timestamp);
         tracing::info!("Apploader: {apploader_version}");
 
-        let mut emu = Self::new_with_starlet_lle(0, starlet_lle);
+        let mut emu = Self::new_with_starlet_lle(0, starlet_lle.as_ref());
 
         Self::setup_bats(&mut emu);
         Self::setup_msr_hid(&mut emu);
@@ -466,14 +467,14 @@ impl Wii {
 
 pub struct ApploaderHleBuilder {
     dvd: Box<dyn image::Dvd>,
-    starlet_lle: bool,
+    starlet_lle: Option<ConsoleFiles>,
     #[cfg(feature = "hooks")]
     host: Option<Box<dyn crate::hooks::Host<{ WII }> + Send>>,
 }
 
 impl ApploaderHleBuilder {
-    pub fn starlet_lle(mut self, enabled: bool) -> Self {
-        self.starlet_lle = enabled;
+    pub fn starlet_lle(mut self, files: Option<ConsoleFiles>) -> Self {
+        self.starlet_lle = files;
         self
     }
 

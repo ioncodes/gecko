@@ -8,12 +8,12 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-use gecko::HostInput;
 use gecko::audio::{EmptyAudioSink, WavAudioSink};
 use gecko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
 use gecko::gamecube::GameCube;
 use gecko::hollywood::starlet::hle::usb as wiimote;
 use gecko::wii::Wii;
+use gecko::{ConsoleFiles, HostInput};
 use image::Dol;
 
 #[derive(Debug, Clone, Copy)]
@@ -395,9 +395,13 @@ struct Args {
     #[arg(
         long,
         default_value_t = false,
-        help = "Use Starlet LLE instead of HLE (not implemented yet)"
+        requires = "console_files",
+        help = "Use Starlet LLE instead of HLE"
     )]
     starlet_lle: bool,
+
+    #[command(flatten)]
+    console: Option<ConsoleFiles>,
 
     /// Path to the DOL file (GameCube homebrew by default)
     #[arg(long)]
@@ -503,7 +507,10 @@ fn main() {
         game_id = Some(gecko::jit::cache::dol_cache_id(&data));
         let dol = Dol::parse(data);
         if args.wii {
-            EmulatorVariant::Wii(Wii::with_image_and_starlet_lle(&dol, args.starlet_lle))
+            EmulatorVariant::Wii(Wii::with_image_and_starlet_lle(
+                &dol,
+                args.console.as_ref().filter(|_| args.starlet_lle),
+            ))
         } else {
             EmulatorVariant::Gc(GameCube::with_image(&dol))
         }
@@ -519,7 +526,8 @@ fn main() {
         game_id = Some(dvd.header().game_id());
         if dvd.header().is_wii() {
             eprintln!("Detected Wii disc, booting via apploader HLE");
-            EmulatorVariant::Wii(Wii::apploader_hle(dvd).starlet_lle(args.starlet_lle).build())
+            let console = args.console.clone().filter(|_| args.starlet_lle);
+            EmulatorVariant::Wii(Wii::apploader_hle(dvd).starlet_lle(console).build())
         } else {
             eprintln!("Detected GameCube disc, booting via IPL HLE");
             EmulatorVariant::Gc(GameCube::with_ipl_hle(dvd))

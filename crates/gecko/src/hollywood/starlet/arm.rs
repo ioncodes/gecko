@@ -44,7 +44,7 @@ impl Cpu {
         if self.waiting_for_interrupt {
             return;
         }
-        
+
         let instruction = self.fetch_instruction(mmio);
         if let Some((addr, instruction)) = self.pipeline.advance(self.pc(), instruction) {
             self.execute(mmio, addr, instruction);
