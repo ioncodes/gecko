@@ -19,6 +19,8 @@ use std::fmt;
 static BOOT0: &[u8] = include_bytes!("../../../../../private/boot0.bin");
 static OTP: &[u8; 128] = include_bytes!("../../../../../private/otp.bin");
 const NAND_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../private/nand.nand");
+const NAND_KEY_OFFSET: usize = 0x58;
+const NAND_KEY_SIZE: usize = 16;
 
 const RESET_VECTOR: u32 = 0xFFFF_0000;
 const BROADWAY_CYCLES_PER_STEP: u64 = 3;
@@ -32,10 +34,17 @@ pub struct StarletLle {
 
 impl StarletLle {
     pub fn new() -> Self {
+        let mut hw = Hardware::new(BOOT0, OTP, NAND_PATH);
+
+        let nand_key = OTP[NAND_KEY_OFFSET..].first_chunk::<NAND_KEY_SIZE>().unwrap();
+        let sysconf = hw.nand.read_sysconf(nand_key);
+        let wiimote_address = super::hle::sysconf::paired_wiimote_address(&sysconf)
+            .expect("NAND SYSCONF has no paired Wiimote for the Bluetooth bridge");
+
         Self {
             cpu: Cpu::new(),
-            bluetooth: modules::Bluetooth::new(),
-            hw: Hardware::new(BOOT0, OTP, NAND_PATH),
+            bluetooth: modules::Bluetooth::new(wiimote_address),
+            hw,
             pending_cycles: 0,
         }
     }

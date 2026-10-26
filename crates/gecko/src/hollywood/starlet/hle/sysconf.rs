@@ -16,6 +16,8 @@ const TYPE_BYTE: u8 = 3;
 const TYPE_LONG: u8 = 5;
 const TYPE_BOOL: u8 = 7;
 
+const BIGARRAY_LENGTH_SIZE: usize = 2;
+
 const BT_DINF_SLOT_SIZE: usize = 0x46;
 const BT_DINF_REGISTERED_SLOTS: usize = 10;
 const BT_DINF_ACTIVE_SLOTS: usize = 6;
@@ -163,9 +165,9 @@ impl EntryData {
             }
             EntryData::BigArray(data) => {
                 let prefix = ((data.len() - 1) as u16).to_be_bytes();
-                dst[0..2].copy_from_slice(&prefix);
-                dst[2..2 + data.len()].copy_from_slice(data);
-                2 + data.len()
+                dst[..BIGARRAY_LENGTH_SIZE].copy_from_slice(&prefix);
+                dst[BIGARRAY_LENGTH_SIZE..BIGARRAY_LENGTH_SIZE + data.len()].copy_from_slice(data);
+                BIGARRAY_LENGTH_SIZE + data.len()
             }
         }
     }
@@ -222,6 +224,20 @@ fn entry_data_offset(blob: &[u8], name: &[u8]) -> Option<usize> {
 
         (blob.get(name_start..name_start + name_len)? == name).then_some(name_start + name_len)
     })
+}
+
+pub(crate) fn paired_wiimote_address(blob: &[u8]) -> Option<[u8; 6]> {
+    let offset = self::entry_data_offset(blob, b"BT.DINF")?;
+    let (&registered, slots) = blob.get(offset + BIGARRAY_LENGTH_SIZE..)?.split_first()?;
+
+    if registered == 0 {
+        return None;
+    }
+
+    let mut address = *slots.first_chunk::<6>()?;
+    address.reverse();
+
+    Some(address)
 }
 
 fn encode_type_namelen(type_code: u8, name_len: usize) -> u8 {

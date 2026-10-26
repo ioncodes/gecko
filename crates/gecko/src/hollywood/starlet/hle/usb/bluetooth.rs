@@ -199,12 +199,12 @@ impl Bluetooth {
 
     fn queue_return_link_keys(&mut self) {
         tracing::debug!(
-            addr = format!("{WIIMOTE_ADDR:02X?}"),
+            addr = format!("{:02X?}", self.wiimote_address),
             "queueing fake Wiimote stored link key"
         );
         let mut payload = Vec::with_capacity(23);
         payload.push(0x01);
-        payload.extend_from_slice(&WIIMOTE_ADDR);
+        payload.extend_from_slice(&self.wiimote_address);
         payload.extend_from_slice(&WIIMOTE_LINK_KEY);
         self.queue_hci_event(EV_RETURN_LINK_KEYS, &payload);
     }
@@ -213,7 +213,7 @@ impl Bluetooth {
         self.connection_requested = true;
         tracing::debug!("queueing fake Wiimote Bluetooth connection request");
         let mut payload = Vec::with_capacity(10);
-        payload.extend_from_slice(&WIIMOTE_ADDR);
+        payload.extend_from_slice(&self.wiimote_address);
         payload.extend_from_slice(&[0x04, 0x25, 0x00, 0x01]);
         self.queue_hci_event(EV_CONNECTION_REQUEST, &payload);
     }
@@ -221,7 +221,7 @@ impl Bluetooth {
     fn queue_role_change(&mut self) {
         let mut payload = Vec::with_capacity(8);
         payload.push(0x00);
-        payload.extend_from_slice(&WIIMOTE_ADDR);
+        payload.extend_from_slice(&self.wiimote_address);
         payload.push(0x00);
         self.queue_hci_event(EV_ROLE_CHANGE, &payload);
     }
@@ -240,7 +240,7 @@ impl Bluetooth {
     fn queue_connection_complete(&mut self) {
         let mut payload = Vec::with_capacity(11);
         payload.extend_from_slice(&[0x00, 0x00, 0x01]);
-        payload.extend_from_slice(&WIIMOTE_ADDR);
+        payload.extend_from_slice(&self.wiimote_address);
         payload.extend_from_slice(&[0x01, 0x00]);
         self.queue_hci_event(EV_CONNECTION_COMPLETE, &payload);
     }
@@ -248,7 +248,7 @@ impl Bluetooth {
     fn queue_remote_name_request_complete(&mut self) {
         let mut payload = vec![0u8; 255];
         payload[0] = 0x00;
-        payload[1..7].copy_from_slice(&WIIMOTE_ADDR);
+        payload[1..7].copy_from_slice(&self.wiimote_address);
         payload[7..7 + WIIMOTE_NAME.len()].copy_from_slice(WIIMOTE_NAME);
         self.queue_hci_event(EV_REMOTE_NAME_REQUEST_COMPLETE, &payload);
     }

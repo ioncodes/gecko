@@ -43,9 +43,9 @@ pub(crate) struct Bluetooth {
 }
 
 impl Bluetooth {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(wiimote_address: [u8; 6]) -> Self {
         Self {
-            device: BluetoothDevice::new(),
+            device: BluetoothDevice::new(wiimote_address),
             pending_reads: Vec::new(),
             closing: None,
             poll_timer: PollTimer::Uninitialized,

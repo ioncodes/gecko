@@ -24,6 +24,7 @@ const EP_BULK_IN: u8 = 0x82;
 const MAX_PENDING_QUEUE: usize = 256;
 
 pub struct Bluetooth {
+    pub(self) wiimote_address: [u8; 6],
     pub(self) pending_hci: VecDeque<Vec<u8>>,
     pub(self) pending_acl: VecDeque<Vec<u8>>,
     pub(self) wiimote: wiimote::WiimoteState,
@@ -36,8 +37,9 @@ pub struct Bluetooth {
 }
 
 impl Bluetooth {
-    pub fn new() -> Self {
+    pub fn new(wiimote_address: [u8; 6]) -> Self {
         Self {
+            wiimote_address,
             pending_hci: VecDeque::new(),
             pending_acl: VecDeque::new(),
             wiimote: wiimote::WiimoteState::default(),
@@ -143,7 +145,7 @@ impl Bluetooth {
     fn handle_bulk<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>, vec_ptr: u32) -> Option<i32> {
         let endpoint = mmio.phys_read_u8(super::vec_data(mmio, vec_ptr, 0));
         let len_p = super::vec_data(mmio, vec_ptr, 1);
-        let w_length = u16::from_le_bytes([mmio.phys_read_u8(len_p), mmio.phys_read_u8(len_p + 1)]);
+        let w_length = mmio.phys_read_u16(len_p);
         let buf_ptr = super::vec_data(mmio, vec_ptr, 2);
 
         match endpoint {

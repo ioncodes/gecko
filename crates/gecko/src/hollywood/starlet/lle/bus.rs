@@ -33,7 +33,7 @@ pub(super) struct Hardware {
 
     regs: Box<[u32; HW_SIZE as usize / 4]>,
     interrupt_status: ArmInterrupts,
-    nand: Nand,
+    pub(super) nand: Nand,
     aes: Aes,
     sha: Sha,
     memory_controller: MemoryController,

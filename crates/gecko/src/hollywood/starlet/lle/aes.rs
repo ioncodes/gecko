@@ -4,7 +4,7 @@ use crate::system::SystemId;
 use aes::Aes128;
 use aes::cipher::{Block, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 
-const BLOCK_SIZE: usize = 16;
+pub(super) const BLOCK_SIZE: usize = 16;
 
 enum Cbc {
     Decrypt(cbc::Decryptor<Aes128>),

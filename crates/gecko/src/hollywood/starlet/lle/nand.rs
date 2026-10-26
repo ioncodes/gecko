@@ -1,3 +1,5 @@
+mod filesystem;
+
 use super::bus::Memory;
 use super::regs::{ArmInterrupts, NAND_ADDR0, NAND_ADDR1, NAND_CONFIG, NAND_CTRL, NAND_DATABUF, NAND_ECCBUF, NandCtrl};
 use crate::system::SystemId;

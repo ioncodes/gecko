@@ -672,7 +672,7 @@ impl StarletHle {
         for path in ["/dev/net/kd/request", "/dev/net/kd/time"] {
             self.register(path, Box::new(net::Wc24::new(&fs_root)));
         }
-        self.register(WIIMOTE_DEVICE_PATH, Box::new(usb::Bluetooth::new()));
+        self.register(WIIMOTE_DEVICE_PATH, Box::new(usb::Bluetooth::new(usb::WIIMOTE_ADDR)));
         self.register("/dev/sdio/slot0", Box::new(sdio::SdCard));
     }
 }
