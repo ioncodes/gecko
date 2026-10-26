@@ -35,9 +35,9 @@ pub enum HostInput {
 }
 
 pub fn aim_to_ir(aim_x: f32, aim_y: f32) -> (u16, u16) {
-    const POINTER_SCALE_X: f64 = 0.44;
-    const POINTER_SCALE_Y: f64 = 0.66;
-    const POINTER_Y_OFFSET: f64 = 120.0;
+    const POINTER_SCALE_X: f64 = 0.58;
+    const POINTER_SCALE_Y: f64 = 0.427;
+    const POINTER_Y_OFFSET: f64 = 105.0;
 
     let aim_x = (aim_x as f64).clamp(0.0, 1.0);
     let aim_y = (aim_y as f64).clamp(0.0, 1.0);
