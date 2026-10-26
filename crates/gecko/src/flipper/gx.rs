@@ -313,8 +313,13 @@ pub fn present_xfb<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     let (frame_w, frame_h) = sys.vi.frame_dimensions();
 
     if sys.gx.xfb_copy_seq == 0 {
-        let base = sys.vi.latched_xfb_base;
-        self::present_raw_xfb(sys, base, frame_w, frame_h, frame_w * 2, frame_w, frame_h);
+        let stride = frame_w * 2;
+        let base = if sys.vi.dcr.interlaced() && sys.vi.latched_even_field {
+            sys.vi.latched_xfb_base.saturating_sub(stride)
+        } else {
+            sys.vi.latched_xfb_base
+        };
+        self::present_raw_xfb(sys, base, frame_w, frame_h, stride, frame_w, frame_h);
         return;
     }
 
