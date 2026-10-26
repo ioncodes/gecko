@@ -323,14 +323,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             return Err(StateError::Corrupt("trailing data"));
         }
 
-        #[cfg(feature = "jit")]
-        match self.jit.as_mut() {
-            Some(jit) => jit.flush_with_refcount(&mut self.mmio),
-            None => self.mmio.clear_code_refcount(),
-        }
-
-        #[cfg(not(feature = "jit"))]
-        self.mmio.clear_code_refcount();
+        self.invalidate_code();
 
         self.render_sink.exec(crate::host::GxAction::InvalidateStateCaches);
         self.render_sink.reset_efb();

@@ -148,6 +148,10 @@ impl Hardware {
         }
     }
 
+    pub(super) fn broadway_reset_held(&self) -> bool {
+        !Resets::from_raw(self.reg(HW_RESETS)).broadway_reset_released()
+    }
+
     #[inline]
     fn mapping(&self) -> Mapping {
         Mapping {
@@ -190,9 +194,8 @@ impl Hardware {
                 self.usb_reset_pending = true;
             }
             HW_RESETS => {
-                let previous = Resets::from_raw(self.reg(offset));
                 let next = Resets::from_raw(value);
-                if !previous.broadway_reset_released()
+                if self.broadway_reset_held()
                     && next.broadway_reset_released()
                     && next.broadway_reset5_released()
                     && DiFlags::from_raw(self.reg(HW_DIFLAGS)).boot_code()

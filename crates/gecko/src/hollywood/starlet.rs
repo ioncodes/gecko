@@ -27,6 +27,10 @@ impl Starlet {
         matches!(self, Self::Lle(_))
     }
 
+    pub(crate) fn broadway_reset_held(&self) -> bool {
+        matches!(self, Self::Lle(lle) if lle.broadway_reset_held())
+    }
+
     pub(crate) fn take_broadway_boot(&mut self) -> Option<[u8; lle::EXI_BOOT_SIZE]> {
         match self {
             Self::Hle(_) => None,

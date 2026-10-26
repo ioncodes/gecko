@@ -138,6 +138,10 @@ impl StarletLle {
         self.hw.broadway_boot.take()
     }
 
+    pub(super) fn broadway_reset_held(&self) -> bool {
+        self.hw.broadway_reset_held()
+    }
+
     pub(super) fn run<const SYSTEM: SystemId>(
         &mut self,
         mmio: &mut Mmio<SYSTEM>,
@@ -172,6 +176,8 @@ impl StarletLle {
         let mut remaining = steps;
         while remaining != 0 {
             self.cpu.update_irq(bus.hw.irq_pending());
+
+            self.bootmii.take_if(|bootmii| bootmii.entering_boot2(&self.cpu, &bus));
 
             if let Some(bootmii) = &mut self.bootmii {
                 bootmii.dispatch(&mut self.cpu, &mut bus);

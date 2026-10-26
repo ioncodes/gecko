@@ -13,14 +13,15 @@ use crate::flipper::si::SerialInterface;
 use crate::flipper::vi::VideoInterface;
 #[cfg(feature = "fps-counter")]
 use crate::fps::FpsCounter;
-use crate::gekko::Gekko;
+use crate::gekko::{Gekko, IPL_RESET_VECTOR};
 use crate::hollywood::Hollywood;
 use crate::hollywood::starlet::Starlet;
 #[cfg(feature = "hooks")]
 use crate::hooks::{HookFilters, HookFlags, HookState, Host};
 use crate::host::{EmptyRenderSink, RenderSink};
 use crate::input::InputSink;
-use crate::mmio::Mmio;
+use crate::mmio::constants::IPL_BASE;
+use crate::mmio::{Mmio, PHYS_MASK};
 use crate::scheduler::Scheduler;
 use image::Executable;
 
@@ -271,21 +272,46 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             if starlet_lle {
                 self.scheduler.next_deadline = self.scheduler.next_deadline.min(start + STARLET_LLE_SLICE_CYCLES);
             }
-            #[cfg(feature = "jit")]
-            if self.execution_mode == ExecutionMode::Jit {
-                self.run_until_deadline_jit();
+
+            if self.starlet.broadway_reset_held() {
+                self.scheduler.cycles = self.scheduler.next_deadline;
             } else {
-                self.run_until_deadline_interp();
+                self.run_until_deadline();
             }
-            #[cfg(not(feature = "jit"))]
-            self.run_until_deadline_interp();
+
             crate::hollywood::starlet::run(self, self.scheduler.cycles - start);
+            if let Some(code) = self.starlet.take_broadway_boot() {
+                self.boot_broadway(&code);
+            }
+
             // Drain all events that are now due
             self.drain_events();
         }
 
         #[cfg(any(feature = "jit-stats", feature = "profile", feature = "gx-stats"))]
         self.on_vsync_boundary();
+    }
+
+    pub(crate) fn boot_broadway(&mut self, code: &[u8]) {
+        let offset = ((IPL_RESET_VECTOR & PHYS_MASK) - IPL_BASE) as usize;
+        self.mmio.ipl.resize(offset, 0);
+        self.mmio.ipl.extend_from_slice(code);
+
+        self.gekko = Gekko::new(IPL_RESET_VECTOR);
+        self.gekko.msr.set_ip(true);
+
+        self.invalidate_code();
+    }
+
+    pub(crate) fn invalidate_code(&mut self) {
+        #[cfg(feature = "jit")]
+        match self.jit.as_mut() {
+            Some(jit) => jit.flush_with_refcount(&mut self.mmio),
+            None => self.mmio.clear_code_refcount(),
+        }
+
+        #[cfg(not(feature = "jit"))]
+        self.mmio.clear_code_refcount();
     }
 
     #[cfg(feature = "jit")]
@@ -758,6 +784,17 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 Err(err) => tracing::warn!(?err, "pprof sample dump failed"),
             }
         }
+    }
+
+    #[inline(always)]
+    fn run_until_deadline(&mut self) {
+        #[cfg(feature = "jit")]
+        if self.execution_mode == ExecutionMode::Jit {
+            self.run_until_deadline_jit();
+            return;
+        }
+
+        self.run_until_deadline_interp();
     }
 
     #[inline(always)]

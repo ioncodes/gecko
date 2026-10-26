@@ -4,8 +4,6 @@ use crate::gekko::IPL_RESET_VECTOR;
 use crate::hollywood::regs::{Cause, PpcCtrl};
 use crate::hollywood::starlet::lle::{ConsoleFiles, StarletLle};
 use crate::hollywood::starlet::{self, Starlet};
-use crate::mmio::PHYS_MASK;
-use crate::mmio::constants::IPL_BASE;
 use crate::mmio::traits::{MmioAccess, WriteMask};
 use crate::scheduler::Scheduler;
 use crate::system::{System, WII};
@@ -82,12 +80,8 @@ impl Wii {
     }
 
     fn release_broadway(emu: &mut Wii, timeout: &str) {
-        emu.gekko.msr.set_ip(true);
-
         let code = Self::run_starlet_until(emu, timeout, |emu| emu.starlet.take_broadway_boot());
-        let offset = ((IPL_RESET_VECTOR & PHYS_MASK) - IPL_BASE) as usize;
-        emu.mmio.ipl.resize(offset + code.len(), 0);
-        emu.mmio.ipl[offset..].copy_from_slice(&code);
+        emu.boot_broadway(&code);
     }
 
     fn run_starlet_until<T>(emu: &mut Wii, timeout: &str, mut poll: impl FnMut(&mut Wii) -> Option<T>) -> T {

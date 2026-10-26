@@ -7,6 +7,11 @@ const HEADER_SIZE: usize = 16;
 const ENTRY_POINT: u32 = BOOT1_PAYLOAD + HEADER_SIZE as u32;
 const BOOT_ARGUMENT: u32 = BOOT1_PAYLOAD + ARGUMENT_FIELD as u32;
 
+const MINI_BOOT2_PAYLOAD: u32 = 0x1100_0000;
+const MINI_BOOT2_ENTRY: u32 = MINI_BOOT2_PAYLOAD + HEADER_SIZE as u32;
+const MINI_BOOT2_ARGUMENT: u32 = MINI_BOOT2_PAYLOAD + ARGUMENT_FIELD as u32;
+const MINI_BOOT2_ARGUMENT_VALUE: u32 = 0x42;
+
 const HEADER_SIZE_FIELD: usize = 0;
 const LOADER_SIZE_FIELD: usize = 4;
 const ELF_SIZE_FIELD: usize = 8;
@@ -47,5 +52,13 @@ impl BootMii {
         bus.mmio.phys_write_u32(BOOT_ARGUMENT, 1);
 
         cpu.set_pc(ENTRY_POINT);
+    }
+
+    pub(super) fn entering_boot2<const SYSTEM: SystemId>(&self, cpu: &Cpu, bus: &Bus<SYSTEM>) -> bool {
+        let [Some((MINI_BOOT2_ENTRY, _)), _] = cpu.pipeline.pending() else {
+            return false;
+        };
+
+        self.image.is_none() && bus.mmio.phys_read_u32(MINI_BOOT2_ARGUMENT) == MINI_BOOT2_ARGUMENT_VALUE
     }
 }
