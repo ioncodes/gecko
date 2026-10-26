@@ -1,5 +1,6 @@
 mod aes;
 mod bus;
+mod idle;
 mod internal_memory;
 mod memory_controller;
 mod modules;
@@ -84,9 +85,16 @@ impl StarletLle {
 
         bus.hw.update_ipc_interrupt(bus.ipc);
 
-        for _ in 0..steps {
+        let mut remaining = steps;
+        while remaining != 0 {
             if !self.cpu.cpsr.i() && bus.hw.irq_pending() {
                 self.cpu.take_irq();
+            }
+
+            let skipped = idle::skip(&self.cpu, &mut bus, remaining);
+            if skipped != 0 {
+                remaining -= skipped;
+                continue;
             }
 
             if let [Some((address, word)), _] = self.cpu.pipeline.pending() {
@@ -102,6 +110,7 @@ impl StarletLle {
 
             self.bluetooth.dispatch(&mut self.cpu, bus.mmio);
             self.cpu.step(&mut bus);
+            remaining -= 1;
             bus.hw.tick();
         }
     }

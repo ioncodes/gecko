@@ -84,6 +84,24 @@ impl Hardware {
         (self.steps / TIMER_DIVIDER) as u32
     }
 
+    pub(super) fn skip_idle(&mut self, budget: u64, loop_steps: u64) -> u64 {
+        let ticks = self.reg(HW_ALARM).wrapping_sub(self.timer());
+        let ticks = if ticks == 0 {
+            u64::from(u32::MAX) + 1
+        } else {
+            u64::from(ticks)
+        };
+        let until_alarm = ticks * TIMER_DIVIDER - self.steps % TIMER_DIVIDER;
+        let skipped = budget.min(until_alarm) / loop_steps * loop_steps;
+
+        self.steps += skipped;
+        if skipped == until_alarm {
+            self.interrupt_status.set_timer(true);
+        }
+
+        skipped
+    }
+
     pub(super) fn irq_pending(&self) -> bool {
         self.interrupt_status.raw() & self.reg(HW_ARMIRQMASK) != 0
     }
