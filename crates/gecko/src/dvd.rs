@@ -56,30 +56,30 @@ impl DvdInterface {
             pi.clear_interrupt(InterruptFlag::Di);
         }
     }
+}
 
-    #[inline(always)]
-    fn resolve_command(&self) -> Option<Command> {
-        let cmd = self.cmdbuf0 >> 24;
-        let sub1 = (self.cmdbuf0 >> 16) & 0xFF;
-        let sub2 = self.cmdbuf0 & 0xFFFF;
+#[inline(always)]
+pub(crate) fn resolve_command([cmdbuf0, cmdbuf1, cmdbuf2]: [u32; 3]) -> Option<Command> {
+    let cmd = cmdbuf0 >> 24;
+    let sub1 = (cmdbuf0 >> 16) & 0xFF;
+    let sub2 = cmdbuf0 & 0xFFFF;
 
-        match (cmd, sub1, sub2) {
-            (0x12, 0x00, 0x0000) => Some(Command::DriveInfo),
-            (0xA8, _, 0x0000) => Some(Command::ReadSectorData),
-            (0xA8, _, 0x0040) => Some(Command::ReadDiskId),
-            (0xE4, 0x00, _) => Some(Command::AudioToggle(false)),
-            (0xE4, 0x01, _) => Some(Command::AudioToggle(true)),
-            _ => {
-                tracing::error!(
-                    cmd = format!("{cmd:02X}"),
-                    sub1 = format!("{sub1:02X}"),
-                    sub2 = format!("{sub2:04X}"),
-                    cmdbuf1 = format!("{:08X}", self.cmdbuf1),
-                    cmdbuf2 = format!("{:08X}", self.cmdbuf2),
-                    "Unknown DI command"
-                );
-                None
-            }
+    match (cmd, sub1, sub2) {
+        (0x12, 0x00, 0x0000) => Some(Command::DriveInfo),
+        (0xA8, _, 0x0000) => Some(Command::ReadSectorData),
+        (0xA8, _, 0x0040) => Some(Command::ReadDiskId),
+        (0xE4, 0x00, _) => Some(Command::AudioToggle(false)),
+        (0xE4, 0x01, _) => Some(Command::AudioToggle(true)),
+        _ => {
+            tracing::error!(
+                cmd = format!("{cmd:02X}"),
+                sub1 = format!("{sub1:02X}"),
+                sub2 = format!("{sub2:04X}"),
+                cmdbuf1 = format!("{cmdbuf1:08X}"),
+                cmdbuf2 = format!("{cmdbuf2:08X}"),
+                "Unknown DI command"
+            );
+            None
         }
     }
 }
@@ -114,7 +114,7 @@ pub fn start_transfer<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
         return;
     };
 
-    if let Some(cmd) = sys.di.resolve_command() {
+    if let Some(cmd) = self::resolve_command([sys.di.cmdbuf0, sys.di.cmdbuf1, sys.di.cmdbuf2]) {
         self::process_dvd_command(sys, cmd, &dvd);
     }
 

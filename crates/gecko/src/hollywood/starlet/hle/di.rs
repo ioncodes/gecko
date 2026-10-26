@@ -20,7 +20,7 @@ pub const IOCTL_DVD_LOW_READ_DISK_BCA: u32 = 0xDA;
 pub const IOCTL_DVD_LOW_REQUEST_ERROR: u32 = 0xE0;
 pub const IOCTL_DVD_LOW_STOP_MOTOR: u32 = 0xE3;
 
-const DI_RET_OK: i32 = 1;
+pub(crate) const DI_RET_OK: i32 = 1;
 const DI_RET_ERROR: i32 = 2;
 const DI_RET_SECURITY_ERROR: i32 = 0x20;
 const DI_RET_BAD_ALIGNMENT: i32 = 0x80;
@@ -50,12 +50,20 @@ pub struct DiskInterface {
     partition_offset: Option<u64>,
 }
 
+pub(crate) fn partition_offset<const SYSTEM: SystemId>(mmio: &Mmio<SYSTEM>, in_ptr: u32) -> u64 {
+    u64::from(mmio.phys_read_u32(in_ptr + 4)) << 2
+}
+
 impl DiskInterface {
     pub fn new() -> Self {
         Self {
             last_error: DI_ERROR_OK,
             partition_offset: None,
         }
+    }
+
+    pub(crate) fn select_partition(&mut self, offset: Option<u64>) {
+        self.partition_offset = offset;
     }
 }
 
@@ -187,7 +195,7 @@ impl DiskInterface {
             return DI_RET_BAD_ALIGNMENT;
         }
 
-        let partition_offset = (ctx.mmio.phys_read_u32(in_ptr + 4) as u64) << 2;
+        let partition_offset = self::partition_offset(ctx.mmio, in_ptr);
         let Some(dvd) = ctx.di.dvd.as_ref() else {
             self.last_error = DI_ERROR_LBA_OUT_OF_RANGE;
             return DI_RET_ERROR;

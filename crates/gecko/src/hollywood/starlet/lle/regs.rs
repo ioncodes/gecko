@@ -16,6 +16,8 @@ const PERIPHERAL_SIZE: u32 = 0x100;
 
 pub(super) const DI_STATUS: u32 = 0x0D80_6000;
 pub(super) const DI_COVER: u32 = 0x0D80_6004;
+pub(super) const DI_TRANSFER_START: u32 = 0x0D80_6008;
+pub(super) const DI_TRANSFER_END: u32 = 0x0D80_6020;
 
 pub(super) const HW_BASE: u32 = 0x0D80_0000;
 pub(super) const HW_END: u32 = HW_BASE + HW_SIZE - 1;
@@ -51,6 +53,7 @@ pub(super) const HW_ARMIRQFLAG: u32 = 0x038;
 pub(super) const HW_ARMIRQMASK: u32 = 0x03C;
 pub(super) const HW_SRNPROT: u32 = 0x060;
 pub(super) const HW_EXICTRL: u32 = 0x070;
+pub(super) const HW_USB_RESET: u32 = 0x088;
 pub(super) const HW_GPIO1OUT: u32 = 0x0E0;
 pub(super) const HW_DIFLAGS: u32 = 0x180;
 pub(super) const HW_SPARE0: u32 = 0x188;
@@ -58,6 +61,8 @@ pub(super) const HW_BOOT0: u32 = 0x18C;
 pub(super) const HW_RESETS: u32 = 0x194;
 pub(super) const HW_EFUSEADDR: u32 = 0x1EC;
 pub(super) const HW_EFUSEDATA: u32 = 0x1F0;
+
+pub(super) const USB_RESET_ALL: u32 = 0xFE;
 
 pub(super) const EXI_BOOT_BASE: u32 = 0x0D80_6840;
 pub(crate) const EXI_BOOT_SIZE: usize = 64;

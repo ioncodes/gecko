@@ -86,6 +86,10 @@ impl StarletLle {
         };
 
         bus.hw.update_ipc_interrupt(bus.ipc);
+        if std::mem::take(&mut bus.hw.usb_reset_pending) {
+            self.bluetooth.reset_driver();
+        }
+        bus.hw.disc_interface.transfer(bus.mmio, di);
         bus.hw
             .disc_interface
             .set_cover(di.dvd.is_none() || di.cover.cover_status());
@@ -115,7 +119,7 @@ impl StarletLle {
             }
 
             self.bluetooth.dispatch(&mut self.cpu, bus.mmio);
-            if let Some(entry) = modules::DiscInterface::entry(&self.cpu) {
+            if let Some(entry) = bus.hw.disc_interface.entry(&self.cpu) {
                 let request = self.cpu.translate(&mut bus, self.cpu.registers[0]);
                 bus.hw
                     .disc_interface

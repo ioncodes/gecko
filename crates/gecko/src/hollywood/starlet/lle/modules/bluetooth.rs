@@ -52,6 +52,12 @@ impl Bluetooth {
         }
     }
 
+    pub(crate) fn reset_driver(&mut self) {
+        self.pending_reads.clear();
+        self.closing = None;
+        self.poll_timer = PollTimer::Uninitialized;
+    }
+
     pub(crate) fn dispatch<const SYSTEM: SystemId>(&mut self, cpu: &mut Cpu, mmio: &mut Mmio<SYSTEM>) {
         let Some((address, instruction)) = cpu.pipeline.pending()[0] else {
             return;

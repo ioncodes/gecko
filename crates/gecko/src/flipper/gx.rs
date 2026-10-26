@@ -170,9 +170,19 @@ impl XfbRegion {
 // don't composite over fresh ones.
 const XFB_REGION_MAX_AGE_PRESENTS: u64 = 8;
 
-fn cpu_written_xfb_base(regions: &FxHashMap<u32, XfbRegion>, ram: &RamView<'_>) -> Option<u32> {
+fn cpu_written_xfb_base(
+    regions: &FxHashMap<u32, XfbRegion>,
+    ram: &RamView<'_>,
+    frame_base: u32,
+    frame_size: u64,
+) -> Option<u32> {
+    let frame_end = frame_base as u64 + frame_size;
     regions
         .iter()
+        .filter(|&(&base, region)| {
+            let end = base as u64 + XfbRegion::ram_len(region.stride, region.width, region.height) as u64;
+            (base as u64) < frame_end && (frame_base as u64) < end
+        })
         .filter_map(|(&base, region)| region.cpu_written(ram, base).then_some(base))
         .min()
 }
@@ -333,7 +343,7 @@ pub fn present_xfb<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     };
 
     // TODO: Verify this
-    let cpu_written_base = cpu_written_xfb_base(&sys.gx.xfb_regions, &sys.mmio.ram_view());
+    let cpu_written_base = cpu_written_xfb_base(&sys.gx.xfb_regions, &sys.mmio.ram_view(), frame_base, xfb_bytes);
     if let Some(base) = cpu_written_base {
         self::present_raw_xfb(sys, base, frame_w, frame_h, bytes_per_row as u32, frame_w, frame_h);
         return;

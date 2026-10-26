@@ -6,12 +6,12 @@ use super::memory_controller::{self, MemoryController};
 use super::modules::{DiscInterface, Sdio, Usb};
 use super::nand::Nand;
 use super::regs::{
-    AES_BASE, AES_END, ArmInterrupts, Boot0, DI_COVER, DI_STATUS, DiFlags, EXI_BOOT_BASE, EXI_BOOT_END, EXI_BOOT_SIZE,
-    EfuseAddr, ExiControl, Gpio1Out, HW_ALARM, HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE, HW_BOOT0, HW_DIFLAGS,
-    HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_EXICTRL, HW_GPIO1OUT, HW_IPC_ARMCTRL, HW_IPC_ARMMSG, HW_IPC_PPCCTRL,
-    HW_IPC_PPCMSG, HW_PPCIRQFLAG, HW_PPCIRQMASK, HW_RESETS, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, NAND_BASE,
-    NAND_END, Resets, SDIO_BASE, SDIO_END, SHA_BASE, SHA_END, Spare0, SramProtection, USB0_BASE, USB0_END, USB1_BASE,
-    USB1_END,
+    AES_BASE, AES_END, ArmInterrupts, Boot0, DI_COVER, DI_STATUS, DI_TRANSFER_END, DI_TRANSFER_START, DiFlags,
+    EXI_BOOT_BASE, EXI_BOOT_END, EXI_BOOT_SIZE, EfuseAddr, ExiControl, Gpio1Out, HW_ALARM, HW_ARMIRQFLAG,
+    HW_ARMIRQMASK, HW_BASE, HW_BOOT0, HW_DIFLAGS, HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_EXICTRL, HW_GPIO1OUT,
+    HW_IPC_ARMCTRL, HW_IPC_ARMMSG, HW_IPC_PPCCTRL, HW_IPC_PPCMSG, HW_PPCIRQFLAG, HW_PPCIRQMASK, HW_RESETS, HW_SIZE,
+    HW_SPARE0, HW_SRNPROT, HW_TIMER, HW_USB_RESET, NAND_BASE, NAND_END, Resets, SDIO_BASE, SDIO_END, SHA_BASE, SHA_END,
+    Spare0, SramProtection, USB_RESET_ALL, USB0_BASE, USB0_END, USB1_BASE, USB1_END,
 };
 use super::sha::Sha;
 use crate::hollywood::ipc::Ipc;
@@ -39,6 +39,7 @@ pub(super) struct Hardware {
     sha: Sha,
     memory_controller: MemoryController,
     usb: [Usb; 2],
+    pub(super) usb_reset_pending: bool,
     pub(super) sdio: Sdio,
     pub(super) disc_interface: DiscInterface,
 
@@ -64,7 +65,8 @@ impl Hardware {
             aes: Aes::new(),
             sha: Sha::new(),
             memory_controller: MemoryController::default(),
-            usb: std::array::from_fn(|_| Usb::default()),
+            usb: Default::default(),
+            usb_reset_pending: false,
             sdio: Sdio::default(),
             disc_interface: DiscInterface::default(),
 
@@ -173,6 +175,10 @@ impl Hardware {
 
     fn write_reg(&mut self, offset: u32, value: u32) {
         match offset {
+            HW_USB_RESET if value == USB_RESET_ALL => {
+                self.usb = Default::default();
+                self.usb_reset_pending = true;
+            }
             HW_RESETS => {
                 let previous = Resets::from_raw(self.reg(offset));
                 let next = Resets::from_raw(value);
@@ -361,6 +367,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
         let aligned = address & !3;
         let word = match aligned {
             DI_STATUS => self.hw.disc_interface.read_status(),
+            DI_TRANSFER_START..=DI_TRANSFER_END => self.hw.disc_interface.read_transfer(aligned - DI_STATUS),
             DI_COVER => self.hw.disc_interface.read_cover(),
             EXI_BOOT_BASE..=EXI_BOOT_END => {
                 let offset = (aligned - EXI_BOOT_BASE) as usize;
@@ -414,7 +421,11 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
         };
 
         match address {
-            DI_STATUS => self.hw.disc_interface.write_status(value),
+            DI_STATUS => {
+                self.hw.disc_interface.write_status(value);
+                self.hw.update_disc_interrupt();
+            }
+            DI_TRANSFER_START..=DI_TRANSFER_END => self.hw.disc_interface.write_transfer(address - DI_STATUS, value),
             DI_COVER => {
                 self.hw.disc_interface.write_cover(value);
                 self.hw.update_disc_interrupt();

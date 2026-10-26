@@ -225,6 +225,13 @@ struct MacControl {
 }
 
 #[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone)]
+struct TargetState {
+    #[bits(0)]
+    pub reset: bool,
+}
+
+#[chapa::bitfield(u32, order = lsb0)]
 #[derive(Copy, Clone, Debug, Default)]
 struct InterruptStatus {
     #[bits(0)]
@@ -456,7 +463,13 @@ impl Wifi {
                 self.phy_address = access.low();
                 self.phy_registers.insert(self.phy_address, access.high());
             }
-            (_, TARGET_STATE_LOW) if (core as usize) < CORES.len() => self.target_state[core as usize] = value,
+            (_, TARGET_STATE_LOW) if (core as usize) < CORES.len() => {
+                self.target_state[core as usize] = value;
+                if core == WIRELESS && TargetState::from_raw(value).reset() {
+                    self.mac_control = MacControl::default();
+                    self.interrupt_status = InterruptStatus::default();
+                }
+            }
             _ => tracing::error!(
                 address = format!("{address:08X}"),
                 value = format!("{value:08X}"),
