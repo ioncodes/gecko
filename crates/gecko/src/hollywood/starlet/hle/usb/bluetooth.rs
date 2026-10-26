@@ -64,6 +64,16 @@ impl Bluetooth {
         );
 
         match opcode {
+            OP_RESET => {
+                self.pending_hci.clear();
+                self.pending_acl.clear();
+                self.scanning = false;
+                self.connection_requested = false;
+                self.connected = false;
+                self.host_hid_control_cid = None;
+                self.host_hid_interrupt_cid = None;
+                self.queue_command_complete(opcode);
+            }
             OP_WRITE_SCAN_ENABLE => {
                 let scan_enable = params.first().copied().unwrap_or(0);
                 self.scanning = (scan_enable & 0x02) != 0;
