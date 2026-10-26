@@ -2,6 +2,7 @@ use crate::dvd::DvdInterface;
 use crate::flipper::pi::ProcessorInterface;
 use crate::mmio::Mmio;
 use crate::scheduler::Scheduler;
+use crate::sdcard::SdCard;
 use crate::system::{SystemId, WII};
 
 pub const IPC_EINVAL: i32 = -4;
@@ -13,6 +14,7 @@ pub struct DeviceContext<'a> {
     pub mmio: &'a mut Mmio<{ WII }>,
     pub scheduler: &'a mut Scheduler<{ WII }>,
     pub di: &'a mut DvdInterface,
+    pub sd_card: &'a mut SdCard,
     pub pi: &'a mut ProcessorInterface,
     pub device_path: String,
     pub reload_ios: Option<&'static crate::wii::ios::MemoryValues>,

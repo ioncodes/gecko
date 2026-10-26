@@ -15,6 +15,7 @@ use crate::hollywood::ipc::Ipc;
 use crate::hollywood::irq::Irq;
 use crate::hollywood::starlet::arm::Cpu;
 use crate::mmio::Mmio;
+use crate::sdcard::SdCard;
 use crate::system::SystemId;
 use bus::{Bus, Hardware};
 pub(crate) use regs::EXI_BOOT_SIZE;
@@ -116,10 +117,9 @@ impl StarletLle {
         }
     }
 
-    pub(crate) fn with_bootmii(files: &ConsoleFiles, armboot: Vec<u8>, sd_card: Vec<u8>) -> Self {
+    pub(crate) fn with_bootmii(files: &ConsoleFiles, armboot: Vec<u8>) -> Self {
         let mut lle = Self::new(files);
         lle.bootmii = Some(bootmii::BootMii::new(armboot));
-        lle.hw.sd_card.insert(sd_card);
         lle
     }
 
@@ -149,6 +149,7 @@ impl StarletLle {
         irq: &mut Irq,
         di: &mut DvdInterface,
         exi: &mut ExternalInterface,
+        sd_card: &mut SdCard,
         broadway_cycles: u64,
     ) {
         self.pending_cycles += broadway_cycles;
@@ -161,6 +162,7 @@ impl StarletLle {
             ipc,
             irq,
             exi,
+            sd_card,
         };
 
         bus.hw.update_ipc_interrupt(bus.ipc);

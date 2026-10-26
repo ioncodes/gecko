@@ -28,9 +28,10 @@ impl IosDevice for SdCard {
     ) -> i32 {
         match cmd {
             IOCTL_GET_DEVICE_STATUS => {
+                let inserted = ctx.sd_card.is_inserted();
                 let status = DeviceStatus::zeroed()
-                    .with_sd_card_inserted(false)
-                    .with_sd_card_not_inserted(true)
+                    .with_sd_card_inserted(inserted)
+                    .with_sd_card_not_inserted(!inserted)
                     .with_sd_card_write_unprotected(false)
                     .with_sd_card_initialized(false)
                     .with_sd_card_is_sdhc(false);

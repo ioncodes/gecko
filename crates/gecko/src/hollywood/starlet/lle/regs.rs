@@ -6,6 +6,8 @@ pub(super) const SHA_BASE: u32 = 0x0D03_0000;
 pub(super) const SHA_END: u32 = SHA_BASE + ENGINE_SIZE - 1;
 const ENGINE_SIZE: u32 = 0x20;
 
+pub(super) const EHCI_BASE: u32 = 0x0D04_0000;
+pub(super) const EHCI_END: u32 = EHCI_BASE + PERIPHERAL_SIZE - 1;
 pub(super) const USB0_BASE: u32 = 0x0D05_0000;
 pub(super) const USB0_END: u32 = USB0_BASE + PERIPHERAL_SIZE - 1;
 pub(super) const USB1_BASE: u32 = 0x0D06_0000;

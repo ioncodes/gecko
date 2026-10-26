@@ -34,7 +34,6 @@ const SECTOR_SIZE: usize = 512;
 const RELATIVE_ADDRESS: u16 = 1;
 
 const CAPACITY_UNIT: usize = 256 * 1024;
-const MAX_CAPACITY: usize = CAPACITY_UNIT * 4096;
 
 const BLOCK_LENGTH_SHIFT: u8 = 9;
 const CSD_SIZE_MULTIPLIER: u8 = 7;
@@ -174,7 +173,6 @@ struct Registers {
 
 #[derive(Default)]
 pub(crate) struct SdCard {
-    image: Option<Vec<u8>>,
     registers: Registers,
     clock: ClockControl,
     response: [u32; 4],
@@ -184,20 +182,11 @@ pub(crate) struct SdCard {
 }
 
 impl SdCard {
-    pub(crate) fn insert(&mut self, image: Vec<u8>) {
-        assert!(
-            !image.is_empty() && image.len().is_multiple_of(CAPACITY_UNIT) && image.len() <= MAX_CAPACITY,
-            "SD card image must be a nonzero multiple of 256 KiB up to 1 GiB"
-        );
-
-        self.image = Some(image);
-    }
-
     pub(crate) fn irq_pending(&self) -> bool {
         self.interrupt_status & self.registers.signal_enable != 0
     }
 
-    pub(crate) fn read(&self, offset: u32) -> u32 {
+    pub(crate) fn read(&self, offset: u32, card: &crate::sdcard::SdCard) -> u32 {
         let registers = &self.registers;
 
         match offset {
@@ -206,7 +195,7 @@ impl SdCard {
             ARGUMENT => registers.argument,
             TRANSFER_COMMAND => registers.transfer_command,
             RESPONSE..=RESPONSE_END => self.response[((offset - RESPONSE) / 4) as usize],
-            PRESENT_STATE => PresentState::zeroed().with_card_inserted(self.image.is_some()).raw(),
+            PRESENT_STATE => PresentState::zeroed().with_card_inserted(card.is_inserted()).raw(),
             HOST_POWER_CONTROL => registers.host_power_control,
             CLOCK_TIMEOUT_RESET => self.clock.raw(),
             INTERRUPT_STATUS => self.interrupt_status,
@@ -225,7 +214,13 @@ impl SdCard {
         }
     }
 
-    pub(crate) fn write<const SYSTEM: SystemId>(&mut self, offset: u32, value: u32, memory: &mut Memory<SYSTEM>) {
+    pub(crate) fn write<const SYSTEM: SystemId>(
+        &mut self,
+        offset: u32,
+        value: u32,
+        memory: &mut Memory<SYSTEM>,
+        card: &mut crate::sdcard::SdCard,
+    ) {
         let registers = &mut self.registers;
 
         match offset {
@@ -234,7 +229,7 @@ impl SdCard {
             ARGUMENT => registers.argument = value,
             TRANSFER_COMMAND => {
                 registers.transfer_command = value;
-                self.command(TransferCommand::from_raw(value), memory);
+                self.command(TransferCommand::from_raw(value), memory, card);
             }
             HOST_POWER_CONTROL => registers.host_power_control = value,
             CLOCK_TIMEOUT_RESET => self.set_clock(ClockControl::from_raw(value)),
@@ -276,11 +271,12 @@ impl SdCard {
         CardStatus::zeroed().with_ready(true).with_state(state)
     }
 
-    fn image(&self) -> &[u8] {
-        self.image.as_deref().expect("SD card command without an inserted card")
-    }
-
-    fn command<const SYSTEM: SystemId>(&mut self, command: TransferCommand, memory: &mut Memory<SYSTEM>) {
+    fn command<const SYSTEM: SystemId>(
+        &mut self,
+        command: TransferCommand,
+        memory: &mut Memory<SYSTEM>,
+        card: &mut crate::sdcard::SdCard,
+    ) {
         let argument = self.registers.argument;
         let app_command = std::mem::take(&mut self.app_command);
         let card_status = self.card_status();
@@ -299,7 +295,7 @@ impl SdCard {
                 self.response[0] = self.card_status().raw();
             }
             CMD_SEND_IF_COND => self.response[0] = argument,
-            CMD_SEND_CSD => self.response = self.card_specific_data(),
+            CMD_SEND_CSD => self.response = self.card_specific_data(card),
             CMD_SET_BLOCK_LENGTH => {
                 assert_eq!(argument, SECTOR_SIZE as u32, "SD card block length");
                 self.response[0] = card_status.raw();
@@ -312,7 +308,7 @@ impl SdCard {
 
                 let start = argument as usize;
                 let length = blocks.count() as usize * SECTOR_SIZE;
-                memory.write(self.registers.dma_address, &self.image()[start..start + length]);
+                memory.write(self.registers.dma_address, &card.image()[start..start + length]);
 
                 status.set_transfer_complete(true);
                 self.response[0] = card_status.raw();
@@ -341,8 +337,8 @@ impl SdCard {
         self.interrupt_status |= status.raw() & self.registers.status_enable;
     }
 
-    fn card_specific_data(&self) -> [u32; 4] {
-        let size = self.image().len() / CAPACITY_UNIT - 1;
+    fn card_specific_data(&self, card: &crate::sdcard::SdCard) -> [u32; 4] {
+        let size = card.image().len() / CAPACITY_UNIT - 1;
         let csd = CardSpecificData::zeroed()
             .with_access_time(CSD_ACCESS_TIME)
             .with_transfer_speed(CSD_TRANSFER_SPEED)

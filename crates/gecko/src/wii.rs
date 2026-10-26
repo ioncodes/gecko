@@ -43,8 +43,9 @@ const IOS_BOOT_TIMEOUT_CYCLES: u64 = crate::scheduler::cpu_clock(WII) * 10;
 
 impl Wii {
     pub fn boot_bootmii(files: &ConsoleFiles, armboot: Vec<u8>, sd_card: Vec<u8>) -> Self {
-        let lle = StarletLle::with_bootmii(files, armboot, sd_card);
+        let lle = StarletLle::with_bootmii(files, armboot);
         let mut emu = Self::with_starlet(IPL_RESET_VECTOR, Some(lle));
+        emu.sd_card.insert_image(sd_card);
         Self::release_broadway(&mut emu, "BootMii did not release Broadway");
 
         emu

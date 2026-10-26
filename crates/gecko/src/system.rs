@@ -23,6 +23,7 @@ use crate::input::InputSink;
 use crate::mmio::constants::IPL_BASE;
 use crate::mmio::{Mmio, PHYS_MASK};
 use crate::scheduler::Scheduler;
+use crate::sdcard::SdCard;
 use image::Executable;
 
 pub type SystemId = u8;
@@ -71,6 +72,7 @@ pub struct System<const SYSTEM: SystemId> {
     // Wii stuff.
     pub starlet: Starlet,
     pub hollywood: Hollywood,
+    pub sd_card: SdCard,
 
     /// GX dispatches actions here.
     pub render_sink: Box<dyn RenderSink>,
@@ -133,6 +135,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
             starlet: Starlet::new(),
             hollywood: Hollywood::new(),
+            sd_card: SdCard::default(),
 
             render_sink: Box::new(EmptyRenderSink::default()),
             audio_sink: Box::new(EmptyAudioSink),

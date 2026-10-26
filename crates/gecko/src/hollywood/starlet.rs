@@ -161,6 +161,7 @@ pub(crate) fn run<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, broadway_cyc
                 &mut sys.hollywood.irq,
                 &mut sys.di,
                 &mut sys.exi,
+                &mut sys.sd_card,
                 broadway_cycles,
             );
             crate::hollywood::ipc::refresh_interrupt(sys);

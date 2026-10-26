@@ -226,6 +226,7 @@ impl System<{ crate::WII }> {
                 mmio: &mut self.mmio,
                 scheduler: &mut self.scheduler,
                 di: &mut self.di,
+                sd_card: &mut self.sd_card,
                 pi: &mut self.pi,
                 device_path: "<unbound>".to_owned(),
                 reload_ios: None,
