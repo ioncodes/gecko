@@ -8,6 +8,7 @@ use gecko::audio::EmptyAudioSink;
 use gecko::fps::{self, FpsShared};
 use gecko::gamecube::GameCube;
 use gecko::hollywood::starlet::hle::usb;
+use gecko::sdcard::SdCard;
 use gecko::wii::Wii;
 use gecko::{ConsoleFiles, HostInput, system};
 use iced::keyboard::key::{Code, Physical};
@@ -339,7 +340,7 @@ fn player_thread(
         let dol = image::Dol::parse(data);
         match state.platform {
             Platform::Wii => {
-                let emu = Wii::with_image_and_starlet_lle(&dol, params.starlet_lle.as_ref());
+                let emu = Wii::with_image_and_starlet_lle(&dol, params.starlet_lle.as_ref(), SdCard::default());
                 self::finish_boot(state, params, renderer, sink, emu, game_id)
             }
             Platform::Gcn => self::finish_boot(state, params, renderer, sink, GameCube::with_image(&dol), game_id),
