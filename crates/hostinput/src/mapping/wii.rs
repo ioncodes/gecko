@@ -72,6 +72,7 @@ pub fn map(port: &PortInput, profile: &WiiProfile, source: PointerSource) -> Hos
     let accel = port.caps.accel.then(|| motion::map_accel(state.accel));
 
     HostInput::Wii {
+        gamecube_pad: gecko::flipper::si::pad::PadStatus::default(),
         nunchuk_attached: profile.nunchuk_attached,
         sideways: profile.sideways,
         wiimote_buttons: buttons,

@@ -4927,8 +4927,6 @@ pub(crate) fn emit_store_at_ea<const SYSTEM: SystemId>(
     update: bool,
 ) {
     let val32 = gpr_load::<SYSTEM>(builder, ctx_ptr, rs);
-    let uncached_merge =
-        matches!(size, MemSize::U8).then(|| emit_uncached_store_branch(builder, ctx_ptr, ea, val32, slow));
 
     let (host_ptr, host_addr) = emit_host_lookup::<SYSTEM>(builder, ctx_ptr, ea, size.bytes());
     emit_fastmem_store::<SYSTEM>(
@@ -4943,12 +4941,6 @@ pub(crate) fn emit_store_at_ea<const SYSTEM: SystemId>(
         cause_smc_write,
     );
 
-    if let Some(merge) = uncached_merge {
-        builder.ins().jump(merge, &[]);
-        builder.switch_to_block(merge);
-        builder.seal_block(merge);
-    }
-
     if update {
         gpr_store::<SYSTEM>(builder, ctx_ptr, ra, ea);
     }
@@ -4959,17 +4951,24 @@ fn emit_uncached_store_branch(
     ctx_ptr: Value,
     ea: Value,
     value: Value,
+    size: MemSize,
     slow: FuncRef,
 ) -> Block {
-    let alias = i64::from(UNCACHED_ALIAS);
-    let region = builder.ins().band_imm(ea, alias);
-    let uncached = builder.ins().icmp_imm(IntCC::Equal, region, alias);
+    let region = builder.ins().band_imm(ea, i64::from(!PHYS_MASK));
+    let uncached = builder.ins().icmp_imm(IntCC::Equal, region, i64::from(UNCACHED_ALIAS));
+    let masked = if matches!(size, MemSize::U32) {
+        let alignment = builder.ins().band_imm(ea, 3);
+        let unaligned = builder.ins().icmp_imm(IntCC::NotEqual, alignment, 0);
+        builder.ins().band(uncached, unaligned)
+    } else {
+        uncached
+    };
 
     let slow_block = builder.create_block();
     let fast_block = builder.create_block();
     let merge = builder.create_block();
     builder.set_cold_block(slow_block);
-    builder.ins().brif(uncached, slow_block, &[], fast_block, &[]);
+    builder.ins().brif(masked, slow_block, &[], fast_block, &[]);
 
     builder.switch_to_block(slow_block);
     builder.seal_block(slow_block);
@@ -4993,6 +4992,8 @@ pub(crate) fn emit_fastmem_store<const SYSTEM: SystemId>(
     slow: FuncRef,
     cause_smc_write: FuncRef,
 ) {
+    let uncached_merge = emit_uncached_store_branch(builder, ctx_ptr, ea, val32, size, slow);
+
     if builder.fastmem {
         let raw = match size {
             MemSize::U32 => val32,
@@ -5000,6 +5001,9 @@ pub(crate) fn emit_fastmem_store<const SYSTEM: SystemId>(
         };
         let value = size.swap(builder, raw);
         builder.ins().store(heap_flags(), value, host_addr, 0);
+        builder.ins().jump(uncached_merge, &[]);
+        builder.switch_to_block(uncached_merge);
+        builder.seal_block(uncached_merge);
         return;
     }
 
@@ -5027,6 +5031,10 @@ pub(crate) fn emit_fastmem_store<const SYSTEM: SystemId>(
 
     builder.switch_to_block(merge);
     builder.seal_block(merge);
+    builder.ins().jump(uncached_merge, &[]);
+
+    builder.switch_to_block(uncached_merge);
+    builder.seal_block(uncached_merge);
 }
 
 pub(crate) fn emit_addi<const SYSTEM: SystemId>(builder: &mut FunctionBuilder, ctx_ptr: Value, instr: Instruction) {

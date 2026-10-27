@@ -34,6 +34,7 @@ pub fn wii(pad: HostInput, kb: HostInput) -> HostInput {
     };
 
     let HostInput::Wii {
+        gamecube_pad,
         nunchuk_attached,
         sideways,
         wiimote_buttons: kb_buttons,
@@ -49,6 +50,7 @@ pub fn wii(pad: HostInput, kb: HostInput) -> HostInput {
     };
 
     HostInput::Wii {
+        gamecube_pad,
         nunchuk_attached,
         sideways,
         wiimote_buttons: wiimote_buttons | kb_buttons,

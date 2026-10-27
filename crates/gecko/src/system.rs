@@ -889,6 +889,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 self.si.pad_state[0] = *pad;
             }
             HostInput::Wii {
+                gamecube_pad,
                 nunchuk_attached,
                 sideways,
                 wiimote_buttons,
@@ -899,6 +900,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 ir_pointer,
                 accel,
             } if SYSTEM == WII => {
+                self.si.pad_state[0] = *gamecube_pad;
                 self.starlet.set_wiimote_options(*nunchuk_attached, *sideways);
                 self.starlet.set_wiimote_buttons(*wiimote_buttons);
                 self.starlet.set_wiimote_shake(*wiimote_shake);

@@ -386,11 +386,7 @@ fn load_dvd(path: &str) -> Box<dyn image::Dvd> {
 }
 
 fn initial_input<const SYSTEM: SystemId>(args: &Args) -> HostInput {
-    if args.bootmii.is_some() {
-        HostInput::gc_connected()
-    } else {
-        HostInput::neutral_for(SYSTEM).with_wii_options(!args.no_nunchuk, args.sideways)
-    }
+    HostInput::neutral_for(SYSTEM).with_wii_options(!args.no_nunchuk, args.sideways)
 }
 
 fn configure<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, args: &Args) {

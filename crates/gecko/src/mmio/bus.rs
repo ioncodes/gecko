@@ -1,3 +1,4 @@
+use crate::flipper::pi::InterruptFlag;
 use crate::gekko::instruction::opcode;
 use crate::gekko::spr::{BatLower, BatUpper, Hid0};
 #[cfg(feature = "hooks")]
@@ -308,30 +309,70 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     #[inline(always)]
     pub(crate) fn store_byte(&mut self, addr: u32, value: u32) {
-        if addr & UNCACHED_ALIAS == UNCACHED_ALIAS {
-            let phys = self.translate_addr(addr);
-            if phys <= RAM_END || (SYSTEM == WII && (MEM2_BASE..=MEM2_END).contains(&phys)) {
-                self.store_uncached_byte(phys, value);
-                return;
-            }
-        }
-
         self.write_u8(addr, value as u8);
     }
 
-    fn store_uncached_byte(&mut self, phys: u32, value: u32) {
+    fn store_uncached_masked(&mut self, phys: u32, value: u32, size: u32) {
         const WORD_BYTES: u32 = size_of::<u32>() as u32;
         const BUS_BYTES: u32 = size_of::<u64>() as u32;
 
         let base = phys & !(BUS_BYTES - 1);
-        let word = value.rotate_right((phys % WORD_BYTES + 1) * u8::BITS);
+        let end = (phys + size + BUS_BYTES - 1) & !(BUS_BYTES - 1);
+        let word = value.rotate_right((phys % WORD_BYTES + size) * u8::BITS);
 
-        self.sync_deferred_efb_writeback(base, BUS_BYTES as usize);
-        self.mmio.phys_write_u32(base, word);
-        self.mmio.phys_write_u32(base + WORD_BYTES, word);
+        self.pi.assert_interrupt(InterruptFlag::Error);
+        for address in (base..end).step_by(BUS_BYTES as usize) {
+            self.sync_deferred_efb_writeback(address, BUS_BYTES as usize);
+            self.write_uncached_masked_word(address, word);
+            self.write_uncached_masked_word(address + WORD_BYTES, word);
+        }
 
         #[cfg(feature = "jit")]
-        self.mmio.queue_icbi_for_range(base, BUS_BYTES);
+        self.mmio.queue_icbi_for_range(base, end - base);
+    }
+
+    #[inline(always)]
+    fn write_uncached_masked_word(&mut self, phys: u32, value: u32) {
+        if phys <= RAM_END - 3 || (SYSTEM == WII && (MEM2_BASE..=MEM2_END - 3).contains(&phys)) {
+            self.mmio.phys_write_u32(phys, value);
+            return;
+        }
+
+        self.write_u32_mmio(phys, phys | UNCACHED_ALIAS, value);
+    }
+
+    #[inline(always)]
+    fn is_masked_uncached_store(&self, addr: u32, phys: u32, size: u32) -> bool {
+        let masked = size < size_of::<u32>() as u32 || addr & 3 != 0;
+        let affected = phys <= RAM_END
+            || (SYSTEM == WII && (MEM2_BASE..=MEM2_END).contains(&phys))
+            || (MI_BASE..=MI_END).contains(&phys);
+        masked && affected && self.write_through_or_cache_inhibited(addr)
+    }
+
+    #[inline(always)]
+    fn write_through_or_cache_inhibited(&self, ea: u32) -> bool {
+        if !self.gekko.msr.dr() {
+            return false;
+        }
+
+        for (upper, lower) in self.data_bats() {
+            let upper = BatUpper::from_raw(upper);
+            let valid = if self.gekko.msr.pr() {
+                upper.user_valid()
+            } else {
+                upper.supervisor_valid()
+            };
+            let block = !upper.block_length();
+            if !valid || (ea >> BAT_BLOCK_SHIFT) & block != upper.effective_page() & block {
+                continue;
+            }
+
+            let lower = BatLower::from_raw(lower);
+            return lower.write_through() || lower.cache_inhibited();
+        }
+
+        ea & !crate::mmio::PHYS_MASK == UNCACHED_ALIAS
     }
 
     #[inline(always)]
@@ -339,7 +380,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 1);
         bus_write_hooks!(self, addr, phys, 1, val, {
-            if self.uses_data_cache(addr, phys) {
+            if self.is_masked_uncached_store(addr, phys, 1) {
+                self.store_uncached_masked(phys, val.into(), 1);
+            } else if self.uses_data_cache(addr, phys) {
                 self.mmio.cached_write(phys, &[val]);
             } else if phys <= RAM_END {
                 self.mmio.ram_write_u8(phys, val);
@@ -356,7 +399,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 2);
         bus_write_hooks!(self, addr, phys, 2, val, {
-            if self.uses_data_cache(addr, phys) {
+            if self.is_masked_uncached_store(addr, phys, 2) {
+                self.store_uncached_masked(phys, val.into(), 2);
+            } else if self.uses_data_cache(addr, phys) {
                 self.mmio.cached_write(phys, &val.to_be_bytes());
             } else if phys <= RAM_END - 1 {
                 self.mmio.ram_write_u16(phys, val);
@@ -373,7 +418,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 4);
         bus_write_hooks!(self, addr, phys, 4, val, {
-            if self.uses_data_cache(addr, phys) {
+            if self.is_masked_uncached_store(addr, phys, 4) {
+                self.store_uncached_masked(phys, val, 4);
+            } else if self.uses_data_cache(addr, phys) {
                 self.mmio.cached_write(phys, &val.to_be_bytes());
             } else if phys <= RAM_END - 3 {
                 self.mmio.ram_write_u32(phys, val);

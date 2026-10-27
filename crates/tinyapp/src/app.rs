@@ -507,6 +507,7 @@ impl ApplicationHandler<crate::UserEvent> for App {
                     match &mut *input {
                         HostInput::Gc(pad) => crate::update_pad(pad, key, pressed),
                         HostInput::Wii {
+                            gamecube_pad,
                             wiimote_buttons,
                             wiimote_shake,
                             nunchuk_buttons,
@@ -514,6 +515,7 @@ impl ApplicationHandler<crate::UserEvent> for App {
                             nunchuk_stick_y,
                             ..
                         } => {
+                            crate::update_pad(gamecube_pad, key, pressed);
                             crate::update_wiimote_keys(wiimote_buttons, key, pressed);
                             crate::update_wiimote_motion_keys(wiimote_shake, key, pressed);
                             crate::update_nunchuk_keys(nunchuk_buttons, nunchuk_stick_x, nunchuk_stick_y, key, pressed);

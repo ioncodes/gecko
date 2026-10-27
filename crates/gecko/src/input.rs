@@ -22,6 +22,7 @@ impl InputSink for Arc<Mutex<HostInput>> {
 pub enum HostInput {
     Gc(pad::PadStatus),
     Wii {
+        gamecube_pad: pad::PadStatus,
         nunchuk_attached: bool,
         sideways: bool,
         wiimote_buttons: u16,
@@ -63,6 +64,10 @@ impl HostInput {
 
     pub fn wii_neutral() -> Self {
         Self::Wii {
+            gamecube_pad: pad::PadStatus {
+                connected: true,
+                ..pad::PadStatus::default()
+            },
             nunchuk_attached: true,
             sideways: false,
             wiimote_buttons: 0,

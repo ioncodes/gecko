@@ -591,6 +591,7 @@ impl McpServer {
     async fn set_wiimote(&self, Parameters(args): Parameters<SetWiimoteArgs>) -> Result<CallToolResult, McpError> {
         require_loaded(&self.shared)?;
         let input = gecko::HostInput::Wii {
+            gamecube_pad: gecko::flipper::si::pad::PadStatus::default(),
             nunchuk_attached: true,
             sideways: false,
             wiimote_buttons: args.buttons.unwrap_or(0),
