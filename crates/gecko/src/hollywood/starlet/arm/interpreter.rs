@@ -886,6 +886,12 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
                 let lr = self.cpu.pc().wrapping_add_signed(inst.prefix() as i32);
                 self.cpu.set_lr(lr);
             }
+            thumb::BranchKind::BlxImm => {
+                let target = self.cpu.lr().wrapping_add(inst.suffix() as u32) & !0b11;
+                let return_address = self.cpu.pc().wrapping_sub(2) | 1;
+                self.cpu.set_lr(return_address);
+                self.cpu.branch_exchange(target);
+            }
             thumb::BranchKind::Bll => {
                 let target = self.cpu.lr().wrapping_add(inst.suffix() as u32);
                 let return_address = self.cpu.pc().wrapping_sub(2) | 1;

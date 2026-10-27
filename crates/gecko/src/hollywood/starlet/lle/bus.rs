@@ -9,10 +9,10 @@ use super::regs::{
     AES_BASE, AES_END, ArmInterrupts, Boot0, DI_COVER, DI_STATUS, DI_TRANSFER_END, DI_TRANSFER_START, DiFlags,
     EHCI_BASE, EHCI_END, EXI_BOOT_BASE, EXI_BOOT_END, EXI_BOOT_SIZE, EfuseAddr, ExiControl, Gpio1In, Gpio1Out,
     HW_ALARM, HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE, HW_BOOT0, HW_DIFLAGS, HW_EFUSEADDR, HW_EFUSEDATA, HW_END,
-    HW_EXICTRL, HW_GPIO1IN, HW_GPIO1OUT, HW_IPC_ARMCTRL, HW_IPC_ARMMSG, HW_IPC_PPCCTRL, HW_IPC_PPCMSG, HW_PPCIRQFLAG,
-    HW_PPCIRQMASK, HW_RESETS, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, HW_USB_RESET, NAND_BASE, NAND_END, Resets,
-    SD_CARD_BASE, SD_CARD_END, SDIO_BASE, SDIO_END, SHA_BASE, SHA_END, Spare0, SramProtection, USB_RESET_ALL,
-    USB0_BASE, USB0_END, USB1_BASE, USB1_END,
+    HW_EXICTRL, HW_GPIO1BINTFLAG, HW_GPIO1IN, HW_GPIO1INTFLAG, HW_GPIO1OUT, HW_IPC_ARMCTRL, HW_IPC_ARMMSG,
+    HW_IPC_PPCCTRL, HW_IPC_PPCMSG, HW_PPCIRQFLAG, HW_PPCIRQMASK, HW_RESETS, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER,
+    HW_USB_RESET, NAND_BASE, NAND_END, Resets, SD_CARD_BASE, SD_CARD_END, SDIO_BASE, SDIO_END, SHA_BASE, SHA_END,
+    Spare0, SramProtection, USB_RESET_ALL, USB0_BASE, USB0_END, USB1_BASE, USB1_END,
 };
 use super::seeprom::Seeprom;
 use super::sha::Sha;
@@ -215,6 +215,10 @@ impl Hardware {
             }
             HW_ARMIRQFLAG => {
                 self.interrupt_status = ArmInterrupts::from_raw(self.interrupt_status.raw() & !value);
+                return;
+            }
+            HW_GPIO1BINTFLAG | HW_GPIO1INTFLAG => {
+                self.regs[offset as usize / 4] &= !value;
                 return;
             }
             HW_GPIO1OUT => {
