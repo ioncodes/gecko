@@ -159,6 +159,8 @@ struct Capabilities {
 struct PresentState {
     #[bits(16)]
     pub card_inserted: bool,
+    #[bits(19)]
+    pub write_enabled: bool,
 }
 
 #[chapa::bitfield(u32, order = lsb0)]
@@ -208,7 +210,10 @@ impl SdCard {
             ARGUMENT => registers.argument,
             TRANSFER_COMMAND => registers.transfer_command,
             RESPONSE..=RESPONSE_END => self.response[((offset - RESPONSE) / 4) as usize],
-            PRESENT_STATE => PresentState::zeroed().with_card_inserted(card.is_inserted()).raw(),
+            PRESENT_STATE => PresentState::zeroed()
+                .with_card_inserted(card.is_inserted())
+                .with_write_enabled(card.is_inserted())
+                .raw(),
             HOST_POWER_CONTROL => registers.host_power_control,
             CLOCK_TIMEOUT_RESET => self.clock.raw(),
             INTERRUPT_STATUS => self.interrupt_status,

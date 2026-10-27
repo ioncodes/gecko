@@ -357,7 +357,9 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             RAM_BASE..=RAM_END => (&self.ram, phys as usize),
             EFB_BASE..=EFB_END => (&self.efb, (phys - EFB_BASE) as usize),
             HW_REG_BASE..=HW_REG_END => (&self.hwr, (phys - HW_REG_BASE) as usize),
-            IPL_BASE..=IPL_END => (&self.ipl, (phys - IPL_BASE) as usize),
+            IPL_BASE..=IPL_END if ((phys - IPL_BASE) as usize) < self.ipl.len() => {
+                (&self.ipl, (phys - IPL_BASE) as usize)
+            }
             LCACHE_BASE..=LCACHE_END => (&self.lcache, (phys - LCACHE_BASE) as usize),
             MEM2_BASE..=MEM2_END if SYSTEM == WII => (&self.mem2, (phys - MEM2_BASE) as usize),
             _ => {
@@ -376,7 +378,9 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             RAM_BASE..=RAM_END => (&mut self.ram, phys as usize),
             EFB_BASE..=EFB_END => (&mut self.efb, (phys - EFB_BASE) as usize),
             HW_REG_BASE..=HW_REG_END => (&mut self.hwr, (phys - HW_REG_BASE) as usize),
-            IPL_BASE..=IPL_END => (&mut self.ipl, (phys - IPL_BASE) as usize),
+            IPL_BASE..=IPL_END if ((phys - IPL_BASE) as usize) < self.ipl.len() => {
+                (&mut self.ipl, (phys - IPL_BASE) as usize)
+            }
             LCACHE_BASE..=LCACHE_END => (&mut self.lcache, (phys - LCACHE_BASE) as usize),
             MEM2_BASE..=MEM2_END if SYSTEM == WII => (&mut self.mem2, (phys - MEM2_BASE) as usize),
             _ => {
