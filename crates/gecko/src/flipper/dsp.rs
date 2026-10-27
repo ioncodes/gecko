@@ -965,7 +965,7 @@ impl<const SYSTEM: SystemId> DspJitHandle for jit::JitEngine<SYSTEM> {
             Some(entry) => entry,
             None => self.lookup_or_compile(iram, irom, start_pc),
         };
-        unsafe { Self::run_block(self, ctx_ptr, entry) }
+        Self::run_block(self, ctx_ptr, entry)
     }
 
     fn record_chain_depth(&mut self, depth: u32) {
