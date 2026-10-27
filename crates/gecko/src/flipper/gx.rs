@@ -164,6 +164,13 @@ impl XfbRegion {
             Self::hash_ram(ram, base, self.stride, self.width, self.height).is_some_and(|now| now != prev)
         })
     }
+
+    pub fn overlaps(&self, base: u32, range_base: u32, range_len: u64) -> bool {
+        let end = u64::from(base) + Self::ram_len(self.stride, self.width, self.height) as u64;
+        let range_end = u64::from(range_base) + range_len;
+
+        u64::from(base) < range_end && u64::from(range_base) < end
+    }
 }
 
 // Drop regions that haven't been re-copied for a few frames so dead layouts
@@ -176,13 +183,9 @@ fn cpu_written_xfb_base(
     frame_base: u32,
     frame_size: u64,
 ) -> Option<u32> {
-    let frame_end = frame_base as u64 + frame_size;
     regions
         .iter()
-        .filter(|&(&base, region)| {
-            let end = base as u64 + XfbRegion::ram_len(region.stride, region.width, region.height) as u64;
-            (base as u64) < frame_end && (frame_base as u64) < end
-        })
+        .filter(|&(&base, region)| region.overlaps(base, frame_base, frame_size))
         .filter_map(|(&base, region)| region.cpu_written(ram, base).then_some(base))
         .min()
 }
@@ -312,14 +315,17 @@ pub fn present_xfb<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
 
     let (frame_w, frame_h) = sys.vi.frame_dimensions();
 
-    if sys.gx.xfb_copy_seq == 0 {
-        let stride = frame_w * 2;
-        let base = if sys.vi.dcr.interlaced() && sys.vi.latched_even_field {
-            sys.vi.latched_xfb_base.saturating_sub(stride)
-        } else {
-            sys.vi.latched_xfb_base
-        };
-        self::present_raw_xfb(sys, base, frame_w, frame_h, stride, frame_w, frame_h);
+    let raw_stride = frame_w * 2;
+    let raw_base = sys.vi.latched_field_base(raw_stride);
+    let raw_len = u64::from(raw_stride) * u64::from(frame_h);
+    let has_gpu_copy = sys
+        .gx
+        .xfb_regions
+        .iter()
+        .any(|(&base, region)| region.overlaps(base, raw_base, raw_len));
+
+    if !has_gpu_copy {
+        self::present_raw_xfb(sys, raw_base, frame_w, frame_h, raw_stride, frame_w, frame_h);
         return;
     }
 
@@ -340,12 +346,7 @@ pub fn present_xfb<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     let xfb_bytes = bytes_per_row * frame_h as u64;
     let stride_in_pixels = (bytes_per_row / 2) as u32;
 
-    let vi_base = sys.vi.latched_xfb_base;
-    let frame_base = if sys.vi.dcr.interlaced() && sys.vi.latched_even_field {
-        vi_base.saturating_sub(bytes_per_row as u32)
-    } else {
-        vi_base
-    };
+    let frame_base = sys.vi.latched_field_base(bytes_per_row as u32);
 
     // TODO: Verify this
     let cpu_written_base = cpu_written_xfb_base(&sys.gx.xfb_regions, &sys.mmio.ram_view(), frame_base, xfb_bytes);

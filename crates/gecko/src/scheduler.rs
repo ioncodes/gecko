@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use crate::flipper::vi::regs::RefreshRate;
 use crate::system::{self, System, SystemId};
@@ -14,6 +15,11 @@ pub const fn cpu_clock(system: SystemId) -> u64 {
         system::GC  => 486_000_000,
         _ => unreachable!(),
     }
+}
+
+#[inline(always)]
+pub fn cycles_to_duration(system: SystemId, cycles: u64) -> Duration {
+    Duration::from_nanos((u128::from(cycles) * 1_000_000_000 / u128::from(cpu_clock(system))) as u64)
 }
 
 #[inline(always)]

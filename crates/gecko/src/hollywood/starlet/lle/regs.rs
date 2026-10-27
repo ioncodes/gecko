@@ -56,6 +56,7 @@ pub(super) const HW_PPCIRQMASK: u32 = 0x034;
 pub(super) const HW_ARMIRQFLAG: u32 = 0x038;
 pub(super) const HW_ARMIRQMASK: u32 = 0x03C;
 pub(super) const HW_SRNPROT: u32 = 0x060;
+pub(super) const HW_AHBPROT: u32 = 0x064;
 pub(super) const HW_EXICTRL: u32 = 0x070;
 pub(super) const HW_USB_RESET: u32 = 0x088;
 pub(super) const HW_GPIO1BINTFLAG: u32 = 0x0D0;
@@ -138,6 +139,8 @@ pub(super) struct Boot0 {
 #[chapa::bitfield(u32, order = lsb0)]
 #[derive(Copy, Clone, Debug)]
 pub(super) struct SramProtection {
+    #[bits(3)]
+    pub broadway_access: bool,
     #[bits(5)]
     pub bank_swap: bool,
 }

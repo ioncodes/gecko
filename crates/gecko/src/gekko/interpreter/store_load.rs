@@ -15,7 +15,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
         }
         opcode::STH | opcode::STHU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
-            ctx.write_u16(addr, ctx.gekko.read_gpr(instr.rs()) as u16);
+            ctx.store_halfword(addr, ctx.gekko.read_gpr(instr.rs()));
             if OP == opcode::STHU {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
@@ -144,7 +144,7 @@ pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYST
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            ctx.write_u16(addr, ctx.gekko.read_gpr(instr.rs()) as u16);
+            ctx.store_halfword(addr, ctx.gekko.read_gpr(instr.rs()));
             if OP == opcode::STHUX {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }

@@ -8,8 +8,8 @@ const SRAM_SIZE: usize = BANK_A_SIZE + BANK_B_SIZE;
 const BOOT_ROM_SIZE: usize = 0x2000;
 const WINDOW_SIZE: usize = 0x2_0000;
 
-const LOW_WINDOW_BASE: u32 = 0x0D40_0000;
-const LOW_WINDOW_END: u32 = LOW_WINDOW_BASE + WINDOW_SIZE as u32 - 1;
+pub(super) const LOW_WINDOW_BASE: u32 = 0x0D40_0000;
+pub(super) const LOW_WINDOW_END: u32 = LOW_WINDOW_BASE + WINDOW_SIZE as u32 - 1;
 const MIRROR_BASE: u32 = 0xFFF0_0000;
 const MIRROR_END: u32 = HIGH_WINDOW_BASE - 1;
 const HIGH_WINDOW_BASE: u32 = 0xFFFE_0000;

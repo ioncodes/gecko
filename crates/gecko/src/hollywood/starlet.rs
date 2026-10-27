@@ -31,6 +31,20 @@ impl Starlet {
         matches!(self, Self::Lle(lle) if lle.broadway_reset_held())
     }
 
+    pub(crate) fn read_broadway_word(&self, address: u32) -> Option<u32> {
+        match self {
+            Self::Lle(lle) => lle.read_broadway_word(address),
+            Self::Hle(_) => None,
+        }
+    }
+
+    pub(crate) fn write_broadway_word(&mut self, address: u32, value: u32) -> bool {
+        match self {
+            Self::Lle(lle) => lle.write_broadway_word(address, value),
+            Self::Hle(_) => false,
+        }
+    }
+
     pub(crate) fn take_broadway_boot(&mut self) -> Option<[u8; lle::EXI_BOOT_SIZE]> {
         match self {
             Self::Hle(_) => None,

@@ -173,6 +173,14 @@ impl StarletLle {
         self.hw.broadway_reset_held()
     }
 
+    pub(super) fn read_broadway_word(&self, address: u32) -> Option<u32> {
+        self.hw.read_broadway_word(address)
+    }
+
+    pub(super) fn write_broadway_word(&mut self, address: u32, value: u32) -> bool {
+        self.hw.write_broadway_word(address, value)
+    }
+
     pub(super) fn run<const SYSTEM: SystemId>(
         &mut self,
         mmio: &mut Mmio<SYSTEM>,

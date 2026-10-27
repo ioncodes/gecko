@@ -1464,9 +1464,10 @@ pub fn control<const OP: usize, const SYSTEM: SystemId>(ctx: &mut TranslatorCtx,
 
             ctx.builder.switch_to_block(skip_block);
             ctx.builder.seal_block(skip_block);
+            let skipped = Instruction::from_words(instr.imm16(), 0);
             let nia_off = abi::dsp_nia_offset_max() as i32;
             let nia = ctx.load_u16(nia_off);
-            let new_nia = ctx.builder.ins().iadd_imm(nia, 1);
+            let new_nia = ctx.builder.ins().iadd_imm(nia, skipped.size() as i64);
             ctx.store_u16(new_nia, nia_off);
             ctx.builder.ins().jump(end_block, &[]);
 

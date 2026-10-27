@@ -1,5 +1,6 @@
 use gecko::HostInput;
 use gecko::flipper::gx::recorder::FifoRecorder;
+use gecko::pacing::FramePacer;
 use gecko::system::{System, SystemId};
 use spin_sleep::SpinSleeper;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,7 @@ pub fn emu_thread<const SYSTEM: SystemId>(
 ) {
     let sleeper = SpinSleeper::default();
     let throttle_step = Duration::from_micros(5);
+    let mut pacer = FramePacer::default();
 
     while !start_gate.load(Ordering::Acquire) {
         if shutdown.load(Ordering::Relaxed) {
@@ -48,7 +50,14 @@ pub fn emu_thread<const SYSTEM: SystemId>(
         }
 
         emulator.sample_host_input();
+        let start_cycles = emulator.scheduler.cycles;
         emulator.run_until_vsync();
+
+        if throttle {
+            sleeper.sleep(pacer.frame_delay(&emulator, start_cycles));
+        } else {
+            pacer.reset();
+        }
 
         if savestate_requests.save.swap(false, Ordering::Relaxed) {
             match emulator.save_state_to_file(&savestate_path) {

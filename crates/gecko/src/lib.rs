@@ -12,6 +12,7 @@ pub mod input;
 pub mod ipl;
 pub mod jit;
 pub mod mmio;
+pub mod pacing;
 pub mod paths;
 #[cfg(any(
     feature = "jit-stats",

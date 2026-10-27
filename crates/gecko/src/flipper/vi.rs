@@ -225,6 +225,14 @@ impl VideoInterface {
         (if width == 0 { 640 } else { width }, height)
     }
 
+    pub fn latched_field_base(&self, stride: u32) -> u32 {
+        if self.dcr.interlaced() && self.latched_even_field {
+            self.latched_xfb_base.saturating_sub(stride)
+        } else {
+            self.latched_xfb_base
+        }
+    }
+
     pub fn xfb_addr(&self) -> u32 {
         if self.dcr.interlaced() && self.in_even_field() {
             if self.tfbl.page_offset() {

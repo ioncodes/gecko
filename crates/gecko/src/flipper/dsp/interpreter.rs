@@ -410,7 +410,8 @@ pub fn control<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>
         opcode::IFCC => {
             let branch_control = BranchControl::from(instr.cond());
             if !branch_control.evaluate(&ctx.dsp) {
-                ctx.dsp.registers.nia = ctx.dsp.registers.nia.wrapping_add(1);
+                let skipped = Instruction::from_words(ctx.dsp.read_imem(ctx.dsp.registers.nia), 0);
+                ctx.dsp.registers.nia = ctx.dsp.registers.nia.wrapping_add(skipped.size());
             }
         }
         opcode::CALLCC => {

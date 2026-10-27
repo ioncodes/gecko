@@ -108,7 +108,8 @@ pub fn discover(iram: &[u8], irom: &[u8], start_pc: u16) -> BlockSpec {
         };
 
         let size = approx_size(w0);
-        let raw = if size == 2 {
+        let kind = self::classify(w0);
+        let raw = if size == 2 || kind == Some(TermKind::IfCc) {
             let w1 = read_imem_word(iram, irom, pc.wrapping_add(1)).unwrap_or(0);
             (w0 as u32) | ((w1 as u32) << 16)
         } else {
@@ -116,7 +117,7 @@ pub fn discover(iram: &[u8], irom: &[u8], start_pc: u16) -> BlockSpec {
         };
         instrs.push(InstrEntry { pc, raw, size });
 
-        if let Some(kind) = classify(w0) {
+        if let Some(kind) = kind {
             term = kind;
             pc = pc.wrapping_add(size as u16);
             break;
