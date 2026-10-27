@@ -7,13 +7,14 @@ use super::modules::{DiscInterface, Ehci, SdCard, Sdio, Usb};
 use super::nand::Nand;
 use super::regs::{
     AES_BASE, AES_END, ArmInterrupts, Boot0, DI_COVER, DI_STATUS, DI_TRANSFER_END, DI_TRANSFER_START, DiFlags,
-    EHCI_BASE, EHCI_END, EXI_BOOT_BASE, EXI_BOOT_END, EXI_BOOT_SIZE, EfuseAddr, ExiControl, Gpio1Out, HW_ALARM,
-    HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE, HW_BOOT0, HW_DIFLAGS, HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_EXICTRL,
-    HW_GPIO1OUT, HW_IPC_ARMCTRL, HW_IPC_ARMMSG, HW_IPC_PPCCTRL, HW_IPC_PPCMSG, HW_PPCIRQFLAG, HW_PPCIRQMASK, HW_RESETS,
-    HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, HW_USB_RESET, NAND_BASE, NAND_END, Resets, SD_CARD_BASE, SD_CARD_END,
-    SDIO_BASE, SDIO_END, SHA_BASE, SHA_END, Spare0, SramProtection, USB_RESET_ALL, USB0_BASE, USB0_END, USB1_BASE,
-    USB1_END,
+    EHCI_BASE, EHCI_END, EXI_BOOT_BASE, EXI_BOOT_END, EXI_BOOT_SIZE, EfuseAddr, ExiControl, Gpio1In, Gpio1Out,
+    HW_ALARM, HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE, HW_BOOT0, HW_DIFLAGS, HW_EFUSEADDR, HW_EFUSEDATA, HW_END,
+    HW_EXICTRL, HW_GPIO1IN, HW_GPIO1OUT, HW_IPC_ARMCTRL, HW_IPC_ARMMSG, HW_IPC_PPCCTRL, HW_IPC_PPCMSG, HW_PPCIRQFLAG,
+    HW_PPCIRQMASK, HW_RESETS, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER, HW_USB_RESET, NAND_BASE, NAND_END, Resets,
+    SD_CARD_BASE, SD_CARD_END, SDIO_BASE, SDIO_END, SHA_BASE, SHA_END, Spare0, SramProtection, USB_RESET_ALL,
+    USB0_BASE, USB0_END, USB1_BASE, USB1_END,
 };
+use super::seeprom::Seeprom;
 use super::sha::Sha;
 use crate::flipper::exi::ExternalInterface;
 use crate::hollywood::ipc::Ipc;
@@ -34,6 +35,7 @@ pub(super) struct Hardware {
     pub(super) broadway_boot: Option<[u8; EXI_BOOT_SIZE]>,
     internal_memory: InternalMemory,
     otp: [u32; 32],
+    seeprom: Seeprom,
     unhandled_registers: BTreeMap<u32, u32>,
 
     regs: Box<[u32; HW_SIZE as usize / 4]>,
@@ -55,7 +57,7 @@ pub(super) struct Hardware {
 }
 
 impl Hardware {
-    pub(super) fn new(boot_rom: Vec<u8>, otp: &[u8; 128], nand: Nand) -> Self {
+    pub(super) fn new(boot_rom: Vec<u8>, otp: &[u8; 128], seeprom: Seeprom, nand: Nand) -> Self {
         let (otp_words, _) = otp.as_chunks();
 
         Self {
@@ -63,6 +65,7 @@ impl Hardware {
             broadway_boot: None,
             internal_memory: InternalMemory::new(boot_rom),
             otp: std::array::from_fn(|i| u32::from_be_bytes(otp_words[i])),
+            seeprom,
             unhandled_registers: BTreeMap::new(),
 
             regs: Box::new([0; HW_SIZE as usize / 4]),
@@ -171,6 +174,9 @@ impl Hardware {
         match offset {
             HW_TIMER => self.timer(),
             HW_ARMIRQFLAG => self.interrupt_status.raw(),
+            HW_GPIO1IN => Gpio1In::from_raw(self.reg(offset))
+                .with_seeprom_data(self.seeprom.output())
+                .raw(),
             HW_BOOT0 => {
                 // We don't know WTF this bullshit is, maybe some HMASTER thing but just a guess
                 let control = Spare0::from_raw(self.reg(HW_SPARE0));
@@ -212,7 +218,10 @@ impl Hardware {
                 return;
             }
             HW_GPIO1OUT => {
-                let code = Gpio1Out::from_raw(value).debug();
+                let next = Gpio1Out::from_raw(value);
+                self.seeprom.write(next);
+
+                let code = next.debug();
                 let current = Gpio1Out::from_raw(self.reg(offset)).debug();
                 if code != current {
                     if code == self.previous_debug {

@@ -76,7 +76,7 @@ struct Args {
     /// Folder to import into an in-memory FAT SD card.
     #[arg(long, value_name = "FOLDER")]
     sd_card: Option<std::path::PathBuf>,
-    
+
     /// Boot the Wii System Menu from NAND using Starlet LLE. Allows --dvd.
     #[arg(long, requires = "console_files", conflicts_with_all = ["dol", "ipl"])]
     system_menu: bool,

@@ -6,6 +6,7 @@ mod memory_controller;
 mod modules;
 mod nand;
 mod regs;
+mod seeprom;
 mod sha;
 mod skip;
 
@@ -59,6 +60,12 @@ pub struct ConsoleFiles {
 
     #[cfg_attr(
         feature = "clap",
+        arg(long, requires = "boot0", help = "Console SEEPROM dump for Starlet LLE")
+    )]
+    pub seeprom: Option<PathBuf>,
+
+    #[cfg_attr(
+        feature = "clap",
         arg(
             long,
             required = false,
@@ -86,9 +93,7 @@ impl ConsoleFiles {
     }
 
     fn read_otp(&self) -> [u8; OTP_SIZE] {
-        read(&self.otp)
-            .try_into()
-            .unwrap_or_else(|otp: Vec<u8>| panic!("{} must be {OTP_SIZE} bytes, not {}", self.otp.display(), otp.len()))
+        read_exact(&self.otp)
     }
 
     fn open_nand(&self) -> nand::Nand {
@@ -99,10 +104,21 @@ impl ConsoleFiles {
             .unwrap_or_else(|err| panic!("failed to open {}: {err}", self.nand.display()));
         nand::Nand::new(file, self.nand_read_only)
     }
+
+    fn read_seeprom(&self) -> seeprom::Seeprom {
+        let data = self.seeprom.as_deref().map_or([0; seeprom::SIZE], read_exact);
+        seeprom::Seeprom::new(&data)
+    }
 }
 
 fn read(path: &Path) -> Vec<u8> {
     std::fs::read(path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
+}
+
+fn read_exact<const N: usize>(path: &Path) -> [u8; N] {
+    read(path)
+        .try_into()
+        .unwrap_or_else(|data: Vec<u8>| panic!("{} must be {N} bytes, not {}", path.display(), data.len()))
 }
 
 pub struct StarletLle {
@@ -116,7 +132,7 @@ pub struct StarletLle {
 impl StarletLle {
     pub fn new(files: &ConsoleFiles) -> Self {
         let otp = files.read_otp();
-        let mut hw = Hardware::new(files.read_boot0(), &otp, files.open_nand());
+        let mut hw = Hardware::new(files.read_boot0(), &otp, files.read_seeprom(), files.open_nand());
 
         let nand_key = otp[NAND_KEY_OFFSET..].first_chunk::<NAND_KEY_SIZE>().unwrap();
         let sysconf = hw.nand.read_sysconf(nand_key);

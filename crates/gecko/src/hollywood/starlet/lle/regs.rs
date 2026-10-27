@@ -59,6 +59,7 @@ pub(super) const HW_SRNPROT: u32 = 0x060;
 pub(super) const HW_EXICTRL: u32 = 0x070;
 pub(super) const HW_USB_RESET: u32 = 0x088;
 pub(super) const HW_GPIO1OUT: u32 = 0x0E0;
+pub(super) const HW_GPIO1IN: u32 = 0x0E8;
 pub(super) const HW_DIFLAGS: u32 = 0x180;
 pub(super) const HW_SPARE0: u32 = 0x188;
 pub(super) const HW_BOOT0: u32 = 0x18C;
@@ -199,8 +200,21 @@ pub(super) struct ShaCtrl {
 #[chapa::bitfield(u32, order = lsb0)]
 #[derive(Copy, Clone, Debug)]
 pub(super) struct Gpio1Out {
+    #[bits(10)]
+    pub seeprom_select: bool,
+    #[bits(11)]
+    pub seeprom_clock: bool,
+    #[bits(12)]
+    pub seeprom_data: bool,
     #[bits(16..=23)]
     pub debug: u8,
+}
+
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone, Debug)]
+pub(super) struct Gpio1In {
+    #[bits(13)]
+    pub seeprom_data: bool,
 }
 
 #[chapa::bitfield(u32, order = lsb0)]
