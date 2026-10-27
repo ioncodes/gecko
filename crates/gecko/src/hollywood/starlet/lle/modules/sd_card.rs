@@ -28,6 +28,8 @@ const CMD_SEND_CID: u8 = 10;
 const CMD_SET_BLOCK_LENGTH: u8 = 16;
 const CMD_READ_SINGLE_BLOCK: u8 = 17;
 const CMD_READ_MULTIPLE_BLOCK: u8 = 18;
+const CMD_WRITE_SINGLE_BLOCK: u8 = 24;
+const CMD_WRITE_MULTIPLE_BLOCK: u8 = 25;
 const ACMD_SET_BUS_WIDTH: u8 = 6;
 const ACMD_SEND_OP_COND: u8 = 41;
 const CMD_APP_COMMAND: u8 = 55;
@@ -328,6 +330,20 @@ impl SdCard {
                 let start = argument as usize;
                 let length = blocks.count() as usize * SECTOR_SIZE;
                 memory.write(self.registers.dma_address, &card.image()[start..start + length]);
+
+                status.set_transfer_complete(true);
+                self.response[0] = card_status.raw();
+            }
+            CMD_WRITE_SINGLE_BLOCK | CMD_WRITE_MULTIPLE_BLOCK => {
+                assert!(command.dma() && !command.read(), "SD card write requires DMA");
+
+                let blocks = BlockSizeCount::from_raw(self.registers.block_size_count);
+                assert_eq!(blocks.size() as usize, SECTOR_SIZE, "SD card DMA block size");
+
+                let start = argument as usize;
+                let length = blocks.count() as usize * SECTOR_SIZE;
+                let data = memory.read(self.registers.dma_address, length);
+                card.image_mut()[start..start + length].copy_from_slice(&data);
 
                 status.set_transfer_complete(true);
                 self.response[0] = card_status.raw();

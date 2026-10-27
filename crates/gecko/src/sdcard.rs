@@ -1,6 +1,6 @@
 use std::io;
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fatfs::{FileSystem, FormatVolumeOptions, FsOptions};
 
@@ -10,6 +10,7 @@ const MAX_CAPACITY: usize = CAPACITY_UNIT * 4096;
 #[derive(Default)]
 pub struct SdCard {
     image: Option<Vec<u8>>,
+    path: PathBuf,
 }
 
 impl SdCard {
@@ -28,6 +29,7 @@ impl SdCard {
 
         Ok(Self {
             image: Some(stream.into_inner()),
+            path: path.to_path_buf(),
         })
     }
 
@@ -37,6 +39,31 @@ impl SdCard {
 
     pub(crate) fn image(&self) -> &[u8] {
         self.image.as_deref().expect("SD card command without an inserted card")
+    }
+
+    pub(crate) fn image_mut(&mut self) -> &mut [u8] {
+        self.image
+            .as_deref_mut()
+            .expect("SD card command without an inserted card")
+    }
+
+    fn write_back(&mut self) -> io::Result<()> {
+        let Some(image) = self.image.take() else {
+            return Ok(());
+        };
+
+        let mut stream = Cursor::new(image);
+        let img = FileSystem::new(&mut stream, FsOptions::new())?;
+        extract_folder(&img.root_dir(), &self.path)?;
+        img.unmount()
+    }
+}
+
+impl Drop for SdCard {
+    fn drop(&mut self) {
+        if let Err(error) = self.write_back() {
+            tracing::error!(%error, path = %self.path.display(), "failed to write back SD card");
+        }
     }
 }
 
@@ -50,6 +77,27 @@ fn copy_folder(source: &Path, dir: &fatfs::Dir<'_, &mut Cursor<Vec<u8>>>) -> io:
         } else {
             let mut file = dir.create_file(name)?;
             io::copy(&mut std::fs::File::open(&path)?, &mut file)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn extract_folder(dir: &fatfs::Dir<'_, &mut Cursor<Vec<u8>>>, target: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(target)?;
+
+    for entry in dir.iter() {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "." || name == ".." {
+            continue;
+        }
+
+        let path = target.join(&name);
+        if entry.is_dir() {
+            extract_folder(&entry.to_dir(), &path)?;
+        } else {
+            io::copy(&mut entry.to_file(), &mut std::fs::File::create(&path)?)?;
         }
     }
 
