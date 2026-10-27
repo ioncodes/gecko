@@ -46,7 +46,7 @@ impl Memory {
         }
     }
 
-    fn shared(len: usize) -> io::Result<Self> {
+    pub(crate) fn shared(len: usize) -> io::Result<Self> {
         if len == 0 {
             return Ok(Self::owned(0));
         }
@@ -97,9 +97,31 @@ pub(crate) struct Fastmem {
     views: Vec<View>,
     code_pages: Vec<u16>,
     host_page_bytes: usize,
+    page_hosts: Vec<usize>,
 }
 
 impl Fastmem {
+    pub(crate) fn with_cache(
+        ram: &Memory,
+        mem2: &Memory,
+        lcache: &Memory,
+        cached_ram: &Memory,
+        cached_mem2: &Memory,
+    ) -> io::Result<Self> {
+        let mut mapping = Self::reserve(ram.len() + mem2.len())?;
+
+        for alias in RAM_ALIASES {
+            if alias == CACHED_ALIAS {
+                mapping.map_ram(alias, cached_ram, cached_mem2)?;
+            } else {
+                mapping.map_ram(alias, ram, mem2)?;
+            }
+        }
+        mapping.map(LCACHE_BASE, lcache, false)?;
+
+        Ok(mapping)
+    }
+
     pub(crate) fn allocate(wii: bool) -> io::Result<(Memory, Memory, Memory, Self)> {
         let host_page_bytes = region::page::size();
         if FASTMEM_PAGE_BYTES % host_page_bytes != 0 {
@@ -114,22 +136,36 @@ impl Fastmem {
         let mem2 = Memory::shared(mem2_len)?;
         let lcache = Memory::shared(LCACHE_SIZE)?;
 
-        let mut mapping = Self {
-            reservation: os::Reservation::new(RESERVATION_BYTES)?,
-            views: Vec::new(),
-            code_pages: vec![0; (RAM_SIZE + mem2_len) / host_page_bytes],
-            host_page_bytes,
-        };
+        let mut mapping = Self::reserve(RAM_SIZE + mem2_len)?;
 
         for alias in RAM_ALIASES {
-            mapping.map(alias, &ram, true)?;
-            if wii {
-                mapping.map(MEM2_BASE | alias, &mem2, true)?;
-            }
+            mapping.map_ram(alias, &ram, &mem2)?;
         }
         mapping.map(LCACHE_BASE, &lcache, false)?;
 
         Ok((ram, mem2, lcache, mapping))
+    }
+
+    fn reserve(ram_bytes: usize) -> io::Result<Self> {
+        let host_page_bytes = region::page::size();
+
+        Ok(Self {
+            reservation: os::Reservation::new(RESERVATION_BYTES)?,
+            views: Vec::new(),
+            code_pages: vec![0; ram_bytes / host_page_bytes],
+            host_page_bytes,
+            page_hosts: vec![usize::MAX; super::FASTMEM_LUT_PAGES],
+        })
+    }
+
+    fn map_ram(&mut self, alias: u32, ram: &Memory, mem2: &Memory) -> io::Result<()> {
+        self.map(alias, ram, true)?;
+
+        if !mem2.is_empty() {
+            self.map(MEM2_BASE | alias, mem2, true)?;
+        }
+
+        Ok(())
     }
 
     fn map(&mut self, ea: u32, memory: &Memory, accessible: bool) -> io::Result<()> {
@@ -163,6 +199,12 @@ impl Fastmem {
     }
 
     pub(crate) fn set_page(&mut self, page: usize, host: usize) -> io::Result<()> {
+        if self.page_hosts[page] == host {
+            return Ok(());
+        }
+
+        self.page_hosts[page] = host;
+
         let ea = page << FASTMEM_PAGE_SHIFT;
         let Some(view) = self.views.iter().find(|view| view.contains(ea)) else {
             assert_eq!(host, 0, "LUT entry outside fastmem backing views");

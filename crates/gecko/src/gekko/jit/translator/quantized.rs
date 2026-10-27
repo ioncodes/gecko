@@ -8,12 +8,12 @@ use crate::system::SystemId;
 use super::{BlockEmitContext, MemSize, emit_fastmem_load, emit_fastmem_lookup, emit_fastmem_store};
 
 fn pointer<const SYSTEM: SystemId>(builder: &mut FunctionBuilder, ctx_ptr: Value, ea: Value, size: MemSize) -> Value {
-    if let Some(address) = super::host_address(builder, ea) {
+    if let Some(address) = super::host_address(builder, ctx_ptr, ea, size.bytes()) {
         return address;
     }
     let bytes = size.bytes() as usize;
 
-    let (base, offset) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (base, offset) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea, size.bytes());
     let top = builder.ins().ushr_imm(ea, 28);
     let cached = builder.ins().icmp_imm(IntCC::Equal, top, 8);
     let uncached = builder.ins().icmp_imm(IntCC::Equal, top, 12);

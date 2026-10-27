@@ -1,6 +1,8 @@
 pub mod bus;
 pub mod constants;
+pub(crate) mod data_cache;
 pub mod fp;
+pub(crate) mod instruction_cache;
 pub mod macros;
 pub mod traits;
 
@@ -20,7 +22,7 @@ use rustc_hash::FxHashSet;
 // A page must fit the entire locked cache without mapping bytes beyond it.
 pub const FASTMEM_LUT_PAGES: usize = 1 << 18;
 /// Physical, cached and uncached EA bases of a RAM bank.
-pub const RAM_ALIASES: [u32; 3] = [0x0000_0000, 0x8000_0000, 0xC000_0000];
+pub const RAM_ALIASES: [u32; 3] = [RAM_BASE, CACHED_ALIAS, UNCACHED_ALIAS];
 pub const FASTMEM_PAGE_BYTES: usize = 1 << 14;
 pub const FASTMEM_PAGE_MASK: u32 = (FASTMEM_PAGE_BYTES as u32) - 1;
 pub const FASTMEM_PAGE_SHIFT: u32 = 14;
@@ -40,6 +42,10 @@ pub const MEM1_LINES: usize = RAM_SIZE >> CODE_LINE_SHIFT as usize;
 pub const MEM2_LINES: usize = MEM2_SIZE >> CODE_LINE_SHIFT as usize;
 
 pub struct Mmio<const SYSTEM: SystemId> {
+    pub(crate) data_cache: Option<data_cache::DataCache>,
+    pub(crate) instruction_cache: instruction_cache::InstructionCache,
+    #[cfg(feature = "jit")]
+    pub(crate) jit_invalidate_all: bool,
     pub ram: Memory,
     pub efb: Vec<u8>,
     pub hwr: Vec<u8>,
@@ -182,6 +188,10 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         };
 
         Mmio {
+            data_cache: None,
+            instruction_cache: Default::default(),
+            #[cfg(feature = "jit")]
+            jit_invalidate_all: false,
             ram,
             efb: vec![0; EFB_SIZE],
             hwr: vec![0; HW_REG_SIZE],
@@ -228,6 +238,8 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
 
     pub(crate) fn set_fastmem_page(&mut self, ea: u32, host: usize) {
         assert_eq!(ea as usize & (FASTMEM_PAGE_BYTES - 1), 0);
+
+        let host = self.data_cache_page_host(ea, host);
 
         let page = (ea >> FASTMEM_PAGE_SHIFT) as usize;
         self.fastmem_lut[page] = host;
@@ -614,6 +626,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     pub fn queue_icbi_for_range(&mut self, phys: u32, len: u32) {
         self.mark_memory_dirty_range(phys, len);
         Self::for_each_code_line(phys, len, |line| {
+            self.instruction_cache.invalidate_line(line);
             if self.is_code_chunk(line) {
                 self.pending_icbi.insert(line);
                 self.jit_dirty = 1;
@@ -726,6 +739,9 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     #[inline(always)]
     pub fn fetch_instruction(&self, addr: u32) -> u32 {
         let phys = virt_to_phys(addr);
+        if self.instruction_cache.enabled && data_cache::is_cached_ram(phys) {
+            return self.cached_instruction(phys);
+        }
         if phys <= RAM_END - 3 {
             self.ram_read_u32(phys)
         } else {

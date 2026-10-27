@@ -93,7 +93,6 @@ impl Bluetooth {
                 self.queue_role_change();
                 self.queue_connection_complete();
                 self.connected = true;
-                self.queue_l2cap_connect_request(L2CAP_PSM_HID_CONTROL, L2CAP_CID_HID_CONTROL);
             }
             OP_REMOTE_NAME_REQUEST => {
                 self.queue_command_status(opcode);
@@ -142,6 +141,14 @@ impl Bluetooth {
             }
             _ => self.queue_command_complete(opcode),
         }
+    }
+
+    pub(super) fn next_hci_event(&mut self) -> Option<Vec<u8>> {
+        let event = self.pending_hci.pop_front()?;
+        if event[0] == EV_CONNECTION_COMPLETE {
+            self.queue_l2cap_connect_request(L2CAP_PSM_HID_CONTROL, L2CAP_CID_HID_CONTROL);
+        }
+        Some(event)
     }
 
     fn queue_command_complete(&mut self, opcode: u16) {

@@ -44,6 +44,43 @@ pub struct Xer {
     pub byte_count: u8,
 }
 
+#[chapa::bitfield(u32, width = 32, order = msb0)]
+#[derive(Clone, Copy, Default)]
+pub struct Hid0 {
+    #[bits(16)]
+    pub instruction_cache_enable: bool,
+    #[bits(17)]
+    pub data_cache_enable: bool,
+    #[bits(19)]
+    pub data_cache_lock: bool,
+    #[bits(20)]
+    pub instruction_cache_invalidate: bool,
+    #[bits(21)]
+    pub data_cache_invalidate: bool,
+}
+
+#[chapa::bitfield(u32, width = 32, order = msb0)]
+#[derive(Clone, Copy, Default)]
+pub struct BatUpper {
+    #[bits(0..=14)]
+    pub effective_page: u32,
+    #[bits(19..=29)]
+    pub block_length: u32,
+    #[bits(30)]
+    pub supervisor_valid: bool,
+    #[bits(31)]
+    pub user_valid: bool,
+}
+
+#[chapa::bitfield(u32, width = 32, order = msb0)]
+#[derive(Clone, Copy, Default)]
+pub struct BatLower {
+    #[bits(25)]
+    pub write_through: bool,
+    #[bits(26)]
+    pub cache_inhibited: bool,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Spr {
     pub xer: Xer,

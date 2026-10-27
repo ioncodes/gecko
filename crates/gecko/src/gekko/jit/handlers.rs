@@ -822,15 +822,15 @@ pub fn nop<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr
     let (builder, local) = unsafe { parts(t.builder_ptr, t.emit_ctx_ptr) };
 
     match OP {
-        opcode::DCBF | opcode::DCBST => {
+        opcode::DCBF | opcode::DCBST | opcode::DCBI => {
             let ea = translator::emit_x_form_ea::<SYSTEM>(builder, t.ctx_ptr, instr);
-            builder.ins().call(local.mark_memory_writeback, &[t.ctx_ptr, ea]);
+            let op = builder.ins().iconst(types::I32, OP as i64);
+            builder.ins().call(local.data_cache_instruction, &[t.ctx_ptr, ea, op]);
             t.handled_natively = true;
         }
         opcode::ISYNC
         | opcode::SYNC
         | opcode::EIEIO
-        | opcode::DCBI
         | opcode::DCBT
         | opcode::DCBTST
         | opcode::DCBA
@@ -847,8 +847,7 @@ pub fn nop<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr
     let _ = (builder, local);
 }
 
-/// dcbz / dcbz_l zero the targeted 32-byte cache line. We have no dcache, so
-/// the zeros go straight to backing memory via the slow store path.
+/// dcbz / dcbz_l zero the targeted cache line through the shared memory handler.
 /// TODO: What happens if games zero out 0x80000000..0x80008000?
 #[inline(always)]
 pub fn dcbz<const OP: usize, const SYSTEM: SystemId>(t: &mut JitTranslator, instr: Instruction) {

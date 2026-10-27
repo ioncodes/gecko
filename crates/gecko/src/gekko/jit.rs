@@ -114,7 +114,7 @@ pub struct ExternFuncs {
     pub do_psq_store: FuncId,
     pub read_timebase: FuncId,
     pub cause_icbi: FuncId,
-    pub mark_memory_writeback: FuncId,
+    pub data_cache_instruction: FuncId,
     pub cause_smc_write: FuncId,
     pub dcbz: FuncId,
 }
@@ -141,6 +141,7 @@ pub struct JitEngine<const SYSTEM: SystemId> {
     faults: fastmem::FaultState,
     fastmem_available: bool,
     fastmem_enabled: bool,
+    cache_ready: Option<usize>,
 }
 
 impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
@@ -202,7 +203,7 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
             do_psq_store: (&'static str, *const u8),
             read_timebase: (&'static str, *const u8),
             cause_icbi: (&'static str, *const u8),
-            mark_memory_writeback: (&'static str, *const u8),
+            data_cache_instruction: (&'static str, *const u8),
             cause_smc_write: (&'static str, *const u8),
             dcbz: (&'static str, *const u8),
         }
@@ -257,9 +258,9 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
                 do_psq_store: ("gecko_jit_do_psq_store_gc", runtime::do_psq_store_gc as *const u8),
                 read_timebase: ("gecko_jit_read_timebase_gc", runtime::read_timebase_gc as *const u8),
                 cause_icbi: ("gecko_jit_cause_icbi_gc", runtime::cause_icbi_gc as *const u8),
-                mark_memory_writeback: (
-                    "gecko_jit_mark_memory_writeback_gc",
-                    runtime::mark_memory_writeback_gc as *const u8,
+                data_cache_instruction: (
+                    "gecko_jit_data_cache_instruction_gc",
+                    runtime::data_cache_instruction_gc as *const u8,
                 ),
                 cause_smc_write: ("gecko_jit_cause_smc_write_gc", runtime::cause_smc_write_gc as *const u8),
                 dcbz: ("gecko_jit_dcbz_gc", runtime::dcbz_gc as *const u8),
@@ -317,9 +318,9 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
                 do_psq_store: ("gecko_jit_do_psq_store_wii", runtime::do_psq_store_wii as *const u8),
                 read_timebase: ("gecko_jit_read_timebase_wii", runtime::read_timebase_wii as *const u8),
                 cause_icbi: ("gecko_jit_cause_icbi_wii", runtime::cause_icbi_wii as *const u8),
-                mark_memory_writeback: (
-                    "gecko_jit_mark_memory_writeback_wii",
-                    runtime::mark_memory_writeback_wii as *const u8,
+                data_cache_instruction: (
+                    "gecko_jit_data_cache_instruction_wii",
+                    runtime::data_cache_instruction_wii as *const u8,
                 ),
                 cause_smc_write: (
                     "gecko_jit_cause_smc_write_wii",
@@ -362,7 +363,7 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
             syms.do_psq_store,
             syms.read_timebase,
             syms.cause_icbi,
-            syms.mark_memory_writeback,
+            syms.data_cache_instruction,
             syms.cause_smc_write,
             syms.dcbz,
         ] {
@@ -540,9 +541,9 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
             cause_icbi: module
                 .declare_function(syms.cause_icbi.0, Linkage::Import, &ctx_u32_sig)
                 .expect("declare cause_icbi"),
-            mark_memory_writeback: module
-                .declare_function(syms.mark_memory_writeback.0, Linkage::Import, &ctx_u32_sig)
-                .expect("declare mark_memory_writeback"),
+            data_cache_instruction: module
+                .declare_function(syms.data_cache_instruction.0, Linkage::Import, &mem_write_sig)
+                .expect("declare data_cache_instruction"),
             dcbz: module
                 .declare_function(syms.dcbz.0, Linkage::Import, &ctx_u32_sig)
                 .expect("declare dcbz"),
@@ -587,6 +588,7 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
             faults: fastmem::FaultState::new(arena_range),
             fastmem_available,
             fastmem_enabled: false,
+            cache_ready: None,
         }
     }
 
@@ -705,6 +707,7 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
         let spec = block::discover::<SYSTEM>(sys, pc);
         let gprs_snapshot = sys.gekko.gprs;
         let gqrs_snapshot = core::array::from_fn(|i| sys.gekko.spr.read_gqr(i as u8));
+        self.cache_ready = sys.mmio.data_cache.as_ref().map(|cache| cache.ready.as_ptr() as usize);
         let entry = self.compile(&spec, &gprs_snapshot, &gqrs_snapshot);
 
         self.cache.insert(pc, entry);
@@ -1021,6 +1024,7 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
         mmio.clear_code_refcount();
         mmio.pending_icbi.clear();
         mmio.jit_dirty = 0;
+        mmio.jit_invalidate_all = false;
     }
 
     fn compile(&mut self, spec: &block::BlockSpec, gprs: &[u32; 32], gqrs: &[u32; 8]) -> BlockEntry {
@@ -1071,6 +1075,7 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
             target_slots: &self.target_slots,
             block_lookup_table_addr,
             fastmem: self.fastmem_enabled,
+            cache_ready: self.cache_ready,
             slowmem: &self.faults.slowmem,
         };
 

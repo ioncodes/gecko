@@ -301,6 +301,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         self.mmio.ipl.extend_from_slice(code);
 
         self.gekko = Gekko::new(IPL_RESET_VECTOR);
+        self.mmio.configure_instruction_cache(false, true);
+        self.mmio.configure_data_cache(false, true);
         self.gekko.msr.set_ip(true);
 
         self.invalidate_code();
@@ -834,15 +836,19 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 }
             }
 
-            jit.run_block(self);
-
             if self.mmio.jit_dirty != 0 {
-                jit.drain_scratch.extend(self.mmio.pending_icbi.drain());
-                while let Some(line) = jit.drain_scratch.pop() {
-                    jit.invalidate_line(&mut self.mmio, line);
+                if self.mmio.jit_invalidate_all {
+                    jit.flush_with_refcount(&mut self.mmio);
+                } else {
+                    jit.drain_scratch.extend(self.mmio.pending_icbi.drain());
+                    while let Some(line) = jit.drain_scratch.pop() {
+                        jit.invalidate_line(&mut self.mmio, line);
+                    }
+                    self.mmio.jit_dirty = 0;
                 }
-                self.mmio.jit_dirty = 0;
             }
+
+            jit.run_block(self);
         }
 
         self.jit = Some(jit);

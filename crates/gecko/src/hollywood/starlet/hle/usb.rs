@@ -185,7 +185,7 @@ impl Bluetooth {
             return Some(0);
         }
 
-        let event = self.pending_hci.pop_front()?;
+        let event = self.next_hci_event()?;
 
         let buf_ptr = super::vec_data(mmio, vec_ptr, 2);
         mmio.phys_slice_mut(buf_ptr, event.len()).copy_from_slice(&event);

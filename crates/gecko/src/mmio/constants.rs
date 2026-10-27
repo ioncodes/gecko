@@ -2,6 +2,7 @@ pub const RAM_BASE: u32 = 0x0000_0000;
 pub const RAM_END: u32 = 0x017F_FFFF;
 pub const RAM_SIZE: usize = 0x0180_0000; // 24 MB
 pub(crate) const UNCACHED_ALIAS: u32 = 0xC000_0000;
+pub(crate) const CACHED_ALIAS: u32 = 0x8000_0000;
 
 pub const EFB_BASE: u32 = 0x0800_0000;
 pub const EFB_END: u32 = 0x081F_FFFF;

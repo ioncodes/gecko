@@ -1,3 +1,5 @@
+use crate::gekko::instruction::opcode;
+use crate::gekko::spr::{BatLower, BatUpper, Hid0};
 #[cfg(feature = "hooks")]
 use crate::hooks::HookFlags;
 use crate::mmio::constants::{
@@ -9,7 +11,10 @@ use crate::mmio::constants::{
     IPC_ALIAS_BASE, IPC_ALIAS_END, IPC_BASE, IPC_END, MEM2_BASE, MEM2_END, MI_BASE, MI_END, PE_BASE, PE_END, PI_BASE,
     PI_END, RAM_END, SI_BASE, SI_END, UNCACHED_ALIAS, VI_BASE, VI_END,
 };
+use crate::mmio::data_cache::{LINE_BYTES, is_cached_ram};
 use crate::system::{System, SystemId, WII};
+
+const BAT_BLOCK_SHIFT: u32 = 17;
 
 macro_rules! bus_read_hooks {
     ($self:ident, $addr:ident, $phys:ident, $size:literal, $body:expr) => {{
@@ -82,6 +87,90 @@ macro_rules! bus_write_hooks {
 }
 
 impl<const SYSTEM: SystemId> System<SYSTEM> {
+    pub(crate) fn uses_data_cache(&self, ea: u32, phys: u32) -> bool {
+        if self.mmio.data_cache.is_none() || !is_cached_ram(phys) {
+            return false;
+        }
+
+        let control = Hid0::from_raw(self.gekko.spr.hid0);
+        if !control.data_cache_enable() {
+            return false;
+        }
+
+        assert!(
+            !control.data_cache_lock(),
+            "unsupported locked data cache at {ea:#010X}"
+        );
+
+        if !self.gekko.msr.dr() {
+            return true;
+        }
+
+        for (upper, lower) in self.data_bats() {
+            let upper = BatUpper::from_raw(upper);
+            let valid = if self.gekko.msr.pr() {
+                upper.user_valid()
+            } else {
+                upper.supervisor_valid()
+            };
+
+            let block = !upper.block_length();
+            if !valid || (ea >> BAT_BLOCK_SHIFT) & block != upper.effective_page() & block {
+                continue;
+            }
+
+            let lower = BatLower::from_raw(lower);
+            if lower.cache_inhibited() {
+                return false;
+            }
+
+            assert!(
+                !lower.write_through(),
+                "unsupported write-through data BAT at {ea:#010X}"
+            );
+
+            return true;
+        }
+
+        ea & UNCACHED_ALIAS != UNCACHED_ALIAS
+    }
+
+    #[inline(always)]
+    fn data_bats(&self) -> [(u32, u32); 8] {
+        let spr = &self.gekko.spr;
+        let mut bats = [
+            (spr.dbat0u, spr.dbat0l),
+            (spr.dbat1u, spr.dbat1l),
+            (spr.dbat2u, spr.dbat2l),
+            (spr.dbat3u, spr.dbat3l),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+        ];
+
+        if SYSTEM == WII {
+            bats[4] = (spr.dbat4u, spr.dbat4l);
+            bats[5] = (spr.dbat5u, spr.dbat5l);
+            bats[6] = (spr.dbat6u, spr.dbat6l);
+            bats[7] = (spr.dbat7u, spr.dbat7l);
+        }
+
+        bats
+    }
+
+    pub(crate) fn data_cache_instruction(&mut self, ea: u32, op: usize) {
+        let (writeback, invalidate) = match op {
+            opcode::DCBF => (true, true),
+            opcode::DCBST => (true, false),
+            opcode::DCBI => (false, true),
+            _ => unreachable!("opcode {op} is not a data cache block instruction"),
+        };
+
+        let phys = self.translate_addr(ea);
+        self.mmio.maintain_data_cache(phys, writeback, invalidate);
+    }
+
     pub(crate) fn refresh_lcache_fastmem(&mut self) {
         let base = crate::mmio::constants::LCACHE_BASE;
         let ptr = if self.bat_translate(base) == base {
@@ -127,24 +216,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
 
         // Check DBATs. GC has 4, Wii's Broadway has 8 (extended BATs).
-        let mut dbats: [(u32, u32); 8] = [
-            (self.gekko.spr.dbat0u, self.gekko.spr.dbat0l),
-            (self.gekko.spr.dbat1u, self.gekko.spr.dbat1l),
-            (self.gekko.spr.dbat2u, self.gekko.spr.dbat2l),
-            (self.gekko.spr.dbat3u, self.gekko.spr.dbat3l),
-            (0, 0),
-            (0, 0),
-            (0, 0),
-            (0, 0),
-        ];
-        if SYSTEM == WII {
-            dbats[4] = (self.gekko.spr.dbat4u, self.gekko.spr.dbat4l);
-            dbats[5] = (self.gekko.spr.dbat5u, self.gekko.spr.dbat5l);
-            dbats[6] = (self.gekko.spr.dbat6u, self.gekko.spr.dbat6l);
-            dbats[7] = (self.gekko.spr.dbat7u, self.gekko.spr.dbat7l);
-        }
-
-        for (batu, batl) in dbats {
+        for (batu, batl) in self.data_bats() {
             // Valid in supervisor (Vs) or problem (Vp) mode
             if (batu & 0x3) == 0 {
                 continue;
@@ -192,7 +264,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 1);
         bus_read_hooks!(self, addr, phys, 1, {
-            if phys <= RAM_END {
+            if self.uses_data_cache(addr, phys) {
+                self.mmio.cached_read::<1>(phys)[0]
+            } else if phys <= RAM_END {
                 self.mmio.ram_read_u8(phys)
             } else {
                 self.read_u8_mmio(phys, addr)
@@ -205,7 +279,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 2);
         bus_read_hooks!(self, addr, phys, 2, {
-            if phys <= RAM_END - 1 {
+            if self.uses_data_cache(addr, phys) {
+                u16::from_be_bytes(self.mmio.cached_read(phys))
+            } else if phys <= RAM_END - 1 {
                 self.mmio.ram_read_u16(phys)
             } else {
                 self.read_u16_mmio(phys, addr)
@@ -218,7 +294,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 4);
         bus_read_hooks!(self, addr, phys, 4, {
-            if phys <= RAM_END - 3 {
+            if self.uses_data_cache(addr, phys) {
+                u32::from_be_bytes(self.mmio.cached_read(phys))
+            } else if phys <= RAM_END - 3 {
                 self.mmio.ram_read_u32(phys)
             } else {
                 self.read_u32_mmio(phys, addr)
@@ -261,7 +339,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 1);
         bus_write_hooks!(self, addr, phys, 1, val, {
-            if phys <= RAM_END {
+            if self.uses_data_cache(addr, phys) {
+                self.mmio.cached_write(phys, &[val]);
+            } else if phys <= RAM_END {
                 self.mmio.ram_write_u8(phys, val);
                 #[cfg(feature = "jit")]
                 self.mmio.queue_icbi_for_range(phys, 1);
@@ -276,7 +356,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 2);
         bus_write_hooks!(self, addr, phys, 2, val, {
-            if phys <= RAM_END - 1 {
+            if self.uses_data_cache(addr, phys) {
+                self.mmio.cached_write(phys, &val.to_be_bytes());
+            } else if phys <= RAM_END - 1 {
                 self.mmio.ram_write_u16(phys, val);
                 #[cfg(feature = "jit")]
                 self.mmio.queue_icbi_for_range(phys, 2);
@@ -291,7 +373,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 4);
         bus_write_hooks!(self, addr, phys, 4, val, {
-            if phys <= RAM_END - 3 {
+            if self.uses_data_cache(addr, phys) {
+                self.mmio.cached_write(phys, &val.to_be_bytes());
+            } else if phys <= RAM_END - 3 {
                 self.mmio.ram_write_u32(phys, val);
                 #[cfg(feature = "jit")]
                 self.mmio.queue_icbi_for_range(phys, 4);
@@ -303,6 +387,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     pub fn dcbz_line(&mut self, ea: u32) {
         let phys = self.translate_addr(ea) & !31;
+        if self.uses_data_cache(ea, phys) {
+            self.mmio.cached_write(phys, &[0; LINE_BYTES]);
+            return;
+        }
+
         if self.mmio.is_code_chunk(phys) {
             return;
         }

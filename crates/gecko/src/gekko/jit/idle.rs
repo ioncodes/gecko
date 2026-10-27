@@ -86,7 +86,7 @@ fn is_cache_op_no_side_effect(instr: crate::gekko::instruction::Instruction) -> 
         return false;
     }
 
-    matches!(instr.xo10(), 86 | 470 | 54 | 278 | 246 | 982 | 758)
+    matches!(instr.xo10(), 278 | 246 | 758)
 }
 
 fn classify_branch_to_self(spec: &BlockSpec) -> Option<IdleClass> {

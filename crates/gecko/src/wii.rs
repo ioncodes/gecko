@@ -75,6 +75,7 @@ impl Wii {
         let mut emu = Self::with_scheduler(entrypoint, Scheduler::new_wii());
         emu.sd_card = sd_card;
         if let Some(lle) = lle {
+            emu.mmio.enable_data_cache();
             emu.starlet = Starlet::Lle(lle);
         }
         emu.starlet.initialize();
@@ -228,7 +229,7 @@ impl Wii {
         emu.gekko.msr.set_data_address_translation(true);
         emu.gekko.msr.set_instruction_address_translation(true);
 
-        emu.gekko.spr.hid0 = 0x0011_C664;
+        emu.write_spr(1008, 0x0011_C664);
         emu.gekko.spr.hid2 = 0xE000_0000;
         emu.gekko.spr.hid4 = 0x8390_0000;
     }

@@ -12,7 +12,8 @@ use crate::gekko::jit::block::{BlockSpec, TermKind};
 use crate::gekko::jit::idle::{self, IdleClass};
 use crate::gekko::jit::{BlockEntry, ExternFuncs, abi};
 use crate::gekko::spr::Spr;
-use crate::mmio::constants::UNCACHED_ALIAS;
+use crate::mmio::constants::{CACHED_ALIAS, UNCACHED_ALIAS};
+use crate::mmio::{CODE_LINE_SHIFT, PHYS_MASK};
 use crate::system::SystemId;
 
 mod gqr;
@@ -24,6 +25,13 @@ pub(crate) struct FunctionBuilder<'a> {
     inner: cranelift_frontend::FunctionBuilder<'a>,
     pub(crate) fastmem: bool,
     fastmem_base: Option<Value>,
+    cache_refill: Option<CacheRefill>,
+}
+
+#[derive(Clone, Copy)]
+struct CacheRefill {
+    ready: Value,
+    refill: FuncRef,
 }
 
 impl<'a> FunctionBuilder<'a> {
@@ -32,6 +40,7 @@ impl<'a> FunctionBuilder<'a> {
             inner: cranelift_frontend::FunctionBuilder::new(func, ctx),
             fastmem: false,
             fastmem_base: None,
+            cache_refill: None,
         }
     }
     pub(crate) fn finalize(self) {
@@ -92,6 +101,7 @@ pub struct ChainContext<'a> {
     pub target_slots: &'a std::cell::RefCell<FxHashMap<u32, usize>>,
     pub block_lookup_table_addr: i64,
     pub fastmem: bool,
+    pub cache_ready: Option<usize>,
     pub slowmem: &'a rustc_hash::FxHashSet<u32>,
 }
 
@@ -141,7 +151,7 @@ pub(crate) struct BlockEmitContext {
     pub(crate) do_psq_store: FuncRef,
     pub(crate) read_timebase: FuncRef,
     pub(crate) cause_icbi: FuncRef,
-    pub(crate) mark_memory_writeback: FuncRef,
+    pub(crate) data_cache_instruction: FuncRef,
     pub(crate) cause_smc_write: FuncRef,
     pub(crate) dcbz: FuncRef,
     pub(crate) fp_guard_emitted: bool,
@@ -236,7 +246,7 @@ pub(crate) fn translate<const SYSTEM: SystemId>(
         do_psq_store: module.declare_func_in_func(extern_funcs.do_psq_store, &mut ctx.func),
         read_timebase: module.declare_func_in_func(extern_funcs.read_timebase, &mut ctx.func),
         cause_icbi: module.declare_func_in_func(extern_funcs.cause_icbi, &mut ctx.func),
-        mark_memory_writeback: module.declare_func_in_func(extern_funcs.mark_memory_writeback, &mut ctx.func),
+        data_cache_instruction: module.declare_func_in_func(extern_funcs.data_cache_instruction, &mut ctx.func),
         cause_smc_write: module.declare_func_in_func(extern_funcs.cause_smc_write, &mut ctx.func),
         dcbz: module.declare_func_in_func(extern_funcs.dcbz, &mut ctx.func),
         fp_guard_emitted: false,
@@ -360,6 +370,10 @@ pub(crate) fn translate<const SYSTEM: SystemId>(
     let mut pending_cycles: i64 = 0;
 
     builder.fastmem_base = chain.fastmem.then(|| builder.ins().get_pinned_reg(types::I64));
+    builder.cache_refill = chain.cache_ready.map(|address| CacheRefill {
+        ready: builder.ins().iconst(types::I64, address as i64),
+        refill: local.read_u8,
+    });
 
     let self_loop_header = is_self_loop.then(|| {
         let header = builder.create_block();
@@ -1105,7 +1119,7 @@ pub(crate) fn emit_mtspr<const SYSTEM: SystemId>(
 ) -> bool {
     let spr_num = instr.spr_swapped() as u16;
     let val = gpr_load::<SYSTEM>(builder, ctx_ptr, instr.rs());
-    let direct = abi::spr_field_offset::<SYSTEM>(spr_num).filter(|_| !Spr::is_dbat(spr_num as u32));
+    let direct = abi::spr_field_offset::<SYSTEM>(spr_num).filter(|_| !Spr::is_dbat(spr_num as u32) && spr_num != 1008);
     if let Some(off) = direct.map(|off| off as i32) {
         builder.ins().store(vmctx_flags(), val, ctx_ptr, off);
 
@@ -2548,7 +2562,9 @@ pub(crate) fn emit_fastmem_lookup<const SYSTEM: SystemId>(
     builder: &mut FunctionBuilder,
     ctx_ptr: Value,
     ea: Value,
+    bytes: u32,
 ) -> (Value, Value) {
+    emit_cache_refill(builder, ctx_ptr, ea, bytes);
     let lut_base = {
         let off = abi::fastmem_lut_ptr_offset::<SYSTEM>() as i32;
         builder.ins().load(types::I64, vmctx_readonly_flags(), ctx_ptr, off)
@@ -2577,19 +2593,66 @@ fn emit_host_lookup<const SYSTEM: SystemId>(
     builder: &mut FunctionBuilder,
     ctx_ptr: Value,
     ea: Value,
+    bytes: u32,
 ) -> (Value, Value) {
-    if let Some(addr) = host_address(builder, ea) {
+    if let Some(addr) = host_address(builder, ctx_ptr, ea, bytes) {
         return (addr, addr);
     }
-    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea, bytes);
     (host_ptr, builder.ins().iadd(host_ptr, page_off))
 }
 
-fn host_address(builder: &mut FunctionBuilder, ea: Value) -> Option<Value> {
+fn emit_cache_refill(builder: &mut FunctionBuilder, ctx_ptr: Value, ea: Value, bytes: u32) {
+    let Some(CacheRefill { ready, refill }) = builder.cache_refill else {
+        return;
+    };
+
+    let last = (bytes > 1).then(|| builder.ins().iadd_imm(ea, i64::from(bytes - 1)));
+
+    let mut lines_ready = emit_line_ready(builder, ready, ea);
+    if let Some(last) = last {
+        let last_ready = emit_line_ready(builder, ready, last);
+        lines_ready = builder.ins().band(lines_ready, last_ready);
+    }
+
+    let slow = builder.create_block();
+    let next = builder.create_block();
+    builder.set_cold_block(slow);
+    builder.ins().brif(lines_ready, next, &[], slow, &[]);
+
+    builder.switch_to_block(slow);
+    builder.seal_block(slow);
+    builder.ins().call(refill, &[ctx_ptr, ea]);
+    if let Some(last) = last {
+        builder.ins().call(refill, &[ctx_ptr, last]);
+    }
+    builder.ins().jump(next, &[]);
+
+    builder.switch_to_block(next);
+    builder.seal_block(next);
+}
+
+fn emit_line_ready(builder: &mut FunctionBuilder, ready: Value, address: Value) -> Value {
+    let alias = builder.ins().band_imm(address, i64::from(!PHYS_MASK));
+    let cached = builder.ins().icmp_imm(IntCC::Equal, alias, i64::from(CACHED_ALIAS));
+
+    let phys = builder.ins().band_imm(address, i64::from(PHYS_MASK));
+    let line = builder.ins().ushr_imm(phys, i64::from(CODE_LINE_SHIFT));
+    let index = builder.ins().iadd_imm(line, 1);
+    let always_ready = builder.ins().iconst(types::I32, 0);
+    let index = builder.ins().select(cached, index, always_ready);
+    let index = builder.ins().uextend(types::I64, index);
+
+    let flag = builder.ins().iadd(ready, index);
+    builder.ins().load(types::I8, vmctx_flags(), flag, 0)
+}
+
+fn host_address(builder: &mut FunctionBuilder, ctx_ptr: Value, ea: Value, bytes: u32) -> Option<Value> {
     if !builder.fastmem {
         return None;
     }
 
+    emit_cache_refill(builder, ctx_ptr, ea, bytes);
     builder.ins().sequence_point();
     let base = builder.fastmem_base.expect("native fastmem base at block entry");
     let offset = builder.ins().uextend(types::I64, ea);
@@ -2633,7 +2696,7 @@ fn emit_lha_at_ea<const SYSTEM: SystemId>(
         builder.ins().sextend(types::I32, swapped)
     };
 
-    let val = if let Some(addr) = host_address(builder, ea) {
+    let val = if let Some(addr) = host_address(builder, ctx_ptr, ea, 2) {
         read_sext(builder, addr)
     } else {
         let fast_block = builder.create_block();
@@ -2642,7 +2705,7 @@ fn emit_lha_at_ea<const SYSTEM: SystemId>(
         let merge = builder.create_block();
         builder.append_block_param(merge, types::I32);
 
-        let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+        let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea, 2);
         let host_addr = builder.ins().iadd(host_ptr, page_off);
         builder
             .ins()
@@ -2729,7 +2792,7 @@ pub(crate) fn emit_u32_store_at_ea<const SYSTEM: SystemId>(
     slow: FuncRef,
     cause_smc_write: FuncRef,
 ) {
-    let (host_ptr, host_addr) = emit_host_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, host_addr) = emit_host_lookup::<SYSTEM>(builder, ctx_ptr, ea, 4);
     emit_fastmem_store::<SYSTEM>(
         builder,
         ctx_ptr,
@@ -2948,7 +3011,7 @@ pub(crate) fn emit_load_xform_brx<const SYSTEM: SystemId>(
 ) {
     let ea = emit_x_form_ea::<SYSTEM>(builder, ctx_ptr, instr);
 
-    if let Some(addr) = host_address(builder, ea) {
+    if let Some(addr) = host_address(builder, ctx_ptr, ea, size.bytes()) {
         let raw = builder.ins().load(size.ir_type(), heap_flags(), addr, 0);
         let value = match size {
             MemSize::U32 => raw,
@@ -2964,7 +3027,7 @@ pub(crate) fn emit_load_xform_brx<const SYSTEM: SystemId>(
     let merge = builder.create_block();
     builder.append_block_param(merge, types::I32);
 
-    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea, size.bytes());
     let host_addr = builder.ins().iadd(host_ptr, page_off);
     builder
         .ins()
@@ -3014,7 +3077,7 @@ pub(crate) fn emit_store_xform_brx<const SYSTEM: SystemId>(
     let ea = emit_x_form_ea::<SYSTEM>(builder, ctx_ptr, instr);
     let val32 = gpr_load::<SYSTEM>(builder, ctx_ptr, instr.rs());
 
-    if let Some(addr) = host_address(builder, ea) {
+    if let Some(addr) = host_address(builder, ctx_ptr, ea, size.bytes()) {
         let value = match size {
             MemSize::U32 => val32,
             _ => builder.ins().ireduce(size.ir_type(), val32),
@@ -3028,7 +3091,7 @@ pub(crate) fn emit_store_xform_brx<const SYSTEM: SystemId>(
     builder.set_cold_block(slow_block);
     let merge = builder.create_block();
 
-    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea, size.bytes());
     let host_addr = builder.ins().iadd(host_ptr, page_off);
     builder
         .ins()
@@ -3278,7 +3341,7 @@ pub(crate) fn emit_lfs_at_ea<const SYSTEM: SystemId>(
     ea: Value,
     slow_f32: FuncRef,
 ) {
-    if let Some(addr) = host_address(builder, ea) {
+    if let Some(addr) = host_address(builder, ctx_ptr, ea, 4) {
         let value = emit_direct_read_f32(builder, addr);
         fpr_store_paired::<SYSTEM>(builder, ctx_ptr, rd, value);
         return;
@@ -3290,7 +3353,7 @@ pub(crate) fn emit_lfs_at_ea<const SYSTEM: SystemId>(
     let merge = builder.create_block();
     builder.append_block_param(merge, types::F64);
 
-    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea, 4);
     let host_addr = builder.ins().iadd(host_ptr, page_off);
     builder
         .ins()
@@ -3325,7 +3388,7 @@ pub(crate) fn emit_lfd_at_ea<const SYSTEM: SystemId>(
     ea: Value,
     slow_f64: FuncRef,
 ) {
-    if let Some(addr) = host_address(builder, ea) {
+    if let Some(addr) = host_address(builder, ctx_ptr, ea, 8) {
         let value = emit_direct_read_f64(builder, addr);
         fpr_store::<SYSTEM>(builder, ctx_ptr, rd, value);
         return;
@@ -3337,7 +3400,7 @@ pub(crate) fn emit_lfd_at_ea<const SYSTEM: SystemId>(
     let merge = builder.create_block();
     builder.append_block_param(merge, types::F64);
 
-    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea, 8);
     let host_addr = builder.ins().iadd(host_ptr, page_off);
     builder
         .ins()
@@ -3372,7 +3435,7 @@ pub(crate) fn emit_stfs_at_ea<const SYSTEM: SystemId>(
 ) {
     let f64v = fpr_load::<SYSTEM>(builder, ctx_ptr, rs);
 
-    if let Some(addr) = host_address(builder, ea) {
+    if let Some(addr) = host_address(builder, ctx_ptr, ea, 4) {
         emit_direct_write_f32(builder, addr, f64v);
         return;
     }
@@ -3382,7 +3445,7 @@ pub(crate) fn emit_stfs_at_ea<const SYSTEM: SystemId>(
     builder.set_cold_block(slow_block);
     let merge = builder.create_block();
 
-    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea, 4);
     let host_addr = builder.ins().iadd(host_ptr, page_off);
     builder
         .ins()
@@ -3418,7 +3481,7 @@ pub(crate) fn emit_stfd_at_ea<const SYSTEM: SystemId>(
 ) {
     let f64v = fpr_load::<SYSTEM>(builder, ctx_ptr, rs);
 
-    if let Some(addr) = host_address(builder, ea) {
+    if let Some(addr) = host_address(builder, ctx_ptr, ea, 8) {
         emit_direct_write_f64(builder, addr, f64v);
         return;
     }
@@ -3428,7 +3491,7 @@ pub(crate) fn emit_stfd_at_ea<const SYSTEM: SystemId>(
     builder.set_cold_block(slow_block);
     let merge = builder.create_block();
 
-    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea, 8);
     let host_addr = builder.ins().iadd(host_ptr, page_off);
     builder
         .ins()
@@ -3776,14 +3839,14 @@ pub(crate) fn emit_psq_load_quantized<const SYSTEM: SystemId>(
 
     builder.switch_to_block(tramp_block);
     builder.seal_block(tramp_block);
-    if let Some(addr) = host_address(builder, ea) {
+    if let Some(addr) = host_address(builder, ctx_ptr, ea, 4) {
         let p0 = emit_direct_read_f32(builder, addr);
         fpr_store::<SYSTEM>(builder, ctx_ptr, fd, p0);
         let p1 = if w {
             builder.ins().f64const(1.0)
         } else {
             let ea1 = builder.ins().iadd_imm(ea, 4);
-            let addr1 = host_address(builder, ea1).unwrap();
+            let addr1 = host_address(builder, ctx_ptr, ea1, 4).unwrap();
             emit_direct_read_f32(builder, addr1)
         };
         ps1_store::<SYSTEM>(builder, ctx_ptr, fd, p1);
@@ -3791,7 +3854,7 @@ pub(crate) fn emit_psq_load_quantized<const SYSTEM: SystemId>(
         return;
     }
 
-    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea, if w { 4 } else { 8 });
     let host_addr = builder.ins().iadd(host_ptr, page_off);
     let fast_f32_block = builder.create_block();
     let slow_f32_block = builder.create_block();
@@ -3873,12 +3936,12 @@ pub(crate) fn emit_psq_store_quantized<const SYSTEM: SystemId>(
 
     builder.switch_to_block(tramp_block);
     builder.seal_block(tramp_block);
-    if let Some(addr) = host_address(builder, ea) {
+    if let Some(addr) = host_address(builder, ctx_ptr, ea, 4) {
         let p0 = fpr_load::<SYSTEM>(builder, ctx_ptr, fs);
         emit_direct_write_f32(builder, addr, p0);
         if !w {
             let ea1 = builder.ins().iadd_imm(ea, 4);
-            let addr1 = host_address(builder, ea1).unwrap();
+            let addr1 = host_address(builder, ctx_ptr, ea1, 4).unwrap();
             let p1 = ps1_load::<SYSTEM>(builder, ctx_ptr, fs);
             emit_direct_write_f32(builder, addr1, p1);
         }
@@ -3886,7 +3949,7 @@ pub(crate) fn emit_psq_store_quantized<const SYSTEM: SystemId>(
         return;
     }
 
-    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea, if w { 4 } else { 8 });
     let host_addr = builder.ins().iadd(host_ptr, page_off);
     let fast_f32_block = builder.create_block();
     let slow_f32_block = builder.create_block();
@@ -3936,7 +3999,7 @@ pub(crate) fn emit_read_f32<const SYSTEM: SystemId>(
     ea: Value,
     slow_f32: FuncRef,
 ) -> Value {
-    if let Some(addr) = host_address(builder, ea) {
+    if let Some(addr) = host_address(builder, ctx_ptr, ea, 4) {
         return emit_direct_read_f32(builder, addr);
     }
 
@@ -3946,7 +4009,7 @@ pub(crate) fn emit_read_f32<const SYSTEM: SystemId>(
     let merge = builder.create_block();
     builder.append_block_param(merge, types::F64);
 
-    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea, 4);
     let host_addr = builder.ins().iadd(host_ptr, page_off);
     builder
         .ins()
@@ -3981,7 +4044,7 @@ pub(crate) fn emit_write_f32<const SYSTEM: SystemId>(
     slow_f32: FuncRef,
     cause_smc_write: FuncRef,
 ) {
-    if let Some(addr) = host_address(builder, ea) {
+    if let Some(addr) = host_address(builder, ctx_ptr, ea, 4) {
         emit_direct_write_f32(builder, addr, f64v);
         return;
     }
@@ -3991,7 +4054,7 @@ pub(crate) fn emit_write_f32<const SYSTEM: SystemId>(
     builder.set_cold_block(slow_block);
     let merge = builder.create_block();
 
-    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea, 4);
     let host_addr = builder.ins().iadd(host_ptr, page_off);
     builder
         .ins()
@@ -4027,7 +4090,7 @@ pub(crate) fn emit_read_ps_pair<const SYSTEM: SystemId>(
     ea: Value,
     slow_f32: FuncRef,
 ) -> Value {
-    if let Some(addr) = host_address(builder, ea) {
+    if let Some(addr) = host_address(builder, ctx_ptr, ea, 8) {
         return emit_direct_read_ps_pair(builder, addr);
     }
 
@@ -4037,7 +4100,7 @@ pub(crate) fn emit_read_ps_pair<const SYSTEM: SystemId>(
     let merge = builder.create_block();
     builder.append_block_param(merge, types::F64X2);
 
-    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea, 8);
     let host_addr = builder.ins().iadd(host_ptr, page_off);
     builder
         .ins()
@@ -4073,7 +4136,7 @@ pub(crate) fn emit_write_ps_pair<const SYSTEM: SystemId>(
     slow_f32: FuncRef,
     cause_smc_write: FuncRef,
 ) {
-    if let Some(addr) = host_address(builder, ea) {
+    if let Some(addr) = host_address(builder, ctx_ptr, ea, 8) {
         emit_direct_write_ps_pair(builder, addr, pair);
         return;
     }
@@ -4083,7 +4146,7 @@ pub(crate) fn emit_write_ps_pair<const SYSTEM: SystemId>(
     builder.set_cold_block(slow_block);
     let merge = builder.create_block();
 
-    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, page_off) = emit_fastmem_lookup::<SYSTEM>(builder, ctx_ptr, ea, 8);
     let host_addr = builder.ins().iadd(host_ptr, page_off);
     builder
         .ins()
@@ -4751,7 +4814,7 @@ pub(crate) fn emit_load_at_ea<const SYSTEM: SystemId>(
     slow: FuncRef,
     update: bool,
 ) {
-    let (host_ptr, host_addr) = emit_host_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, host_addr) = emit_host_lookup::<SYSTEM>(builder, ctx_ptr, ea, size.bytes());
     let val = emit_fastmem_load(builder, ctx_ptr, ea, host_ptr, host_addr, size, slow);
     gpr_store::<SYSTEM>(builder, ctx_ptr, rd, val);
 
@@ -4867,7 +4930,7 @@ pub(crate) fn emit_store_at_ea<const SYSTEM: SystemId>(
     let uncached_merge =
         matches!(size, MemSize::U8).then(|| emit_uncached_store_branch(builder, ctx_ptr, ea, val32, slow));
 
-    let (host_ptr, host_addr) = emit_host_lookup::<SYSTEM>(builder, ctx_ptr, ea);
+    let (host_ptr, host_addr) = emit_host_lookup::<SYSTEM>(builder, ctx_ptr, ea, size.bytes());
     emit_fastmem_store::<SYSTEM>(
         builder,
         ctx_ptr,

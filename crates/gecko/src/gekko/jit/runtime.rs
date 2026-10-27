@@ -529,6 +529,7 @@ pub extern "C" fn do_rfi_wii(sys: *mut core::ffi::c_void) {
 fn cause_icbi<const SYSTEM: SystemId>(sys: *mut System<SYSTEM>, ea: u32) {
     let sys = unsafe { &mut *sys };
     let phys = crate::mmio::virt_to_phys(ea);
+    sys.mmio.instruction_cache.invalidate_line(phys);
     if !sys.mmio.is_code_chunk(phys) {
         return;
     }
@@ -546,20 +547,16 @@ pub extern "C" fn cause_icbi_wii(sys: *mut core::ffi::c_void, ea: u32) {
 }
 
 #[inline(always)]
-fn mark_memory_writeback<const SYSTEM: SystemId>(sys: *mut System<SYSTEM>, ea: u32) {
-    let sys = unsafe { &mut *sys };
-    sys.mmio.mark_memory_dirty_range(
-        crate::mmio::virt_to_phys(ea) & crate::mmio::CODE_LINE_MASK,
-        crate::mmio::CODE_LINE_BYTES,
-    );
+fn data_cache_instruction<const SYSTEM: SystemId>(sys: *mut System<SYSTEM>, ea: u32, op: u32) {
+    unsafe { (*sys).data_cache_instruction(ea, op as usize) };
 }
 
-pub extern "C" fn mark_memory_writeback_gc(sys: *mut core::ffi::c_void, ea: u32) {
-    mark_memory_writeback::<GC>(sys.cast(), ea);
+pub extern "C" fn data_cache_instruction_gc(sys: *mut core::ffi::c_void, ea: u32, op: u32) {
+    data_cache_instruction::<GC>(sys.cast(), ea, op);
 }
 
-pub extern "C" fn mark_memory_writeback_wii(sys: *mut core::ffi::c_void, ea: u32) {
-    mark_memory_writeback::<WII>(sys.cast(), ea);
+pub extern "C" fn data_cache_instruction_wii(sys: *mut core::ffi::c_void, ea: u32, op: u32) {
+    data_cache_instruction::<WII>(sys.cast(), ea, op);
 }
 
 #[inline(always)]
@@ -578,7 +575,9 @@ pub extern "C" fn dcbz_wii(sys: *mut core::ffi::c_void, ea: u32) {
 fn cause_smc_write<const SYSTEM: SystemId>(sys: *mut System<SYSTEM>, ea: u32, size: u32) {
     let sys = unsafe { &mut *sys };
     let phys = crate::mmio::virt_to_phys(ea);
-    sys.mmio.queue_icbi_for_range(phys, size);
+    if !sys.uses_data_cache(ea, phys) {
+        sys.mmio.queue_icbi_for_range(phys, size);
+    }
 }
 
 pub extern "C" fn cause_smc_write_gc(sys: *mut core::ffi::c_void, ea: u32, size: u32) {

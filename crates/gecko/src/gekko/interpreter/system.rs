@@ -1,5 +1,5 @@
 use crate::gekko::instruction::{Instruction, opcode};
-use crate::gekko::spr::Spr;
+use crate::gekko::spr::{Hid0, Spr};
 use crate::gekko::sr::Sr;
 use crate::system::{System, SystemId};
 
@@ -129,13 +129,24 @@ pub fn tw<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) 
 pub fn nop<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
 
-    if matches!(OP, opcode::DCBF | opcode::DCBST) {
-        let base = ctx.gekko.read_gpr_or_zero(instr.ra());
-        let ea = base.wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-        ctx.mmio.mark_memory_dirty_range(
-            crate::mmio::virt_to_phys(ea) & crate::mmio::CODE_LINE_MASK,
-            crate::mmio::CODE_LINE_BYTES,
-        );
+    if !matches!(OP, opcode::DCBF | opcode::DCBST | opcode::DCBI | opcode::ICBI) {
+        return;
+    }
+
+    let base = ctx.gekko.read_gpr_or_zero(instr.ra());
+    let ea = base.wrapping_add(ctx.gekko.read_gpr(instr.rb()));
+
+    if OP == opcode::ICBI {
+        let phys = crate::mmio::virt_to_phys(ea);
+
+        #[cfg(feature = "jit")]
+        ctx.mmio
+            .queue_icbi_for_range(phys & crate::mmio::CODE_LINE_MASK, crate::mmio::CODE_LINE_BYTES);
+
+        #[cfg(not(feature = "jit"))]
+        ctx.mmio.instruction_cache.invalidate_line(phys);
+    } else {
+        ctx.data_cache_instruction(ea, OP);
     }
 }
 
@@ -170,6 +181,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             }
             284 => self.scheduler.set_timebase_lower(val),
             285 => self.scheduler.set_timebase_upper(val),
+            1008 => self.write_hid0(val),
             _ if Spr::is_dbat(num) => {
                 self.gekko.spr.write(num, val);
                 self.refresh_lcache_fastmem();
@@ -195,5 +207,26 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             }
             _ => self.gekko.spr.write(num, val),
         }
+    }
+
+    fn write_hid0(&mut self, val: u32) {
+        let mut control = Hid0::from_raw(val);
+        let invalidate_instructions = control.instruction_cache_enable() && control.instruction_cache_invalidate();
+        let invalidate_data = control.data_cache_enable() && control.data_cache_invalidate();
+
+        self.mmio
+            .configure_instruction_cache(control.instruction_cache_enable(), invalidate_instructions);
+        self.mmio
+            .configure_data_cache(control.data_cache_enable(), invalidate_data);
+
+        if invalidate_instructions {
+            control.set_instruction_cache_invalidate(false);
+        }
+
+        if invalidate_data {
+            control.set_data_cache_invalidate(false);
+        }
+
+        self.gekko.spr.hid0 = control.raw();
     }
 }
