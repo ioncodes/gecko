@@ -2,7 +2,7 @@
 
 # Gecko
 
-A cross-platform GameCube/Wii emulator and debugger written in Rust.
+A cross-platform GameCube/Wii emulator and debugger written in Rust, powered by both LLE and HLE Starlet!
 
 <img src="images/ffcccb.png" width="50%"><img src="images/galaxy.png" width="50%">
 
@@ -37,7 +37,9 @@ Gecko is developed with homebrew development and reverse engineering in mind, bu
 - Controller support
   - Xbox, Steam, etc.
   - PS5 DualSense Wiimote motion control
-- Starlet HLE
+- Starlet HLE and experimental LLE
+  - Run Wii firmware from console dumps
+  - Supports System Menu, BootMii and more!
 - IPL skip patches for NTSC and PAL
 - `wgpu` based renderer backend
   - Supports all major platforms
@@ -81,7 +83,7 @@ On first launch, a guided setup popup asks for an optional DSP ROM (`dsp_rom.bin
 
 Enable **Settings -> Boot -> IPL HLE (GameCube)** to boot GameCube discs using [Hazel's](https://codeberg.org/hazelwiss) built-in IPL replacement, even if a real IPL is installed. The setting is saved as `ipl_hle = true` in `config.toml` and applies the next time you launch a game. Guided setup enables HLE automatically if you leave the IPL file empty. Disable HLE to use your real IPL. **Skip IPL (GameCube)** then controls whether its boot animation is skipped. Either boot method uses Dolphin's DSP ROM unless real DSP dumps are configured.
 
-You can also import an optional Wii NAND folder containing `title/` and `shared2/`. The wizard copies it into `fs/` (or `GECKO_FS_ROOT`) only if that destination does not already exist, preserving existing saves. Otherwise, leave NAND unselected to keep existing storage or generate it on first boot.
+For Starlet HLE you can also import an optional Wii NAND folder containing `title/` and `shared2/`. The wizard copies it into `fs/` (or `GECKO_FS_ROOT`) only if that destination does not already exist, preserving existing saves. Otherwise, leave NAND unselected to keep existing storage or generate it on first boot. Starlet LLE uses a raw NAND image supplied through the command line. See [LLE required files](#starlet-lle).
 
 The launcher scans the configured GameCube and Wii folders for `.iso`, `.rvz` and `.zip` files. Double-clicking on a row opens a dedicated player window for that game. For manual setup, place optional DSP dumps and, if using real IPL boot, a decoded GameCube IPL inside `system` using the names below. Data paths are relative to the working directory or `GECKO_DATA_DIR` when set:
 
@@ -95,7 +97,7 @@ The launcher scans the configured GameCube and Wii folders for `.iso`, `.rvz` an
     IPL.bin                  # GameCube real IPL boot only (must be decoded! see multitool)
     dsp_rom.bin              # optional, GameCube and Wii
     dsp_coef.bin             # optional, GameCube and Wii
-  fs/                        # Wii NAND, auto-generated if missing (or drop in a Dolphin/real dump)
+  fs/                        # Wii HLE NAND folder, auto-generated if missing
 ```
 
 If you're a developer you may want to use `tinyapp` or `debugger` instead, the quickest way to boot up a game is:
@@ -110,6 +112,27 @@ If you're a developer you may want to use `tinyapp` or `debugger` instead, the q
 # Launch a Wii game with real DSP dumps (optional)
 ./tinyapp --dsp dsp_rom.bin --coef dsp_coef.bin --dvd YourGame.rvz
 ```
+
+### Starlet LLE (experimental)
+
+Wii disc and DOL launches use Starlet high-level emulation (HLE) by default. Low-level emulation (LLE) runs the Starlet firmware from your console dumps. Enable it with `--starlet-lle` in `tinyapp`, `debugger` or the `gecko` launcher. LLE is still in development and does not support savestates.
+
+Supply the [required console files](#starlet-lle) with each launch. These examples keep NAND changes in memory with `--nand-read-only`. Omit that option to save changes directly to the NAND image.
+
+```sh
+# Boot the System Menu from NAND
+tinyapp --system-menu --boot0 boot0.bin --otp otp.bin --seeprom seeprom.bin --nand nand.bin --nand-read-only
+
+# Launch a Wii disc with Starlet LLE
+tinyapp --starlet-lle --dvd YourGame.rvz --boot0 boot0.bin --otp otp.bin --seeprom seeprom.bin --nand nand.bin --nand-read-only
+
+# Launch a Wii homebrew DOL with Starlet LLE
+tinyapp --starlet-lle --wii --dol homebrew.dol --boot0 boot0.bin --otp otp.bin --seeprom seeprom.bin --nand nand.bin --nand-read-only
+```
+
+`--system-menu` selects LLE automatically and is available in `tinyapp`. Add `--dvd YourGame.rvz` to start with a disc inserted. The direct disc and DOL examples also work with `debugger`.
+
+`--sd-card <folder>` imports a folder into an in-memory FAT32 SD card. SD files are written back when the frontend closes.
 
 ### Controls
 
@@ -251,6 +274,8 @@ toggle replacements. In tinyapp, use `--no-texture-packs` to disable them or
 
 ### Savestates
 
+Wii savestates are supported with Starlet HLE only. Do not use the save/load actions or `--load-state` in an LLE session.
+
 `tinyapp`, `debugger` and the `gecko` player support saving and loading GameCube and Wii emulation state with `F5` and `F7`. The debugger also provides Save State and Load State menu actions. In `gecko`, these hotkeys are configurable under `Settings > Keyboard Bindings`; requests made while paused are processed after emulation resumes.
 
 Each game has one state slot at `<data dir>/cache/<game ID>/state.gkst`; saving again overwrites it. The data directory defaults to the executable's directory and can be overridden with `GECKO_DATA_DIR`. Sessions without a game ID use `cache/default/state.gkst`.
@@ -303,12 +328,28 @@ multitool ipl --action decode private/IPL.bin private/IPL.decoded.bin
 ```
 
 ### Wii
-A NAND is generated on boot whenever `fs/` is missing. The folder can be overriden using the `GECKO_FS_ROOT` environment variable.
+
+#### Starlet HLE
+
+A NAND filesystem folder is generated on boot whenever `fs/` is missing. The folder can be overridden using the `GECKO_FS_ROOT` environment variable.
 
 ```sh
 # optional!
 GECKO_FS_ROOT=/path/to/dolphin-nand tinyapp --dvd wii_game.rvz # ... and other arguments
 ```
+
+#### Starlet LLE
+
+LLE requires console dumps. The generated HLE filesystem and extracted NAND folders cannot be used as `--nand` images.
+
+| Option             | File                                                                                             |
+| ------------------ | ------------------------------------------------------------------------------------------------ |
+| `--boot0 <file>`   | 8 KiB Starlet boot ROM                                                                           |
+| `--otp <file>`     | 128 byte OTP dump matching the NAND image                                                        |
+| `--nand <file>`    | Raw NAND image including the spare data after each page                                          |
+| `--seeprom <file>` | Optional 256 byte SEEPROM dump from the same console. Defaults to zero-filled data when omitted. |
+
+NAND writes modify the supplied image by default. Use a working copy of your dump or pass `--nand-read-only` to retain writes only for the current session.
 
 ## Examples
 Examples you might find useful:
