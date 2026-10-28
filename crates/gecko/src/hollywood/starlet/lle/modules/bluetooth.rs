@@ -1,6 +1,6 @@
 use crate::hollywood::starlet::arm::Cpu;
 use crate::hollywood::starlet::hle::IPC_EINVAL;
-use crate::hollywood::starlet::hle::usb::Bluetooth as BluetoothDevice;
+use crate::hollywood::starlet::hle::usb::{Bluetooth as BluetoothDevice, SensorBarPosition};
 use crate::mmio::Mmio;
 use crate::system::SystemId;
 
@@ -43,9 +43,9 @@ pub(crate) struct Bluetooth {
 }
 
 impl Bluetooth {
-    pub(crate) fn new(wiimote_address: [u8; 6]) -> Self {
+    pub(crate) fn new(wiimote_address: [u8; 6], sensor_bar: SensorBarPosition) -> Self {
         Self {
-            device: BluetoothDevice::new(wiimote_address),
+            device: BluetoothDevice::new(wiimote_address, sensor_bar),
             pending_reads: Vec::new(),
             closing: None,
             poll_timer: PollTimer::Uninitialized,

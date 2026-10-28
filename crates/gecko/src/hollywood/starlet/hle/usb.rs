@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 pub use wiimote::{
     BTN_A, BTN_B, BTN_DOWN, BTN_HOME, BTN_LEFT, BTN_MINUS, BTN_ONE, BTN_PLUS, BTN_RIGHT, BTN_TWO, BTN_UP,
     IR_CAMERA_HEIGHT, IR_CAMERA_WIDTH, NUNCHUK_BTN_C, NUNCHUK_BTN_Z, NUNCHUK_STICK_CENTER, NUNCHUK_STICK_MAX,
-    NUNCHUK_STICK_MIN, REPORT_HZ,
+    NUNCHUK_STICK_MIN, REPORT_HZ, SensorBarPosition,
 };
 
 const USB_CTRL: u32 = 0;
@@ -37,12 +37,12 @@ pub struct Bluetooth {
 }
 
 impl Bluetooth {
-    pub fn new(wiimote_address: [u8; 6]) -> Self {
+    pub fn new(wiimote_address: [u8; 6], sensor_bar: SensorBarPosition) -> Self {
         Self {
             wiimote_address,
             pending_hci: VecDeque::new(),
             pending_acl: VecDeque::new(),
-            wiimote: wiimote::WiimoteState::default(),
+            wiimote: wiimote::WiimoteState::new(sensor_bar),
             scanning: false,
             connection_requested: false,
             connected: false,

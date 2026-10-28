@@ -22,6 +22,15 @@ pub const NUNCHUK_STICK_MAX: u8 = 0xFF;
 pub const IR_CAMERA_WIDTH: u16 = 1024;
 pub const IR_CAMERA_HEIGHT: u16 = 768;
 
+const SENSOR_BAR_BELOW_OFFSET: u16 = 190;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SensorBarPosition {
+    Below = 0,
+    Above = 1,
+}
+
 const HID_PREFIX_INPUT: u8 = 0xA1;
 const HID_PREFIX_OUTPUT: u8 = 0xA2;
 
@@ -167,6 +176,7 @@ pub(super) struct WiimoteState {
     nunchuk_key_valid: u16,
     nunchuk_cipher: Cipher,
     ir_pointer: Option<(u16, u16)>,
+    sensor_bar: SensorBarPosition,
     accel: [u8; 3],
     accel_override: Option<[u8; 3]>,
     shake_active: bool,
@@ -175,8 +185,8 @@ pub(super) struct WiimoteState {
     dirty: bool,
 }
 
-impl Default for WiimoteState {
-    fn default() -> Self {
+impl WiimoteState {
+    pub(super) fn new(sensor_bar: SensorBarPosition) -> Self {
         let mut eeprom = vec![0u8; WIIMOTE_EEPROM_SIZE];
         eeprom[0..WIIMOTE_EEPROM_CALIBRATION.len()].copy_from_slice(&WIIMOTE_EEPROM_CALIBRATION);
 
@@ -203,6 +213,7 @@ impl Default for WiimoteState {
             nunchuk_key_valid: 0,
             nunchuk_cipher: Cipher::IDENTITY,
             ir_pointer: None,
+            sensor_bar,
             accel: ACCEL_REST,
             accel_override: None,
             shake_active: false,
@@ -396,6 +407,11 @@ impl WiimoteState {
 
         let Some((cx, cy)) = self.ir_pointer else {
             return [None; 4];
+        };
+
+        let cy = match self.sensor_bar {
+            SensorBarPosition::Below => cy.saturating_sub(SENSOR_BAR_BELOW_OFFSET),
+            SensorBarPosition::Above => cy,
         };
 
         let left = cx.saturating_sub(SENSOR_BAR_HALF);

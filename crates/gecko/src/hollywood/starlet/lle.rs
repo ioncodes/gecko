@@ -138,10 +138,11 @@ impl StarletLle {
         let sysconf = hw.nand.read_sysconf(nand_key);
         let wiimote_address = super::hle::sysconf::paired_wiimote_address(&sysconf)
             .expect("NAND SYSCONF has no paired Wiimote for the Bluetooth bridge");
+        let sensor_bar = super::hle::sysconf::sensor_bar_position(&sysconf).expect("NAND SYSCONF has no BT.BAR entry");
 
         Self {
             cpu: Cpu::new(),
-            bluetooth: modules::Bluetooth::new(wiimote_address),
+            bluetooth: modules::Bluetooth::new(wiimote_address, sensor_bar),
             hw,
             pending_cycles: 0,
             bootmii: None,

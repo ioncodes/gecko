@@ -1,4 +1,5 @@
 use crate::hollywood::starlet::hle::fs::nand;
+use crate::hollywood::starlet::hle::usb::SensorBarPosition;
 use crate::hollywood::starlet::hle::{IPC_EINVAL, IosDevice};
 use std::path::Path;
 
@@ -22,6 +23,8 @@ const BT_DINF_SLOT_SIZE: usize = 0x46;
 const BT_DINF_REGISTERED_SLOTS: usize = 10;
 const BT_DINF_ACTIVE_SLOTS: usize = 6;
 const BT_DINF_TOTAL_SLOTS: usize = BT_DINF_REGISTERED_SLOTS + BT_DINF_ACTIVE_SLOTS;
+
+pub(super) const SENSOR_BAR: SensorBarPosition = SensorBarPosition::Above;
 
 pub struct SysConf {
     blob: Vec<u8>,
@@ -178,7 +181,7 @@ fn build_blob(language: u8) -> Vec<u8> {
         (b"BT.DINF", EntryData::BigArray(self::build_bt_dinf())),
         (b"BT.MOT", EntryData::Byte(1)),
         (b"BT.SENS", EntryData::Long(3)),
-        (b"BT.BAR", EntryData::Byte(1)),
+        (b"BT.BAR", EntryData::Byte(SENSOR_BAR as u8)),
         (b"BT.SPKV", EntryData::Byte(0x58)),
         (b"IPL.LNG", EntryData::Byte(language)),
         (b"IPL.AR", EntryData::Byte(1)),
@@ -238,6 +241,16 @@ pub(crate) fn paired_wiimote_address(blob: &[u8]) -> Option<[u8; 6]> {
     address.reverse();
 
     Some(address)
+}
+
+pub(crate) fn sensor_bar_position(blob: &[u8]) -> Option<SensorBarPosition> {
+    let offset = self::entry_data_offset(blob, b"BT.BAR")?;
+
+    match *blob.get(offset)? {
+        0 => Some(SensorBarPosition::Below),
+        1 => Some(SensorBarPosition::Above),
+        position => panic!("unsupported SYSCONF BT.BAR value {position:#04X}"),
+    }
 }
 
 fn encode_type_namelen(type_code: u8, name_len: usize) -> u8 {
