@@ -1,10 +1,13 @@
+use super::cp15::FaultStatus;
 use super::decoder::{arm, registers, thumb};
 use super::shift::Shift;
-use super::{Bus, Cpu, Mode, cp15, multiply};
+use super::{Bus, Cpu, Mode, Psr, cp15, multiply};
 
 const ARM_SEMIHOSTING: u32 = 0x12_3456;
 const THUMB_SEMIHOSTING: u8 = 0xAB;
 const UNDEFINED_INSTRUCTION_VECTOR: u32 = 0x04;
+const DATA_ABORT_VECTOR: u32 = 0x10;
+const DATA_ABORT_RETURN_OFFSET: u32 = 8;
 
 const SYS_WRITEC: u32 = 0x03;
 const SYS_WRITE0: u32 = 0x04;
@@ -15,16 +18,57 @@ impl Cpu {
         let mut interpreter = Interpreter {
             cpu: self,
             mmio,
-            instruction_address: addr,
+            data_abort: None,
         };
         interpreter.execute(instruction);
+
+        if let Some(snapshot) = interpreter.data_abort {
+            self.enter_data_abort(snapshot, addr);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn enter_data_abort(&mut self, snapshot: RegisterSnapshot, addr: u32) {
+        snapshot.restore(self);
+
+        let return_address = addr.wrapping_add(DATA_ABORT_RETURN_OFFSET);
+        self.enter_exception(Mode::Abort, DATA_ABORT_VECTOR, return_address);
+    }
+}
+
+struct RegisterSnapshot {
+    registers: [u32; 16],
+    cpsr: Psr,
+    spsr: [Psr; 5],
+    banks: [[u32; 16]; 5],
+    user_bank: [u32; 16],
+}
+
+impl RegisterSnapshot {
+    fn capture(cpu: &Cpu) -> Self {
+        Self {
+            registers: cpu.registers,
+            cpsr: cpu.cpsr,
+            spsr: cpu.spsr,
+            banks: cpu.banks,
+            user_bank: cpu.user_bank,
+        }
+    }
+
+    fn restore(self, cpu: &mut Cpu) {
+        cpu.registers = self.registers;
+        cpu.cpsr = self.cpsr;
+        cpu.spsr = self.spsr;
+        cpu.banks = self.banks;
+        cpu.user_bank = self.user_bank;
     }
 }
 
 pub(super) struct Interpreter<'a, B> {
     cpu: &'a mut Cpu,
     mmio: &'a mut B,
-    instruction_address: u32,
+    data_abort: Option<RegisterSnapshot>,
 }
 
 impl<B: Bus> Interpreter<'_, B> {
@@ -83,12 +127,11 @@ impl<B: Bus> Interpreter<'_, B> {
     }
 
     fn alignment_abort(&mut self, address: u32, width: u32) -> bool {
-        if !self.cpu.cp15.alignment_fault(address, width) {
+        if !self.cpu.cp15.misaligned(address, width) {
             return false;
         }
 
-        let return_address = self.instruction_address.wrapping_add(8);
-        self.cpu.enter_exception(Mode::Abort, 0x10, return_address);
+        self.data_abort(FaultStatus::Alignment, address);
         true
     }
 
@@ -100,34 +143,53 @@ impl<B: Bus> Interpreter<'_, B> {
         self.read16(addr & !0b1) as i16 as u32
     }
 
+    #[cold]
+    #[inline(never)]
+    fn data_abort(&mut self, status: FaultStatus, address: u32) {
+        self.cpu.cp15.data_fault(status, address);
+        self.data_abort
+            .get_or_insert_with(|| RegisterSnapshot::capture(self.cpu));
+    }
+
+    #[inline]
+    fn translate(&mut self, address: u32) -> Option<u32> {
+        match self.cpu.try_translate(self.mmio, address) {
+            Ok(physical) => Some(physical),
+            Err(status) => {
+                self.data_abort(status, address);
+                None
+            }
+        }
+    }
+
     fn read8(&mut self, address: u32) -> u8 {
-        let address = self.cpu.translate(self.mmio, address);
-        self.mmio.read8(address)
+        self.translate(address).map_or(0, |address| self.mmio.read8(address))
     }
 
     fn read16(&mut self, address: u32) -> u16 {
-        let address = self.cpu.translate(self.mmio, address);
-        self.mmio.read16(address)
+        self.translate(address).map_or(0, |address| self.mmio.read16(address))
     }
 
     fn read32(&mut self, address: u32) -> u32 {
-        let address = self.cpu.translate(self.mmio, address);
-        self.mmio.read32(address)
+        self.translate(address).map_or(0, |address| self.mmio.read32(address))
     }
 
     fn write8(&mut self, address: u32, value: u8) {
-        let address = self.cpu.translate(self.mmio, address);
-        self.mmio.write8(address, value);
+        if let Some(address) = self.translate(address) {
+            self.mmio.write8(address, value);
+        }
     }
 
     fn write16(&mut self, address: u32, value: u16) {
-        let address = self.cpu.translate(self.mmio, address);
-        self.mmio.write16(address, value);
+        if let Some(address) = self.translate(address) {
+            self.mmio.write16(address, value);
+        }
     }
 
     fn write32(&mut self, address: u32, value: u32) {
-        let address = self.cpu.translate(self.mmio, address);
-        self.mmio.write32(address, value);
+        if let Some(address) = self.translate(address) {
+            self.mmio.write32(address, value);
+        }
     }
 
     fn base_written_back(list: u16, base: usize) -> bool {

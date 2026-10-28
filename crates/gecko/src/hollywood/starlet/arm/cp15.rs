@@ -2,6 +2,16 @@ use super::mmu::TranslationCache;
 
 pub(super) const WAIT_FOR_INTERRUPT: (u8, u8, u8, u8) = (0, 7, 0, 4);
 
+const FAULT_STATUS_MASK: u32 = 0xFF;
+
+#[repr(u32)]
+#[derive(Copy, Clone, Debug)]
+pub(super) enum FaultStatus {
+    Alignment = 1,
+    SectionTranslation = 5,
+    PageTranslation = 7,
+}
+
 #[chapa::bitfield(u32, order = lsb0)]
 #[derive(Copy, Clone)]
 pub(super) struct Control {
@@ -33,6 +43,7 @@ pub(super) struct Cp15 {
     pub(super) translation_table_base: TranslationTableBase,
     pub(super) translations: TranslationCache,
     data_fault_status: u32,
+    instruction_fault_status: u32,
     fault_address: u32,
 }
 
@@ -43,6 +54,7 @@ impl Cp15 {
             translation_table_base: TranslationTableBase::zeroed(),
             translations: TranslationCache::new(),
             data_fault_status: 0,
+            instruction_fault_status: 0,
             fault_address: 0,
         }
     }
@@ -51,14 +63,13 @@ impl Cp15 {
         if self.control.high_vectors() { 0xFFFF_0000 } else { 0 }
     }
 
-    pub(super) fn alignment_fault(&mut self, address: u32, width: u32) -> bool {
-        if !self.control.alignment_check() || address & (width - 1) == 0 {
-            return false;
-        }
+    pub(super) fn misaligned(&self, address: u32, width: u32) -> bool {
+        self.control.alignment_check() && address & (width - 1) != 0
+    }
 
-        self.data_fault_status = 1;
+    pub(super) fn data_fault(&mut self, status: FaultStatus, address: u32) {
+        self.data_fault_status = status as u32;
         self.fault_address = address;
-        true
     }
 
     pub(super) fn read(&self, opc1: u8, crn: u8, crm: u8, opc2: u8) -> Option<u32> {
@@ -66,6 +77,7 @@ impl Cp15 {
             (0, 1, 0, 0) => Some(self.control.raw()),
             (0, 2, 0, 0) => Some(self.translation_table_base.raw()),
             (0, 5, 0, 0) => Some(self.data_fault_status),
+            (0, 5, 0, 1) => Some(self.instruction_fault_status),
             (0, 6, 0, 0) => Some(self.fault_address),
             (0, 7, 10 | 14, 3) => Some(1 << 30),
             _ => None,
@@ -95,8 +107,9 @@ impl Cp15 {
                 self.translation_table_base = TranslationTableBase::from_raw(value);
                 self.translations.clear();
             }
-            (0, 3, 0, 0) | (0, 5, 0, 1) => {}
-            (0, 5, 0, 0) => self.data_fault_status = value & 0xFF,
+            (0, 3, 0, 0) => {}
+            (0, 5, 0, 0) => self.data_fault_status = value & FAULT_STATUS_MASK,
+            (0, 5, 0, 1) => self.instruction_fault_status = value & FAULT_STATUS_MASK,
             (0, 6, 0, 0) => self.fault_address = value,
             (0, 7, 5 | 6 | 7, 0) | (0, 7, 6 | 10 | 14, 1) | (0, 7, 10, 4) => {}
             (0, 8, 5 | 6 | 7, 0 | 1) => self.translations.clear(),

@@ -1,7 +1,7 @@
 mod filesystem;
 
 use super::bus::Memory;
-use super::regs::{ArmInterrupts, NAND_ADDR0, NAND_ADDR1, NAND_CONFIG, NAND_CTRL, NAND_DATABUF, NAND_ECCBUF, NandCtrl};
+use super::regs::{NAND_ADDR0, NAND_ADDR1, NAND_CONFIG, NAND_CTRL, NAND_DATABUF, NAND_ECCBUF, NandCtrl};
 use crate::system::SystemId;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -11,6 +11,12 @@ const PAGE_SIZE: usize = 0x800;
 const SPARE_SIZE: usize = 0x40;
 const RAW_PAGE_SIZE: usize = PAGE_SIZE + SPARE_SIZE;
 const PAGES_PER_BLOCK: u32 = 64;
+const STEPS_PER_MICROSECOND: u64 = 243;
+const COMMAND_SETUP_DELAY_STEPS: u64 = 1;
+const READ_DELAY_STEPS: u64 = 25 * STEPS_PER_MICROSECOND;
+const PROGRAM_DELAY_STEPS: u64 = 200 * STEPS_PER_MICROSECOND;
+const ERASE_DELAY_STEPS: u64 = 1_500 * STEPS_PER_MICROSECOND;
+const RESET_DELAY_STEPS: u64 = 5 * STEPS_PER_MICROSECOND;
 
 const HW_ECC_OFFSET: u32 = 0x40;
 const SPARE_ECC_OFFSET: usize = 0x30;
@@ -42,6 +48,7 @@ pub(super) struct Nand {
     pages: BTreeMap<u32, Vec<u8>>,
     program: Option<(u32, Vec<u8>)>,
     erase: Option<u32>,
+    deadline: Option<u64>,
 
     ctrl: NandCtrl,
     config: u32,
@@ -59,6 +66,7 @@ impl Nand {
             pages: BTreeMap::new(),
             program: None,
             erase: None,
+            deadline: None,
 
             ctrl: NandCtrl::zeroed(),
             config: 0,
@@ -81,19 +89,25 @@ impl Nand {
         }
     }
 
+    pub(super) fn deadline(&self) -> Option<u64> {
+        self.deadline
+    }
+
     pub(super) fn write<const SYSTEM: SystemId>(
         &mut self,
         offset: u32,
         value: u32,
+        now: u64,
         memory: &mut Memory<SYSTEM>,
-        interrupts: &mut ArmInterrupts,
     ) {
         match offset {
             NAND_CTRL => {
                 // Error is controller status, not a writable command flag.
                 self.ctrl = NandCtrl::from_raw(value).with_error(self.ctrl.error());
                 if self.ctrl.exec() {
-                    self.execute(memory, interrupts);
+                    assert!(self.deadline.is_none(), "NAND command submitted while busy");
+                    self.execute(memory);
+                    self.deadline = Some(now + command_delay_steps(self.ctrl.command()));
                 }
             }
             NAND_CONFIG => self.config = value,
@@ -105,7 +119,17 @@ impl Nand {
         }
     }
 
-    fn execute<const SYSTEM: SystemId>(&mut self, memory: &mut Memory<SYSTEM>, interrupts: &mut ArmInterrupts) {
+    pub(super) fn complete(&mut self, now: u64) -> bool {
+        if self.deadline.is_none_or(|deadline| now < deadline) {
+            return false;
+        }
+
+        self.deadline = None;
+        self.ctrl.set_exec(false);
+        self.ctrl.irq()
+    }
+
+    fn execute<const SYSTEM: SystemId>(&mut self, memory: &mut Memory<SYSTEM>) {
         let command = self.ctrl.command();
         let len = self.ctrl.len() as usize;
 
@@ -180,12 +204,6 @@ impl Nand {
                 memory.write(self.eccbuf ^ HW_ECC_OFFSET, &spare[SPARE_ECC_OFFSET..]);
             }
         }
-
-        self.ctrl.set_exec(false);
-
-        if self.ctrl.irq() {
-            interrupts.set_nand(true);
-        }
     }
 
     fn program_column<const SYSTEM: SystemId>(&mut self, memory: &mut Memory<SYSTEM>, len: usize) {
@@ -241,5 +259,15 @@ impl Nand {
         }
 
         data
+    }
+}
+
+fn command_delay_steps(command: u8) -> u64 {
+    match command {
+        CMD_READ_START => READ_DELAY_STEPS,
+        CMD_PROGRAM_CONFIRM => PROGRAM_DELAY_STEPS,
+        CMD_ERASE_CONFIRM => ERASE_DELAY_STEPS,
+        CMD_RESET => RESET_DELAY_STEPS,
+        _ => COMMAND_SETUP_DELAY_STEPS,
     }
 }

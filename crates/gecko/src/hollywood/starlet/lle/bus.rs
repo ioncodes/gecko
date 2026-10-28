@@ -95,6 +95,10 @@ impl Hardware {
             self.interrupt_status.set_sd_card(true);
         }
 
+        if self.nand.complete(self.steps) {
+            self.interrupt_status.set_nand(true);
+        }
+
         if self.steps.is_multiple_of(TIMER_DIVIDER) && self.timer() == self.reg(HW_ALARM) {
             self.interrupt_status.set_timer(true);
         }
@@ -112,7 +116,11 @@ impl Hardware {
             u64::from(ticks)
         };
         let until_alarm = self.steps_until(ticks);
-        let skipped = budget.min(until_alarm) / loop_steps * loop_steps;
+        let until_nand = self
+            .nand
+            .deadline()
+            .map_or(u64::MAX, |deadline| deadline.saturating_sub(self.steps));
+        let skipped = budget.min(until_alarm).min(until_nand) / loop_steps * loop_steps;
 
         self.steps += skipped;
         if skipped == until_alarm {
@@ -477,6 +485,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
             sdio,
             sd_card,
             interrupt_status,
+            steps,
             ..
         } = &mut *self.hw;
 
@@ -506,7 +515,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
             USB1_BASE..=USB1_END => usb[1].write(address - USB1_BASE, value),
             SDIO_BASE..=SDIO_END => sdio.write(address - SDIO_BASE, value),
             SD_CARD_BASE..=SD_CARD_END => sd_card.write(address - SD_CARD_BASE, value, &mut memory, self.sd_card),
-            NAND_BASE..=NAND_END => nand.write(address - NAND_BASE, value, &mut memory, interrupt_status),
+            NAND_BASE..=NAND_END => nand.write(address - NAND_BASE, value, *steps, &mut memory),
             AES_BASE..=AES_END => aes.write(address - AES_BASE, value, &mut memory, interrupt_status),
             SHA_BASE..=SHA_END => sha.write(address - SHA_BASE, value, &mut memory, interrupt_status),
             HW_BASE..=HW_END => {
