@@ -2,7 +2,7 @@
 
 # Gecko
 
-A cross-platform GameCube/Wii emulator and debugger written in Rust, powered by both LLE and HLE Starlet!
+A cross-platform GameCube/Wii emulator and debugger written in Rust.
 
 <img src="images/ffcccb.png" width="50%"><img src="images/galaxy.png" width="50%">
 
@@ -37,7 +37,7 @@ Gecko is developed with homebrew development and reverse engineering in mind, bu
 - Controller support
   - Xbox, Steam, etc.
   - PS5 DualSense Wiimote motion control
-- Starlet HLE and experimental LLE
+- Starlet HLE and [experimental LLE](https://www.youtube.com/watch?v=pKlK5kBDxMQ)
   - Run Wii firmware from console dumps
   - Supports System Menu, BootMii and more!
 - IPL skip patches for NTSC and PAL
@@ -114,6 +114,15 @@ If you're a developer you may want to use `tinyapp` or `debugger` instead, the q
 ```
 
 ### Starlet LLE (experimental)
+
+I recommend watching [this YouTube video](https://www.youtube.com/watch?v=pKlK5kBDxMQ) showcasing a full run using a fresh NAND. The video shows the full bootchain incl. installation of BootMii via [The Haxx Bearers](https://github.com/ioncodes/wii-exploits):
+1. boot0, boot1, boot2
+2. IOS, System Menu
+3. Launching Final Fantasy via System Menu
+4. Exploiting the game using The Haxx Bearers
+5. Installing BootMii and The Homebrew Channel
+6. Booting into BootMii
+7. Playing homebrew from The Homebrew Channel
 
 Wii disc and DOL launches use Starlet high-level emulation (HLE) by default. Low-level emulation (LLE) runs the Starlet firmware from your console dumps. Enable it with `--starlet-lle` in `tinyapp`, `debugger` or the `gecko` launcher. LLE is still in development and does not support savestates.
 
