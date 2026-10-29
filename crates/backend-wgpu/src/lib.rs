@@ -474,22 +474,32 @@ impl GxRenderer {
             device.limits().min_uniform_buffer_offset_alignment as u64,
         );
 
+        let copy_filter_wgsl = include_str!("shaders/copy_filter.wgsl");
+        let copy_color_wgsl = format!("{copy_filter_wgsl}\n{}", include_str!("shaders/copy_color.wgsl"));
+        let pack_formats_wgsl = include_str!("shaders/efb_pack_formats.wgsl");
+
+        let xfb_copy_wgsl = format!("{copy_color_wgsl}\n{}", include_str!("shaders/xfb_copy.wgsl"));
         let xfb_copy_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("xfb_copy_shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/xfb_copy.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(xfb_copy_wgsl.into()),
         });
-        let pack_formats_wgsl = include_str!("shaders/efb_pack_formats.wgsl");
+
+        let efb_depth_wgsl = format!(
+            "{copy_filter_wgsl}\n{}\n{pack_formats_wgsl}",
+            include_str!("shaders/efb_depth.wgsl")
+        );
         let efb_depth_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("efb_depth_shader"),
-            source: wgpu::ShaderSource::Wgsl(
-                format!("{}\n{}", include_str!("shaders/efb_depth.wgsl"), pack_formats_wgsl).into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(efb_depth_wgsl.into()),
         });
+
+        let efb_pack_wgsl = format!(
+            "{copy_color_wgsl}\n{}\n{pack_formats_wgsl}",
+            include_str!("shaders/efb_pack.wgsl")
+        );
         let efb_pack_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("efb_pack_shader"),
-            source: wgpu::ShaderSource::Wgsl(
-                format!("{}\n{}", include_str!("shaders/efb_pack.wgsl"), pack_formats_wgsl).into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(efb_pack_wgsl.into()),
         });
 
         // Bindings: 0=FrameUniforms, 1=DrawUniforms, 2-9=textures 0-7, 10-17=samplers 0-7

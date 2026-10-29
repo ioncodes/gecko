@@ -198,6 +198,8 @@ pub const BP_PE_COPY_CLEAR_AR: usize = 0x4F;
 pub const BP_PE_COPY_CLEAR_GB: usize = 0x50;
 pub const BP_PE_COPY_CLEAR_Z: usize = 0x51;
 pub const BP_PE_COPY_CMD: usize = 0x52;
+pub const BP_PE_COPY_FILTER0: usize = 0x53;
+pub const BP_PE_COPY_FILTER1: usize = 0x54;
 
 // EFB dimensions
 pub const EFB_WIDTH: u32 = 640;

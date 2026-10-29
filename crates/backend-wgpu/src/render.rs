@@ -1,7 +1,15 @@
 use crate::{GxRenderer, PendingWriteback, align_up, compute_draw_buffer_layout};
 use gecko::common::Address;
 use gecko::flipper::gx::texture::{self, CopyFormat};
-use gecko::host::XfbPart;
+use gecko::host::{CopyFilter, XfbPart};
+
+#[repr(u32)]
+#[derive(Clone, Copy)]
+enum CopySampleMode {
+    Direct = 0,
+    Half = 1,
+    Linear = 2,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -11,7 +19,47 @@ pub(crate) struct XfbCopyUniforms {
     gamma: f32,
     filter_mode: u32,
     force_opaque: u32,
-    _pad: [u32; 3],
+    native_pixel_size: f32,
+    clamp_y: [f32; 2],
+    filter_rows: [u32; 3],
+    _pad: u32,
+}
+
+impl GxRenderer {
+    fn copy_uniforms(
+        &self,
+        [x, y, width, height]: [u32; 4],
+        [dst_w, dst_h]: [u32; 2],
+        filter: CopyFilter,
+        mode: CopySampleMode,
+    ) -> XfbCopyUniforms {
+        let src_rect = self.scaled_src_rect(x, y, width, height);
+        let pixel_size = self.efb_scale as f32;
+
+        let clamp_top = if filter.clamp_top {
+            src_rect[1] + pixel_size * 0.5
+        } else {
+            f32::MIN
+        };
+
+        let clamp_bottom = if filter.clamp_bottom {
+            src_rect[1] + src_rect[3] - pixel_size * 0.5
+        } else {
+            f32::MAX
+        };
+
+        XfbCopyUniforms {
+            src_rect,
+            dst_size: [dst_w as f32, dst_h as f32],
+            gamma: 1.0,
+            filter_mode: mode as u32,
+            force_opaque: 0,
+            native_pixel_size: pixel_size,
+            clamp_y: [clamp_top, clamp_bottom],
+            filter_rows: filter.rows,
+            _pad: 0,
+        }
+    }
 }
 
 pub(crate) struct EfbPackPipelines {
@@ -157,6 +205,7 @@ impl GxRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        filter: CopyFilter,
         id: u32,
         src_x: u32,
         src_y: u32,
@@ -192,10 +241,20 @@ impl GxRenderer {
         let scaled_h = self.scaled(height);
         let scaled_dst_h = self.scaled(dst_h);
 
-        let needs_shader_copy = dst_h != height || (gamma - 1.0).abs() > f32::EPSILON;
+        let needs_shader_copy = !filter.is_identity() || dst_h != height || (gamma - 1.0).abs() > f32::EPSILON;
         if needs_shader_copy && self.xfb_copy_uniform_write_pending {
             let _ = self.submit_pending(queue);
         }
+
+        let uniforms = XfbCopyUniforms {
+            gamma,
+            ..self.copy_uniforms(
+                [src_x, src_y, width, height],
+                [scaled_w, scaled_dst_h],
+                filter,
+                CopySampleMode::Linear,
+            )
+        };
 
         let mut encoder = self.take_or_create_encoder(device);
 
@@ -251,20 +310,7 @@ impl GxRenderer {
         );
         encoder.push_debug_group(&group_label);
         if needs_shader_copy {
-            encoder.insert_debug_marker("CopyXfb path: shader copy for scale/gamma");
-            let uniforms = XfbCopyUniforms {
-                src_rect: [
-                    scaled_src_x as f32,
-                    scaled_src_y as f32,
-                    scaled_w as f32,
-                    scaled_h as f32,
-                ],
-                dst_size: [scaled_w as f32, scaled_dst_h as f32],
-                gamma,
-                filter_mode: 0,
-                force_opaque: 0,
-                _pad: [0; 3],
-            };
+            encoder.insert_debug_marker("CopyXfb path: shader copy for filter/scale/gamma");
             queue.write_buffer(&self.xfb_copy_uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
             {
@@ -296,8 +342,6 @@ impl GxRenderer {
             // Keep exact 1:1 XFB copies on the raw copy path. Running them
             // through the shader would sample with filtering and can soften
             // the image even when no scaling or gamma is requested.
-            // TODO: We could just call it a trade-off and just have it all go
-            // through? It looks a bit fuzzy, has it's own charm.
             encoder.insert_debug_marker("CopyXfb path: raw texture copy");
             encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -353,6 +397,7 @@ impl GxRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        filter: CopyFilter,
         dest_addr: Address,
         src_x: u32,
         src_y: u32,
@@ -385,23 +430,22 @@ impl GxRenderer {
             let _ = self.submit_pending(queue);
         }
 
-        let uniforms = XfbCopyUniforms {
-            src_rect: self.scaled_src_rect(src_x, src_y, width, height),
-            dst_size: [scaled_dst_w as f32, scaled_dst_h as f32],
-            gamma: 1.0,
-            filter_mode: match source {
-                EfbCopySource::Color { .. } => u32::from(half),
-                EfbCopySource::Depth => 0,
-            },
-            force_opaque: u32::from(matches!(
-                source,
-                EfbCopySource::Color {
-                    alpha_supported: false,
-                    ..
-                }
-            )),
-            _pad: [0; 3],
+        let (mode, force_opaque) = match source {
+            EfbCopySource::Color { alpha_supported, .. } if half => (CopySampleMode::Half, !alpha_supported),
+            EfbCopySource::Color { alpha_supported, .. } => (CopySampleMode::Direct, !alpha_supported),
+            EfbCopySource::Depth => (CopySampleMode::Direct, false),
         };
+
+        let uniforms = XfbCopyUniforms {
+            force_opaque: u32::from(force_opaque),
+            ..self.copy_uniforms(
+                [src_x, src_y, width, height],
+                [scaled_dst_w, scaled_dst_h],
+                filter,
+                mode,
+            )
+        };
+
         let uniform_buffer = match source {
             EfbCopySource::Color { .. } => &self.xfb_copy_uniform_buffer,
             EfbCopySource::Depth => &self.efb_depth_cache_uniform_buffer,
@@ -698,6 +742,7 @@ impl GxRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        filter: CopyFilter,
         dest_addr: Address,
         src_x: u32,
         src_y: u32,
@@ -755,6 +800,7 @@ impl GxRenderer {
             self.execute_depth_writeback(
                 device,
                 queue,
+                filter,
                 dest_addr,
                 src_x,
                 src_y,
@@ -781,6 +827,7 @@ impl GxRenderer {
             self.cache_efb_copy(
                 device,
                 queue,
+                filter,
                 dest_addr,
                 src_x,
                 src_y,
@@ -804,7 +851,8 @@ impl GxRenderer {
             "CopyEfbToTexture addr={dest_addr:#010x} src=({src_x},{src_y} {width}x{height}) fmt={copy_format_enum:?} mip={mipmap} stride={stride} depth={depth_copy}"
         );
 
-        if self.efb_scale > 1 || mipmap {
+        let shader_readback = self.efb_scale > 1 || mipmap || !filter.is_identity();
+        if shader_readback {
             if self.efb_color_readback_uniform_write_pending {
                 let _ = self.submit_pending(queue);
             }
@@ -818,14 +866,19 @@ impl GxRenderer {
                 "efb_color_readback_target",
             );
 
-            let uniforms = XfbCopyUniforms {
-                src_rect: self.scaled_src_rect(src_x, src_y, width, height),
-                dst_size: [readback_width as f32, readback_height as f32],
-                gamma: 1.0,
-                filter_mode: if mipmap { 2 } else { 0 },
-                force_opaque: 0,
-                _pad: [0; 3],
+            let mode = if mipmap {
+                CopySampleMode::Half
+            } else {
+                CopySampleMode::Direct
             };
+
+            let uniforms = self.copy_uniforms(
+                [src_x, src_y, width, height],
+                [readback_width, readback_height],
+                filter,
+                mode,
+            );
+
             queue.write_buffer(
                 &self.efb_color_readback_uniform_buffer,
                 0,
@@ -836,7 +889,7 @@ impl GxRenderer {
         let mut encoder = self.take_or_create_encoder(device);
         encoder.push_debug_group(&group_label);
 
-        let (src_texture, src_origin) = if self.efb_scale == 1 && !mipmap {
+        let (src_texture, src_origin) = if !shader_readback {
             (
                 &self.efb_texture,
                 wgpu::Origin3d {
@@ -911,7 +964,7 @@ impl GxRenderer {
         encoder.pop_debug_group();
         self.current_encoder = Some(encoder);
 
-        if self.efb_scale > 1 || mipmap {
+        if shader_readback {
             self.efb_color_readback_uniform_write_pending = true;
         }
 
@@ -936,6 +989,7 @@ impl GxRenderer {
         self.cache_efb_copy(
             device,
             queue,
+            filter,
             dest_addr,
             src_x,
             src_y,
@@ -955,6 +1009,7 @@ impl GxRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        filter: CopyFilter,
         dest_addr: Address,
         src_x: u32,
         src_y: u32,
@@ -969,8 +1024,13 @@ impl GxRenderer {
         let encode_h = (height / divisor).max(1);
         self.discard_superseded_writebacks(dest_addr, encode_w, encode_h, copy_format_enum, stride);
 
-        let (staging, staging_capacity, bytes_per_row) =
-            self.encode_depth_readback(device, queue, [src_x, src_y, width, height], [encode_w, encode_h]);
+        let (staging, staging_capacity, bytes_per_row) = self.encode_depth_readback(
+            device,
+            queue,
+            filter,
+            [src_x, src_y, width, height],
+            [encode_w, encode_h],
+        );
         let staging_size = bytes_per_row * encode_h as u64;
 
         self.pending_writebacks.push(PendingWriteback {
@@ -1033,6 +1093,7 @@ impl GxRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        filter: CopyFilter,
         [src_x, src_y, width, height]: [u32; 4],
         [encode_w, encode_h]: [u32; 2],
     ) -> (wgpu::Buffer, u64, u64) {
@@ -1049,14 +1110,13 @@ impl GxRenderer {
             let _ = self.submit_pending(queue);
         }
 
-        let uniforms = XfbCopyUniforms {
-            src_rect: self.scaled_src_rect(src_x, src_y, width, height),
-            dst_size: [encode_w as f32, encode_h as f32],
-            gamma: 1.0,
-            filter_mode: 0,
-            force_opaque: 0,
-            _pad: [0; 3],
-        };
+        let uniforms = self.copy_uniforms(
+            [src_x, src_y, width, height],
+            [encode_w, encode_h],
+            filter,
+            CopySampleMode::Direct,
+        );
+
         queue.write_buffer(&self.efb_depth_resolve_uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
         self.efb_depth_resolve_uniform_write_pending = true;
 
@@ -1138,7 +1198,9 @@ impl GxRenderer {
 
         self.flush_pending_draws(device, queue);
 
-        let (staging, capacity, stride) = self.encode_depth_readback(device, queue, rect, [width, height]);
+        let (staging, capacity, stride) =
+            self.encode_depth_readback(device, queue, CopyFilter::IDENTITY, rect, [width, height]);
+
         let submission_index = self.submit_pending(queue);
         let size = stride * height as u64;
 

@@ -727,6 +727,7 @@ impl CopyFormat {
 
     pub fn from_u8_depth(code: u8) -> Option<Self> {
         Some(match code {
+            0x1 => Self::R8,
             0x6 => Self::Z24X8,
             _ => Self::from_u8_color(code)?,
         })

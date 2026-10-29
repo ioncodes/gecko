@@ -1480,8 +1480,10 @@ pub struct DispCopyYScale {
 #[chapa::bitfield(u32, order = lsb0)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PeCopyCmd {
-    #[bits(0..=1)]
-    pub clamp: u8,
+    #[bits(0)]
+    pub clamp_top: bool,
+    #[bits(1)]
+    pub clamp_bottom: bool,
 
     // Texture copy format: bit 3 is the high nibble-bit, bits 4-6 are the low
     // three bits.
@@ -1522,6 +1524,30 @@ impl PeCopyCmd {
     pub fn copy_format(&self) -> u8 {
         ((self.fmt_hi() as u8) << 3) | self.fmt_lo()
     }
+}
+
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CopyFilter0 {
+    #[bits(0..=5)]
+    pub weight0: u32,
+    #[bits(6..=11)]
+    pub weight1: u32,
+    #[bits(12..=17)]
+    pub weight2: u32,
+    #[bits(18..=23)]
+    pub weight3: u32,
+}
+
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CopyFilter1 {
+    #[bits(0..=5)]
+    pub weight4: u32,
+    #[bits(6..=11)]
+    pub weight5: u32,
+    #[bits(12..=17)]
+    pub weight6: u32,
 }
 
 // BP 0x4F BPMEM_CLEAR_AR (PE clear alpha/red)

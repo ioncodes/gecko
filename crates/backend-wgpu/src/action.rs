@@ -707,6 +707,7 @@ impl GxRenderer {
             }
 
             GxAction::CopyXfb {
+                filter,
                 id,
                 src_x,
                 src_y,
@@ -726,6 +727,7 @@ impl GxRenderer {
                 self.execute_copy_xfb(
                     device,
                     queue,
+                    *filter,
                     *id,
                     *src_x,
                     *src_y,
@@ -754,6 +756,7 @@ impl GxRenderer {
             }
 
             GxAction::CopyEfbToTexture {
+                filter,
                 dest_addr,
                 src_x,
                 src_y,
@@ -776,6 +779,7 @@ impl GxRenderer {
                 self.execute_copy_efb_to_texture(
                     device,
                     queue,
+                    *filter,
                     *dest_addr,
                     *src_x,
                     *src_y,

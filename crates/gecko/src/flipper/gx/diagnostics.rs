@@ -34,6 +34,8 @@ pub(super) fn bp_implemented(reg: usize) -> bool {
             | BP_PE_COPY_CLEAR_GB
             | BP_PE_COPY_CLEAR_Z
             | BP_PE_COPY_CMD
+            | BP_PE_COPY_FILTER0
+            | BP_PE_COPY_FILTER1
             | BP_PRELOAD_ADDR
             | BP_PRELOAD_TMEM_EVEN
             | BP_PRELOAD_TMEM_ODD

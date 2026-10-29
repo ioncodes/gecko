@@ -1,6 +1,9 @@
 use crate::common::Address;
 use crate::flipper::gx::draw::{Primitive, Scissor, TextureFormat, Viewport};
-use crate::flipper::gx::regs::{AlphaCompare, BlendMode, ChanCtrl, CullMode, MagFilter, MinFilter, WrapMode, ZMode};
+use crate::flipper::gx::regs::{
+    AlphaCompare, BlendMode, ChanCtrl, CopyFilter0, CopyFilter1, CullMode, MagFilter, MinFilter, PeCopyCmd, WrapMode,
+    ZMode,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
@@ -24,6 +27,37 @@ pub struct TextureKey {
 impl TextureKey {
     pub const fn non_paletted(ram_addr: Address) -> Self {
         Self { ram_addr, variant: 0 }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CopyFilter {
+    pub rows: [u32; 3],
+    pub clamp_top: bool,
+    pub clamp_bottom: bool,
+}
+
+impl CopyFilter {
+    pub const IDENTITY: Self = Self {
+        rows: [0, 64, 0],
+        clamp_top: false,
+        clamp_bottom: false,
+    };
+
+    pub fn from_registers(first: CopyFilter0, second: CopyFilter1, command: PeCopyCmd) -> Self {
+        Self {
+            rows: [
+                first.weight0() + first.weight1(),
+                first.weight2() + first.weight3() + second.weight4(),
+                second.weight5() + second.weight6(),
+            ],
+            clamp_top: command.clamp_top(),
+            clamp_bottom: command.clamp_bottom(),
+        }
+    }
+
+    pub fn is_identity(self) -> bool {
+        self.rows == Self::IDENTITY.rows
     }
 }
 
@@ -112,6 +146,7 @@ pub enum GxAction {
     /// Copy the EFB source region to a persistent texture keyed by `id` (the
     /// guest XFB address). [`PresentXfb`] composites the latest snapshots.
     CopyXfb {
+        filter: CopyFilter,
         id: Address,
         src_x: u32,
         src_y: u32,
@@ -157,6 +192,7 @@ pub enum GxAction {
     /// gate the post-copy clear correctly; when color writes are off, the
     /// clear must be a no-op for color?
     CopyEfbToTexture {
+        filter: CopyFilter,
         dest_addr: Address,
         src_x: u32,
         src_y: u32,
