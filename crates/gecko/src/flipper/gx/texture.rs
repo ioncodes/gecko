@@ -906,7 +906,12 @@ pub fn encode_from_z24(depth: &[u32], w: usize, h: usize, format: CopyFormat) ->
 
 #[inline(always)]
 fn luminance(r: u8, g: u8, b: u8) -> u8 {
-    ((r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000) as u8
+    const COPY_LUMA_WEIGHTS: [u32; 3] = [66, 129, 25];
+    const COPY_LUMA_DIVISOR: u32 = 256;
+    const COPY_LUMA_OFFSET: u32 = 16;
+
+    let weighted = r as u32 * COPY_LUMA_WEIGHTS[0] + g as u32 * COPY_LUMA_WEIGHTS[1] + b as u32 * COPY_LUMA_WEIGHTS[2];
+    ((weighted + COPY_LUMA_DIVISOR / 2) / COPY_LUMA_DIVISOR + COPY_LUMA_OFFSET) as u8
 }
 
 #[multiversion(targets = "simd")]

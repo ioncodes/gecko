@@ -10,11 +10,16 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     return out;
 }
 
+const COPY_LUMA_WEIGHTS: vec3<u32> = vec3<u32>(66u, 129u, 25u);
+const COPY_LUMA_DIVISOR: u32 = 256u;
+const COPY_LUMA_OFFSET: u32 = 16u;
+
 fn luma_u8(s: vec4<f32>) -> u32 {
     let r = u32(round(s.r * 255.0));
     let g = u32(round(s.g * 255.0));
     let b = u32(round(s.b * 255.0));
-    return min((299u * r + 587u * g + 114u * b) / 1000u, 255u);
+    let weighted = COPY_LUMA_WEIGHTS.r * r + COPY_LUMA_WEIGHTS.g * g + COPY_LUMA_WEIGHTS.b * b;
+    return (weighted + COPY_LUMA_DIVISOR / 2u) / COPY_LUMA_DIVISOR + COPY_LUMA_OFFSET;
 }
 
 fn expand3(v: u32) -> u32 { return (v << 5u) | (v << 2u) | (v >> 1u); }
