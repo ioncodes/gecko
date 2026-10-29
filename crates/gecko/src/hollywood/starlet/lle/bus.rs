@@ -123,6 +123,9 @@ impl Hardware {
         let skipped = budget.min(until_alarm).min(until_nand) / loop_steps * loop_steps;
 
         self.steps += skipped;
+        if self.nand.complete(self.steps) {
+            self.interrupt_status.set_nand(true);
+        }
         if skipped == until_alarm {
             self.interrupt_status.set_timer(true);
         }

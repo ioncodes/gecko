@@ -2,9 +2,11 @@ use super::bus::Bus;
 use crate::hollywood::starlet::arm::{Bus as _, Cpu};
 use crate::system::SystemId;
 
-// TODO: This is hardcoded for my particular NAND
-const IDLE_BRANCH: u32 = 0xFFFF_0C6E;
-const DEBUG_REQUESTS: u32 = 0xFFFF_9ECC;
+const IOS80_IDLE_BRANCH: u32 = 0xFFFF_0C6E;
+const IOS80_DEBUG_REQUESTS: u32 = 0xFFFF_9ECC;
+const IOS35_IDLE_BRANCH: u32 = 0xFFFF_0C50;
+const IOS35_DEBUG_REQUESTS: u32 = 0xFFFF_9BCC;
+const IDLE_BRANCH_INSTRUCTION: u32 = 0xD0FC;
 const IDLE_LOOP_STEPS: u64 = 5;
 
 const WL_DELAY_FIRST: u32 = 0x13F0_AA7C;
@@ -19,7 +21,8 @@ const CACHE_LOOP_STEPS: u64 = 6;
 
 pub(super) fn firmware_loop<const SYSTEM: SystemId>(cpu: &mut Cpu, bus: &mut Bus<SYSTEM>, budget: u64) -> u64 {
     match cpu.pipeline.pending()[0] {
-        Some((IDLE_BRANCH, _)) => idle(cpu, bus, budget),
+        Some((IOS80_IDLE_BRANCH, IDLE_BRANCH_INSTRUCTION)) => idle(cpu, bus, budget, IOS80_DEBUG_REQUESTS),
+        Some((IOS35_IDLE_BRANCH, IDLE_BRANCH_INSTRUCTION)) => idle(cpu, bus, budget, IOS35_DEBUG_REQUESTS),
         Some((WL_DELAY_FIRST | WL_DELAY_SECOND, _)) => delay(cpu, bus, budget),
         Some((INVALIDATE_LINES, INVALIDATE_INSTRUCTION) | (CLEAN_LINES, CLEAN_INSTRUCTION)) => {
             cache_lines(cpu, bus, budget)
@@ -28,8 +31,8 @@ pub(super) fn firmware_loop<const SYSTEM: SystemId>(cpu: &mut Cpu, bus: &mut Bus
     }
 }
 
-fn idle<const SYSTEM: SystemId>(cpu: &Cpu, bus: &mut Bus<SYSTEM>, budget: u64) -> u64 {
-    if budget < IDLE_LOOP_STEPS || !cpu.is_thumb() || cpu.cpsr.i() || !cpu.cpsr.z() || bus.read32(DEBUG_REQUESTS) != 0 {
+fn idle<const SYSTEM: SystemId>(cpu: &Cpu, bus: &mut Bus<SYSTEM>, budget: u64, debug_requests: u32) -> u64 {
+    if budget < IDLE_LOOP_STEPS || !cpu.is_thumb() || cpu.cpsr.i() || !cpu.cpsr.z() || bus.read32(debug_requests) != 0 {
         return 0;
     }
 
