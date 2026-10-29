@@ -83,7 +83,7 @@ On first launch, a guided setup popup asks for an optional DSP ROM (`dsp_rom.bin
 
 Enable **Settings -> Boot -> IPL HLE (GameCube)** to boot GameCube discs using [Hazel's](https://codeberg.org/hazelwiss) built-in IPL replacement, even if a real IPL is installed. The setting is saved as `ipl_hle = true` in `config.toml` and applies the next time you launch a game. Guided setup enables HLE automatically if you leave the IPL file empty. Disable HLE to use your real IPL. **Skip IPL (GameCube)** then controls whether its boot animation is skipped. Either boot method uses Dolphin's DSP ROM unless real DSP dumps are configured.
 
-For Starlet HLE you can also import an optional Wii NAND folder containing `title/` and `shared2/`. The wizard copies it into `fs/` (or `GECKO_FS_ROOT`) only if that destination does not already exist, preserving existing saves. Otherwise, leave NAND unselected to keep existing storage or generate it on first boot. Starlet LLE uses a raw NAND image supplied through the command line. See [LLE required files](#starlet-lle).
+For Starlet HLE you can also import an optional Wii NAND folder containing `title/` and `shared2/`. The wizard copies it into `fs/` (or `GECKO_FS_ROOT`) only if that destination does not already exist, preserving existing saves. Otherwise, leave NAND unselected to keep existing storage or generate it on first boot. Starlet LLE uses a raw NAND image instead. Click **Show advanced** in guided setup to import the [LLE console files](#starlet-lle) into `system/starlet/`. Choose either a BootMii `keys.bin` for the OTP and SEEPROM or separate `otp.bin` and `seeprom.bin` dumps. Setup copies the NAND image and never overwrites an existing `system/starlet/nand.bin`. Once imported, **File -> Boot Wii System Menu** boots the System Menu from NAND. Enable **Settings -> Boot -> Starlet LLE (Wii)** to run Wii discs and DOLs on Starlet LLE as well.
 
 The launcher scans the configured GameCube and Wii folders for `.iso`, `.rvz` and `.zip` files. Double-clicking on a row opens a dedicated player window for that game. For manual setup, place optional DSP dumps and, if using real IPL boot, a decoded GameCube IPL inside `system` using the names below. Data paths are relative to the working directory or `GECKO_DATA_DIR` when set:
 
@@ -97,6 +97,11 @@ The launcher scans the configured GameCube and Wii folders for `.iso`, `.rvz` an
     IPL.bin                  # GameCube real IPL boot only (must be decoded! see multitool)
     dsp_rom.bin              # optional, GameCube and Wii
     dsp_coef.bin             # optional, GameCube and Wii
+    starlet/                 # Starlet LLE console files, copied by guided setup
+      boot0.bin
+      otp.bin
+      seeprom.bin            # optional
+      nand.bin               # written to by the emulated console
   fs/                        # Wii HLE NAND folder, auto-generated if missing
 ```
 
@@ -124,7 +129,7 @@ I recommend watching [this YouTube video](https://www.youtube.com/watch?v=pKlK5k
 6. Booting into BootMii
 7. Playing homebrew from The Homebrew Channel
 
-Wii disc and DOL launches use Starlet high-level emulation (HLE) by default. Low-level emulation (LLE) runs the Starlet firmware from your console dumps. Enable it with `--starlet-lle` in `tinyapp`, `debugger` or the `gecko` launcher. LLE is still in development and does not support savestates.
+Wii disc and DOL launches use Starlet high-level emulation (HLE) by default. Low-level emulation (LLE) runs the Starlet firmware from your console dumps. Enable it with `--starlet-lle` in `tinyapp`, `debugger` or the `gecko` launcher. The launcher can also use the files imported by guided setup, see [Usage](#usage). LLE is still in development and does not support savestates.
 
 Supply the [required console files](#starlet-lle) with each launch. These examples keep NAND changes in memory with `--nand-read-only`. Omit that option to save changes directly to the NAND image.
 

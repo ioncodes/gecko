@@ -32,6 +32,7 @@ pub enum Message {
     Noop,
     MenuSetup,
     SetupClose,
+    SetupToggleAdvanced,
     SetupBack,
     SetupNext,
     SetupPick(Field),
@@ -53,6 +54,7 @@ pub enum Message {
     MenuChooseLibrary(Platform),
     MenuOpenGame,
     MenuOpenDol(Platform),
+    MenuBootSystemMenu,
     GameFilePicked(Option<PathBuf>),
     DolFilePicked(Platform, Option<PathBuf>),
     GameFileLoaded(Result<Box<Game>, String>),
@@ -61,6 +63,7 @@ pub enum Message {
     MenuToggleCpu(CpuMode),
     MenuToggleSkipIpl,
     MenuToggleIplHle,
+    MenuToggleStarletLle,
     MenuToggleMemoryCard,
     MenuToggleSram,
     MenuSetTheme(ThemePreference),
@@ -287,9 +290,15 @@ impl App {
                 }
                 Task::none()
             }
+            Message::SetupToggleAdvanced => {
+                if let Some(setup) = self.idle_setup() {
+                    setup.toggle_advanced();
+                }
+                Task::none()
+            }
             Message::SetupBack => {
                 if let Some(setup) = self.idle_setup() {
-                    setup.step = setup.step.prev();
+                    setup.step = setup.step.prev(setup.advanced);
                     setup.error = None;
                 }
                 Task::none()
@@ -312,8 +321,8 @@ impl App {
             Message::SetupPicked(field, path) => {
                 if let Some(setup) = &mut self.setup {
                     setup.busy = false;
-                    if path.is_some() {
-                        *setup.sources.path_mut(field) = path;
+                    if let Some(path) = path {
+                        setup.sources.select(field, path);
                         setup.error = None;
                     }
                 }
@@ -343,7 +352,7 @@ impl App {
                 if let Some(setup) = &mut self.setup {
                     setup.busy = false;
                     match result {
-                        Ok(()) => setup.step = setup.step.next(),
+                        Ok(()) => setup.step = setup.step.next(setup.advanced),
                         Err(error) => setup.error = Some(error),
                     }
                 }
@@ -356,7 +365,7 @@ impl App {
 
                 setup.busy = true;
                 setup.error = None;
-                let sources = setup.sources.clone();
+                let sources = setup.install_sources();
                 Task::perform(setup::run_install(sources, self.config.clone()), |result| {
                     Message::SetupInstalled(result.map(Box::new))
                 })
@@ -534,6 +543,7 @@ impl App {
                     move |opt| Message::DolFilePicked(platform, opt),
                 )
             }
+            Message::MenuBootSystemMenu => self.launch_game(Game::system_menu()),
             Message::GameFilePicked(None) => Task::none(),
             Message::GameFilePicked(Some(path)) => {
                 let Some(format) = Format::from_path(&path) else {
@@ -582,6 +592,11 @@ impl App {
             }
             Message::MenuToggleIplHle => {
                 self.config.ipl_hle = !self.config.ipl_hle;
+                self.persist_config();
+                Task::none()
+            }
+            Message::MenuToggleStarletLle => {
+                self.config.starlet_lle = !self.config.starlet_lle;
                 self.persist_config();
                 Task::none()
             }
@@ -962,6 +977,7 @@ impl App {
                 self.config.theme,
                 self.config.ipl_hle,
                 self.config.skip_ipl,
+                self.config.starlet_lle,
                 self.config.upscale,
                 self.config.texture_packs,
                 self.config.aspect,
@@ -1150,7 +1166,7 @@ impl App {
     }
 
     fn launch_game(&self, game: Game) -> Task<Message> {
-        let state = PlayerState::new(&game, &self.config, self.starlet_lle.clone());
+        let state = PlayerState::new(&game, &self.config, self.starlet_lle.as_ref());
         let (_, open) = window::open(window::Settings {
             size: iced::Size::new(960.0, 720.0),
             ..window::Settings::default()

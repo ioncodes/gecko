@@ -16,6 +16,7 @@ pub fn menubar(
     theme_pref: ThemePreference,
     ipl_hle: bool,
     skip_ipl: bool,
+    starlet_lle: bool,
     upscale: u32,
     texture_packs: bool,
     aspect: AspectMode,
@@ -36,6 +37,7 @@ pub fn menubar(
                 theme_pref,
                 ipl_hle,
                 skip_ipl,
+                starlet_lle,
                 upscale,
                 texture_packs,
                 aspect,
@@ -212,6 +214,12 @@ fn file_menu(palette: &Palette) -> Menu<'static, Message, iced::Theme, iced::Ren
             Message::MenuOpenDol(Platform::Wii),
             None,
         )),
+        Item::new(self::menu_item(
+            palette,
+            "Boot Wii System Menu",
+            Message::MenuBootSystemMenu,
+            None,
+        )),
         Item::new(self::separator(palette)),
         Item::new(self::menu_item(
             palette,
@@ -240,6 +248,7 @@ fn settings_menu(
     theme_pref: ThemePreference,
     ipl_hle: bool,
     skip_ipl: bool,
+    starlet_lle: bool,
     upscale: u32,
     texture_packs: bool,
     aspect: AspectMode,
@@ -253,6 +262,7 @@ fn settings_menu(
         boot_items.push(check("Skip IPL (GameCube)", Message::MenuToggleSkipIpl, skip_ipl));
     }
     boot_items.extend([
+        check("Starlet LLE (Wii)", Message::MenuToggleStarletLle, starlet_lle),
         check("Memory Card (Slot A)", Message::MenuToggleMemoryCard, memcard_enabled),
         check("Persist SRAM", Message::MenuToggleSram, sram_enabled),
     ]);

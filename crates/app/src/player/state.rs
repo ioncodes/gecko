@@ -14,8 +14,11 @@ use gecko::{ConsoleFiles, HostInput, system};
 use iced::keyboard::key::{Code, Physical};
 use iced::mouse::Button as MouseButton;
 
-use crate::config::{self, Config, DSP_COEF_FILE, DSP_ROM_FILE, IPL_FILE, MEMCARD_A_FILE, SRAM_FILE};
-use crate::game::{Format, Game, Platform};
+use crate::config::{
+    self, BOOT0_FILE, Config, DSP_COEF_FILE, DSP_ROM_FILE, IPL_FILE, MEMCARD_A_FILE, NAND_IMAGE_FILE, OTP_FILE,
+    SRAM_FILE,
+};
+use crate::game::{Format, Game, Platform, SYSTEM_MENU_ID};
 use crate::keybinds::{Hotkey, Keymap};
 use crate::player::{audio, emu_thread, input};
 
@@ -73,7 +76,7 @@ impl std::fmt::Debug for PlayerState {
 }
 
 impl PlayerState {
-    pub fn new(game: &Game, config: &Config, starlet_lle: Option<ConsoleFiles>) -> Arc<Self> {
+    pub fn new(game: &Game, config: &Config, console_override: Option<&ConsoleFiles>) -> Arc<Self> {
         let aspect = config.aspect.target(game.platform);
         let neutral = match game.platform {
             Platform::Wii => HostInput::wii_neutral().with_wii_options(
@@ -91,7 +94,14 @@ impl PlayerState {
         } else {
             Config::resolve_in_dir(&config.ipl, &system_dir, IPL_FILE)
         };
-        let boot_error = self::validate(game.platform, game.format, &ipl, config.ipl_hle, &system_dir);
+        let lle_requested = game.platform == Platform::Wii
+            && (game.format == Format::Nand || config.starlet_lle || console_override.is_some());
+        let starlet_lle = lle_requested
+            .then(|| console_override.cloned().or_else(|| config.console_files()))
+            .flatten();
+        let boot_error = self::validate(game.platform, game.format, &ipl, config.ipl_hle, &system_dir).or_else(|| {
+            (lle_requested && starlet_lle.is_none()).then(|| self::missing_console_files(config, game.format))
+        });
 
         Arc::new(Self {
             boot: Mutex::new(Some(BootParams {
@@ -316,6 +326,17 @@ fn player_thread(
 ) {
     tracing::warn!(?format, path = %params.disc_path.display(), "player booting");
 
+    if params.format == Format::Nand {
+        let (renderer, sink) = self::create_renderer(&state, device, queue, format);
+        let files = params
+            .starlet_lle
+            .as_ref()
+            .expect("System Menu boot requires Starlet LLE files");
+        let emu = Wii::boot_system_menu(files, SdCard::default());
+        self::finish_boot(state, params, renderer, sink, emu, SYSTEM_MENU_ID.to_owned());
+        return;
+    }
+
     let data = match std::fs::read(&params.disc_path) {
         Ok(b) => b,
         Err(err) => {
@@ -327,13 +348,7 @@ fn player_thread(
         return;
     }
 
-    let (renderer, sink) = Renderer::new(device, queue, format, state.aspect, state.upscale);
-    {
-        let first_frame = state.first_frame.clone();
-        renderer.set_frame_ready_callback(move |_| {
-            first_frame.store(true, Ordering::Relaxed);
-        });
-    }
+    let (renderer, sink) = self::create_renderer(&state, device, queue, format);
 
     if params.format == Format::Dol {
         let game_id = gecko::jit::cache::dol_cache_id(&data);
@@ -361,6 +376,21 @@ fn player_thread(
             self::finish_boot(state, params, renderer, sink, emu, game_id);
         }
     }
+}
+
+fn create_renderer(
+    state: &PlayerState,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    format: wgpu::TextureFormat,
+) -> (Renderer, backend_wgpu::sink::ThreadedSink) {
+    let (renderer, sink) = Renderer::new(device, queue, format, state.aspect, state.upscale);
+    let first_frame = state.first_frame.clone();
+    renderer.set_frame_ready_callback(move |_| {
+        first_frame.store(true, Ordering::Relaxed);
+    });
+
+    (renderer, sink)
 }
 
 fn finish_boot<const S: gecko::system::SystemId>(
@@ -477,6 +507,21 @@ fn validate(
 Place it under {} or set an explicit path in config.toml.",
         system_dir.display(),
     ))
+}
+
+fn missing_console_files(config: &Config, format: Format) -> String {
+    let purpose = if format == Format::Nand {
+        "The Wii System Menu requires"
+    } else {
+        "Starlet LLE (Wii) is enabled and requires"
+    };
+
+    format!(
+        "{purpose} {BOOT0_FILE}, {OTP_FILE} and {NAND_IMAGE_FILE}. Import them with Settings > Guided Setup > Show advanced.
+
+Place them under {} or set explicit paths in config.toml.",
+        config.starlet_dir_resolved().display(),
+    )
 }
 
 fn load_dsp_roms<const S: gecko::system::SystemId>(

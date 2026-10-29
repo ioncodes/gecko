@@ -24,6 +24,9 @@ impl From<image::banner::Banner> for BannerData {
     }
 }
 
+/// Game ID for System Menu boots, shared with tinyapp's JIT cache and savestate naming.
+pub const SYSTEM_MENU_ID: &str = "SystemMenu";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Region {
     NtscU,
@@ -79,6 +82,7 @@ pub enum Format {
     Rvz,
     Zip,
     Dol,
+    Nand,
 }
 
 impl Format {
@@ -98,6 +102,7 @@ impl Format {
             Format::Rvz => "RVZ",
             Format::Zip => "ZIP",
             Format::Dol => "DOL",
+            Format::Nand => "NAND",
         }
     }
 }
@@ -235,6 +240,28 @@ impl Game {
             title_lc,
             file_name_lc,
             game_id_lc,
+            banner_handle: Arc::new(OnceLock::new()),
+        }
+    }
+
+    pub fn system_menu() -> Self {
+        let title = "Wii System Menu".to_owned();
+        let game_id = SYSTEM_MENU_ID.to_owned();
+
+        Game {
+            path: PathBuf::new(),
+            file_name: String::new(),
+            title_lc: title.to_lowercase(),
+            game_id_lc: game_id.to_lowercase(),
+            game_id,
+            maker_code: String::new(),
+            disc_id: 0,
+            title,
+            region: Region::Unknown,
+            platform: Platform::Wii,
+            format: Format::Nand,
+            banner: None,
+            file_name_lc: String::new(),
             banner_handle: Arc::new(OnceLock::new()),
         }
     }

@@ -138,11 +138,7 @@ impl DiscInterface {
             _ => return None,
         };
 
-        assert!(
-            cpu.is_thumb() && instruction == ENTRY_INSTRUCTION,
-            "unsupported DIP bridge entry at {address:#010X}"
-        );
-        Some(entry)
+        (cpu.is_thumb() && instruction == ENTRY_INSTRUCTION).then_some(entry)
     }
 
     pub(crate) fn dispatch<const SYSTEM: SystemId>(

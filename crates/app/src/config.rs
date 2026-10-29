@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use gecko::ConsoleFiles;
 use serde::{Deserialize, Serialize};
 
 use crate::game::{AspectMode, CpuMode, ThemePreference};
@@ -18,6 +19,11 @@ pub struct Config {
     pub dsp_coef: Option<PathBuf>,
     pub ipl: Option<PathBuf>,
     pub ipl_hle: bool,
+    pub starlet_lle: bool,
+    pub boot0: Option<PathBuf>,
+    pub otp: Option<PathBuf>,
+    pub seeprom: Option<PathBuf>,
+    pub nand_image: Option<PathBuf>,
     #[serde(default = "self::default_skip_ipl")]
     pub skip_ipl: bool,
     #[serde(default = "self::default_upscale")]
@@ -179,6 +185,11 @@ impl Default for Config {
             dsp_coef: None,
             ipl: None,
             ipl_hle: false,
+            starlet_lle: false,
+            boot0: None,
+            otp: None,
+            seeprom: None,
+            nand_image: None,
             skip_ipl: self::default_skip_ipl(),
             upscale: self::default_upscale(),
             texture_packs: true,
@@ -200,9 +211,33 @@ pub const DSP_ROM_FILE: &str = "dsp_rom.bin";
 pub const DSP_COEF_FILE: &str = "dsp_coef.bin";
 pub const IPL_FILE: &str = "IPL.bin";
 
+/// Starlet LLE console files live in this subdirectory of the system directory.
+pub const STARLET_DIR: &str = "starlet";
+pub const BOOT0_FILE: &str = "boot0.bin";
+pub const OTP_FILE: &str = "otp.bin";
+pub const SEEPROM_FILE: &str = "seeprom.bin";
+pub const NAND_IMAGE_FILE: &str = "nand.bin";
+
 impl Config {
     pub fn system_dir_resolved(&self) -> PathBuf {
         self.system_dir.clone().unwrap_or_else(|| self::data_relative("system"))
+    }
+
+    pub fn starlet_dir_resolved(&self) -> PathBuf {
+        self.system_dir_resolved().join(STARLET_DIR)
+    }
+
+    pub fn console_files(&self) -> Option<ConsoleFiles> {
+        let dir = self.starlet_dir_resolved();
+        let resolve = |path: &Option<PathBuf>, name| Self::resolve_in_dir(path, &dir, name).filter(|p| p.is_file());
+
+        Some(ConsoleFiles {
+            boot0: resolve(&self.boot0, BOOT0_FILE)?,
+            otp: resolve(&self.otp, OTP_FILE)?,
+            seeprom: resolve(&self.seeprom, SEEPROM_FILE),
+            nand: resolve(&self.nand_image, NAND_IMAGE_FILE)?,
+            nand_read_only: false,
+        })
     }
 
     pub fn resolve_in_dir(override_path: &Option<PathBuf>, system_dir: &Path, name: &str) -> Option<PathBuf> {
