@@ -112,6 +112,8 @@ pub(super) struct ArmInterrupts {
     pub sha: bool,
     #[bits(7)]
     pub sd_card: bool,
+    #[bits(8)]
+    pub sdio: bool,
     #[bits(18)]
     pub disc_interface: bool,
     #[bits(31)]

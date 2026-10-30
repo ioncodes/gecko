@@ -164,6 +164,12 @@ impl Hardware {
         }
     }
 
+    fn update_sdio_interrupt(&mut self) {
+        if self.sdio.irq_pending() {
+            self.interrupt_status.set_sdio(true);
+        }
+    }
+
     pub(super) fn broadway_reset_held(&self) -> bool {
         !Resets::from_raw(self.reg(HW_RESETS)).broadway_reset_released()
     }
@@ -516,7 +522,10 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
             EHCI_BASE..=EHCI_END => ehci.write(address - EHCI_BASE, value),
             USB0_BASE..=USB0_END => usb[0].write(address - USB0_BASE, value),
             USB1_BASE..=USB1_END => usb[1].write(address - USB1_BASE, value),
-            SDIO_BASE..=SDIO_END => sdio.write(address - SDIO_BASE, value),
+            SDIO_BASE..=SDIO_END => {
+                sdio.write(address - SDIO_BASE, value, &mut memory);
+                self.hw.update_sdio_interrupt();
+            }
             SD_CARD_BASE..=SD_CARD_END => sd_card.write(address - SD_CARD_BASE, value, &mut memory, self.sd_card),
             NAND_BASE..=NAND_END => nand.write(address - NAND_BASE, value, *steps, &mut memory),
             AES_BASE..=AES_END => aes.write(address - AES_BASE, value, &mut memory, interrupt_status),
@@ -534,6 +543,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
 
                 self.hw.update_ipc_interrupt(self.ipc);
                 self.hw.update_disc_interrupt();
+                self.hw.update_sdio_interrupt();
             }
             _ => {
                 tracing::error!(

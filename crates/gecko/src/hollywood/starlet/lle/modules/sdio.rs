@@ -1,10 +1,14 @@
+mod access_point;
 mod microcode;
 mod wifi;
 
 use std::collections::BTreeMap;
 
+use crate::hollywood::starlet::lle::bus::Memory;
+use crate::system::SystemId;
 use wifi::{Transfer, Wifi};
 
+const DMA_ADDRESS: u32 = 0x00;
 const BLOCK_SIZE_COUNT: u32 = 0x04;
 const ARGUMENT: u32 = 0x08;
 const TRANSFER_COMMAND: u32 = 0x0C;
@@ -37,6 +41,8 @@ const CLOCK_CONTROL_WRITABLE: u32 = ClockControl::INTERNAL_ENABLE_MASK
 #[chapa::bitfield(u32, order = lsb0)]
 #[derive(Copy, Clone, Debug)]
 struct TransferCommand {
+    #[bits(0)]
+    pub dma: bool,
     #[bits(24..=29)]
     pub index: u8,
 }
@@ -102,11 +108,6 @@ struct InterruptStatus {
     pub buffer_write_ready: bool,
     #[bits(5)]
     pub buffer_read_ready: bool,
-}
-
-#[chapa::bitfield(u32, order = lsb0)]
-#[derive(Copy, Clone, Debug, Default)]
-struct SignalEnable {
     #[bits(8)]
     pub card_interrupt: bool,
 }
@@ -114,13 +115,14 @@ struct SignalEnable {
 #[derive(Default)]
 pub(crate) struct Sdio {
     unhandled_registers: BTreeMap<u32, u32>,
+    dma_address: u32,
     argument: u32,
     response: u32,
     block_size_count: u32,
-    status_enable: u32,
 
     interrupt_status: InterruptStatus,
-    signal_enable: SignalEnable,
+    status_enable: InterruptStatus,
+    signal_enable: InterruptStatus,
     control: HostPowerControl,
     clock: ClockControl,
     transfer: Option<Transfer>,
@@ -136,6 +138,7 @@ impl Sdio {
         }
 
         match offset {
+            DMA_ADDRESS => self.dma_address,
             BLOCK_SIZE_COUNT => self.block_size_count,
             ARGUMENT => self.argument,
             RESPONSE => self.response,
@@ -143,8 +146,8 @@ impl Sdio {
             PRESENT_STATE => PresentState::zeroed().with_card_inserted(true).raw(),
             HOST_POWER_CONTROL => self.control.raw(),
             CLOCK_TIMEOUT_RESET => self.clock.raw(),
-            INTERRUPT_STATUS => self.interrupt_status.raw(),
-            STATUS_ENABLE => self.status_enable,
+            INTERRUPT_STATUS => self.interrupt_status().raw(),
+            STATUS_ENABLE => self.status_enable.raw(),
             SIGNAL_ENABLE => self.signal_enable.raw(),
             SLOT_VERSION => 0,
             CAPABILITIES => Capabilities::zeroed()
@@ -159,21 +162,23 @@ impl Sdio {
         }
     }
 
-    pub(crate) fn write(&mut self, offset: u32, value: u32) {
+    pub(crate) fn write<const SYSTEM: SystemId>(&mut self, offset: u32, value: u32, memory: &mut Memory<SYSTEM>) {
         self.unhandled_registers.remove(&offset);
+
         match offset {
+            DMA_ADDRESS => self.dma_address = value,
             BLOCK_SIZE_COUNT => self.block_size_count = value,
             ARGUMENT => self.argument = value,
-            TRANSFER_COMMAND => self.send_command(TransferCommand::from_raw(value)),
+            TRANSFER_COMMAND => self.send_command(TransferCommand::from_raw(value), memory),
             BUFFER_DATA => self.write_buffer(value),
             HOST_POWER_CONTROL if value & !HOST_POWER_CONTROL_WRITABLE == 0 => self.set_power(value),
             CLOCK_TIMEOUT_RESET if value & !CLOCK_CONTROL_WRITABLE == 0 => self.set_clock(value),
             INTERRUPT_STATUS => {
                 self.interrupt_status = InterruptStatus::from_raw(self.interrupt_status.raw() & !value);
             }
-            STATUS_ENABLE => self.status_enable = value,
-            SIGNAL_ENABLE if value & !SignalEnable::CARD_INTERRUPT_MASK == 0 => {
-                self.signal_enable = SignalEnable::from_raw(value);
+            STATUS_ENABLE => self.status_enable = InterruptStatus::from_raw(value),
+            SIGNAL_ENABLE if value & !InterruptStatus::CARD_INTERRUPT_MASK == 0 => {
+                self.signal_enable = InterruptStatus::from_raw(value);
             }
             _ => {
                 tracing::error!(
@@ -186,7 +191,16 @@ impl Sdio {
         }
     }
 
-    fn send_command(&mut self, command: TransferCommand) {
+    pub(crate) fn irq_pending(&self) -> bool {
+        self.signal_enable.card_interrupt() && self.interrupt_status().card_interrupt()
+    }
+
+    fn interrupt_status(&self) -> InterruptStatus {
+        let card_interrupt = self.status_enable.card_interrupt() && self.wifi.interrupt_pending();
+        self.interrupt_status.with_card_interrupt(card_interrupt)
+    }
+
+    fn send_command<const SYSTEM: SystemId>(&mut self, command: TransferCommand, memory: &mut Memory<SYSTEM>) {
         self.response = 0;
         self.transfer = None;
         self.interrupt_status = InterruptStatus::default();
@@ -205,38 +219,61 @@ impl Sdio {
             return;
         };
 
-        match response.transfer {
-            Some(Transfer::Read(_)) => self.interrupt_status.set_buffer_read_ready(true),
-            Some(Transfer::Write(_)) => self.interrupt_status.set_buffer_write_ready(true),
-            None => {}
-        }
-
         self.response = response.status;
-        self.transfer = response.transfer;
         self.interrupt_status.set_command_complete(true);
+
+        let Some(transfer) = response.transfer else {
+            return;
+        };
+
+        match transfer {
+            Transfer::Read(mut data) if command.dma() => {
+                memory.write(self.dma_address, data.make_contiguous());
+                self.interrupt_status.set_transfer_complete(true);
+            }
+            Transfer::Write(_) if command.dma() => {
+                tracing::error!(
+                    argument = format!("{:08X}", self.argument),
+                    "unsupported SDIO DMA write"
+                );
+            }
+            Transfer::Read(_) => {
+                self.interrupt_status.set_buffer_read_ready(true);
+                self.transfer = Some(transfer);
+            }
+            Transfer::Write(_) => {
+                self.interrupt_status.set_buffer_write_ready(true);
+                self.transfer = Some(transfer);
+            }
+        }
     }
 
     fn read_buffer(&mut self) -> u32 {
-        if let Some(Transfer::Write(argument)) = self.transfer
+        if let Some(Transfer::Write(argument)) = &self.transfer
             && argument.count() == 2
         {
             return 0;
         }
 
-        let Some(Transfer::Read(data)) = self.transfer else {
+        let Some(Transfer::Read(data)) = &mut self.transfer else {
             tracing::error!("SDIO buffer read without a pending read transfer");
             return 0;
         };
 
-        self.transfer = None;
-        self.interrupt_status.set_buffer_read_ready(false);
-        self.interrupt_status.set_transfer_complete(true);
+        let mut word = [0; 4];
+        word.fill_with(|| data.pop_front().unwrap_or(0));
 
-        data
+        if data.is_empty() {
+            self.transfer = None;
+            self.interrupt_status.set_buffer_read_ready(false);
+            self.interrupt_status.set_transfer_complete(true);
+        }
+
+        u32::from_le_bytes(word)
     }
 
     fn write_buffer(&mut self, value: u32) {
-        let Some(Transfer::Write(argument)) = self.transfer else {
+        let Some(&Transfer::Write(argument)) = self.transfer.as_ref() else {
             tracing::error!(
                 value = format!("{value:08X}"),
                 "SDIO buffer write without a pending write transfer"

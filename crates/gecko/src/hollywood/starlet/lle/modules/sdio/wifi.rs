@@ -1,5 +1,6 @@
+use super::{access_point, microcode};
 use crate::mmio::traits::{read_be_subword, write_be_subword};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::RangeInclusive;
 
 const SEND_RELATIVE_ADDRESS: u8 = 3;
@@ -35,12 +36,15 @@ const TUPLE_FUNCTION_EXTENSION: u8 = 0x22;
 const BOARD_REVISION: u8 = 2;
 const ANTENNAS: u8 = 6;
 const LAN_NODE_ID: u8 = 4;
+const STATION_ADDRESS: [u8; 6] = [0x02, 0, 0, 0, 0, 1];
 
 #[rustfmt::skip]
 const CIS: &[u8] = &[
     TUPLE_VENDOR, 2, BOARD_REVISION, 1,
     TUPLE_VENDOR, 2, ANTENNAS, 1,
-    TUPLE_FUNCTION_EXTENSION, 8, LAN_NODE_ID, 6, 0x02, 0, 0, 0, 0, 1,
+    TUPLE_FUNCTION_EXTENSION, 2 + STATION_ADDRESS.len() as u8, LAN_NODE_ID, STATION_ADDRESS.len() as u8,
+    STATION_ADDRESS[0], STATION_ADDRESS[1], STATION_ADDRESS[2],
+    STATION_ADDRESS[3], STATION_ADDRESS[4], STATION_ADDRESS[5],
     TUPLE_END,
 ];
 
@@ -57,19 +61,27 @@ const CHIPCOMMON: u32 = 0;
 const WIRELESS: u32 = 1;
 
 const CHIP_ID: u32 = 0x000;
+const DMA_INTERRUPT_STATUS: u32 = 0x020;
+const DMA_INTERRUPT_MASK: u32 = 0x024;
 const MAC_CONTROL: u32 = 0x120;
 const INTERRUPT_STATUS: u32 = 0x128;
+const INTERRUPT_MASK: u32 = 0x12C;
 const OBJECT_ADDRESS: u32 = 0x160;
 const OBJECT_DATA: u32 = 0x164;
 const CFP_START: u32 = 0x18C;
 const CFP_START_LOW: u32 = 0x604;
+const PIO_RECEIVE_CONTROL: u32 = 0x308;
+const PIO_RECEIVE_DATA: u32 = 0x30C;
 const PHY_VERSION: u32 = 0x3E0;
+const CHANNEL: u32 = 0x3F0;
 const RADIO_CONTROL: u32 = 0x3F4;
 const RADIO_DATA: u32 = 0x3F8;
 const PHY_ACCESS: u32 = 0x3FC;
 const TARGET_STATE_LOW: u32 = 0xF98;
 const CORE_ID_LOW: u32 = 0xFF8;
 const CORE_ID_HIGH: u32 = 0xFFC;
+
+const RECEIVE_DATA_ADDRESS: u32 = WIRELESS * CORE_SIZE + PIO_RECEIVE_DATA;
 
 const RADIO_ID_REGISTER: u16 = 1;
 const G_PHY: u8 = 2;
@@ -236,12 +248,37 @@ struct TargetState {
 struct InterruptStatus {
     #[bits(0)]
     pub mac_suspended: bool,
+    #[bits(15)]
+    pub dma: bool,
 }
 
-#[derive(Copy, Clone)]
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone, Debug, Default)]
+struct DmaInterrupt {
+    #[bits(16)]
+    pub receive: bool,
+}
+
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone, Debug)]
+struct PioReceiveControl {
+    #[bits(0)]
+    pub frame_ready: bool,
+    #[bits(1)]
+    pub data_ready: bool,
+}
+
 pub(super) enum Transfer {
-    Read(u32),
+    Read(VecDeque<u8>),
     Write(ExtendedArgument),
+}
+
+#[derive(Default)]
+enum Receive {
+    #[default]
+    Idle,
+    Pending(Vec<u8>),
+    Reading(std::vec::IntoIter<u8>),
 }
 
 pub(super) struct Response {
@@ -259,6 +296,11 @@ pub(super) struct Wifi {
     target_state: [u32; CORES.len()],
     mac_control: MacControl,
     interrupt_status: InterruptStatus,
+    interrupt_mask: u32,
+    dma_interrupt_status: DmaInterrupt,
+    dma_interrupt_mask: u32,
+    receive: Receive,
+    channel: u16,
     object_address: u32,
     object_data: BTreeMap<u32, u32>,
     cfp_start: u32,
@@ -292,6 +334,10 @@ impl Wifi {
         Some(Response { status, transfer: None })
     }
 
+    pub(super) fn interrupt_pending(&self) -> bool {
+        self.interrupt_status().raw() & self.interrupt_mask != 0
+    }
+
     pub(super) fn write_extended(&mut self, argument: ExtendedArgument, value: u32) {
         self.write_backplane(argument.address() & BACKPLANE_ADDRESS_MASK, argument.count(), value);
     }
@@ -314,20 +360,37 @@ impl Wifi {
     }
 
     fn io_rw_extended(&mut self, argument: ExtendedArgument) -> Option<Response> {
-        let supported = argument.function() == BACKPLANE_FUNCTION
-            && !argument.block_mode()
-            && argument.increment()
-            && matches!(argument.count(), 2 | 4)
-            && argument.address().is_multiple_of(u32::from(argument.count()));
+        let address = argument.address() & BACKPLANE_ADDRESS_MASK;
+        let count = argument.count();
+        let size = if argument.block_mode() {
+            usize::from(count) * usize::from(u16::from_le_bytes(self.block_size))
+        } else {
+            usize::from(count)
+        };
 
-        if !supported {
+        let register = argument.increment()
+            && !argument.block_mode()
+            && matches!(count, 2 | 4)
+            && address.is_multiple_of(u32::from(count));
+
+        let receive_fifo = !argument.increment()
+            && !argument.write()
+            && address == RECEIVE_DATA_ADDRESS
+            && size != 0
+            && size.is_multiple_of(4);
+
+        if argument.function() != BACKPLANE_FUNCTION || !(register || receive_fifo) {
             return None;
         }
 
         let transfer = if argument.write() {
             Transfer::Write(argument)
+        } else if receive_fifo {
+            let mut data = vec![0; size];
+            self.read_receive_data(&mut data);
+            Transfer::Read(data.into())
         } else {
-            Transfer::Read(self.read_backplane(argument.address() & BACKPLANE_ADDRESS_MASK, argument.count()))
+            Transfer::Read(self.read_backplane(address, count).to_le_bytes().into())
         };
 
         Some(Response {
@@ -378,7 +441,13 @@ impl Wifi {
         }
     }
 
-    fn read_backplane(&self, address: u32, size: u16) -> u32 {
+    fn read_backplane(&mut self, address: u32, size: u16) -> u32 {
+        if address == RECEIVE_DATA_ADDRESS {
+            let mut data = [0; 4];
+            self.read_receive_data(&mut data[..usize::from(size)]);
+            return u32::from_le_bytes(data);
+        }
+
         let lane = 4 - address % 4 - size as u32;
         read_be_subword(self.read_core(address & !3), lane, size as u32)
     }
@@ -405,8 +474,16 @@ impl Wifi {
                 .with_number(CHIP_NUMBER)
                 .with_cores(CORES.len() as u8)
                 .raw(),
+            (WIRELESS, DMA_INTERRUPT_STATUS) => self.dma_interrupt_status.raw(),
+            (WIRELESS, DMA_INTERRUPT_MASK) => self.dma_interrupt_mask,
             (WIRELESS, MAC_CONTROL) => self.mac_control.raw(),
-            (WIRELESS, INTERRUPT_STATUS) => self.interrupt_status.raw(),
+            (WIRELESS, INTERRUPT_STATUS) => self.interrupt_status().raw(),
+            (WIRELESS, INTERRUPT_MASK) => self.interrupt_mask,
+            (WIRELESS, PIO_RECEIVE_CONTROL) => PioReceiveControl::zeroed()
+                .with_frame_ready(matches!(self.receive, Receive::Pending(_)))
+                .with_data_ready(matches!(self.receive, Receive::Reading(_)))
+                .raw(),
+            (WIRELESS, CHANNEL) => Halfwords::zeroed().with_low(self.channel).raw(),
             (WIRELESS, OBJECT_ADDRESS) => self.object_address,
             (WIRELESS, OBJECT_DATA) => self.object_data.get(&self.object_address).copied().unwrap_or(0),
             (WIRELESS, CFP_START | CFP_START_LOW) => self.cfp_start,
@@ -448,10 +525,17 @@ impl Wifi {
         let offset = address % CORE_SIZE;
 
         match (core, offset) {
+            (WIRELESS, DMA_INTERRUPT_STATUS) => {
+                self.dma_interrupt_status = DmaInterrupt::from_raw(self.dma_interrupt_status.raw() & !value);
+            }
+            (WIRELESS, DMA_INTERRUPT_MASK) => self.dma_interrupt_mask = value,
             (WIRELESS, MAC_CONTROL) => self.set_mac_control(MacControl::from_raw(value)),
             (WIRELESS, INTERRUPT_STATUS) => {
                 self.interrupt_status = InterruptStatus::from_raw(self.interrupt_status.raw() & !value);
             }
+            (WIRELESS, INTERRUPT_MASK) => self.interrupt_mask = value,
+            (WIRELESS, PIO_RECEIVE_CONTROL) => self.set_receive_control(PioReceiveControl::from_raw(value)),
+            (WIRELESS, CHANNEL) => self.channel = Halfwords::from_raw(value).low(),
             (WIRELESS, OBJECT_ADDRESS) => self.object_address = value,
             (WIRELESS, OBJECT_DATA) => {
                 self.object_data.insert(self.object_address, value);
@@ -484,8 +568,78 @@ impl Wifi {
         if running && !control.enabled() && (!was_running || self.mac_control.enabled()) {
             self.interrupt_status.set_mac_suspended(true);
         }
+
         self.mac_control = control;
+        self.receive_probe_response();
     }
+
+    fn interrupt_status(&self) -> InterruptStatus {
+        let dma = self.dma_interrupt_status.raw() & self.dma_interrupt_mask != 0;
+        self.interrupt_status.with_dma(dma)
+    }
+
+    fn receive_probe_response(&mut self) {
+        let listening = self.mac_control.enabled() && self.channel == access_point::CHANNEL_FREQUENCY_OFFSET;
+        if !listening || !matches!(self.receive, Receive::Idle) {
+            return;
+        }
+
+        let frame = access_point::probe_response(STATION_ADDRESS);
+
+        #[cfg(feature = "dump-pcap")]
+        capture_into_pcap(&frame);
+
+        self.receive = Receive::Pending(microcode::prepend_receive_header(&frame, access_point::SIGNAL_STRENGTH));
+        self.dma_interrupt_status.set_receive(true);
+    }
+
+    fn set_receive_control(&mut self, control: PioReceiveControl) {
+        if control.frame_ready()
+            && let Receive::Pending(frame) = &mut self.receive
+        {
+            self.receive = Receive::Reading(std::mem::take(frame).into_iter());
+        }
+
+        if control.data_ready() {
+            self.receive = Receive::Idle;
+        }
+    }
+
+    fn read_receive_data(&mut self, data: &mut [u8]) {
+        let Receive::Reading(frame) = &mut self.receive else {
+            tracing::error!("wifi PIO receive data read without a ready frame");
+            return;
+        };
+
+        data.fill_with(|| frame.next().unwrap_or(0));
+
+        if frame.as_slice().is_empty() {
+            self.receive = Receive::Idle;
+        }
+    }
+}
+
+#[cfg(feature = "dump-pcap")]
+fn capture_into_pcap(frame: &[u8]) {
+    use pcap_file::DataLink;
+    use pcap_file::pcap::{PcapHeader, PcapPacket, PcapWriter};
+    use std::fs::File;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static PCAP: LazyLock<Mutex<PcapWriter<File>>> = LazyLock::new(|| {
+        let header = PcapHeader {
+            datalink: DataLink::IEEE802_11,
+            ..PcapHeader::default()
+        };
+
+        let file = File::create("capture.pcap").expect("failed to create pcap file");
+        Mutex::new(PcapWriter::with_header(file, header).expect("failed to write pcap header"))
+    });
+
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let packet = PcapPacket::new(timestamp, frame.len() as u32, frame);
+    let _ = PCAP.lock().unwrap().write_packet(&packet);
 }
 
 fn pointer_byte(pointer: u32, range: &RangeInclusive<u32>, address: u32) -> u8 {
