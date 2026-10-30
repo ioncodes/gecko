@@ -23,9 +23,7 @@ pub(crate) const RESERVATION_BYTES: usize = GUEST_ADDRESS_SPACE + VIEW_GRANULARI
 const VIEW_GRANULARITY: usize = 64 << 10;
 
 pub(crate) fn enabled() -> bool {
-    let disabled = std::env::var_os("GECKO_NO_FASTMEM").is_some_and(|value| value == "1");
-
-    !cfg!(feature = "hooks") && !disabled
+    !cfg!(any(feature = "hooks", feature = "no-fastmem"))
 }
 
 pub struct Memory {

@@ -4,23 +4,16 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["fps-counter"]
 scripting = ["gecko/hooks", "dep:scripting"]
-scripting-mut-traps = ["scripting", "gecko/hooks-mut-traps", "scripting/hooks-mut-traps"]
+scripting-mut-traps = ["scripting", "scripting/hooks-mut-traps"]
 renderdoc-capture = ["backend-wgpu/renderdoc-capture"]
-audio-wav-dump = ["gecko/audio-wav-dump"]
-fps-counter = ["gecko/fps-counter"]
-jit-stats = ["gecko/jit-stats"]
-gx-stats = ["gecko/gx-stats", "backend-wgpu/gx-stats"]
-profile = ["gecko/profile"]
-frame-timings = ["gecko/frame-timings"]
 hotpath = ["dep:hotpath", "gecko/hotpath", "backend-wgpu/hotpath"]
 hotpath-alloc = ["hotpath", "hotpath/hotpath-alloc"]
 hotpath-cpu = ["hotpath", "hotpath/hotpath-cpu"]
 hotpath-tui = ["hotpath", "hotpath/tui"]
 
 [dependencies]
-gecko = { path = "../gecko", features = ["clap"] }
+gecko = { path = "../gecko", features = ["clap", "fps-counter"] }
 hostinput = { path = "../hostinput" }
 scripting = { path = "../scripting", optional = true }
 image = { path = "../image" }

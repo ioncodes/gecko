@@ -298,6 +298,7 @@ impl JitVertexEngine {
         self.module.finalize_definitions().expect("finalize vtx jit");
 
         let raw = self.module.get_finalized_function(func_id);
+        #[cfg(feature = "jit-map")]
         crate::jit::register_jit_code(
             "vertex",
             self.seq as u32,

@@ -462,6 +462,7 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
 
         let entry = self.module.get_finalized_function(func_id) as usize;
 
+        #[cfg(feature = "jit-map")]
         crate::jit::register_jit_code(
             "dsp",
             spec.start_pc as u32,

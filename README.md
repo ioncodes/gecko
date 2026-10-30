@@ -416,7 +416,13 @@ wasm-pack build crates/web --target web --out-dir pkg --release  # web version
 
 ### Features
 
-Features below are listed based on the frontend crate that supports them. Most of them are simply forwarded into the core `gecko` and `backend-wgpu` crates, so the underlying flag of the same name is what actually toggles the behavior. These can be useful when debugging the emulator itself and when investigating various issues (example: performance bugs in games).
+Debug features live in the core `gecko` and `backend-wgpu` crates. Frontends only declare features that their own code uses, so enable core features directly with the `crate/feature` syntax. These can be useful when debugging the emulator itself and when investigating various issues (example: performance bugs in games).
+
+```sh
+cargo run -p tinyapp --features gecko/jit-stats,backend-wgpu/gx-stats -- --heatmap --dvd game.rvz
+```
+
+Runtime options for core debug features (`--heatmap*`, `--fps-log`, `--wav-dump`) are defined once in `gecko::debug::DebugOptions`. They appear in a frontend's `--help` only when the matching feature is enabled.
 
 <details>
 
@@ -424,29 +430,27 @@ Features below are listed based on the frontend crate that supports them. Most o
 
 #### `tinyapp`
 
-| Flag                  | Default | Description                                                                                                     |
-| --------------------- | :-----: | --------------------------------------------------------------------------------------------------------------- |
-| `fps-counter`         |   on    | Emulator-core driven FPS counter (forwards `gecko/fps-counter`).                                                |
-| `scripting`           |   off   | Enables Lua scripting support and the `--script` CLI option (pulls in `gecko/hooks` + the `scripting` crate).   |
-| `scripting-mut-traps` |   off   | Implies `scripting`: lets scripted hooks re-register themselves at runtime (`gecko/hooks-mut-traps`).           |
-| `audio-wav-dump`      |   off   | Forwards `gecko/audio-wav-dump`: write all emulated audio to a `.wav` sink while running.                       |
-| `renderdoc-capture`   |   off   | Forwards `backend-wgpu/renderdoc-capture`: load the RenderDoc in-app API and emit debug markers.                |
-| `jit-stats`           |   off   | Forwards `gecko/jit-stats`: per-block PPC JIT stats, block-frequency CSV dumps and more.                        |
-| `gx-stats`            |   off   | Forwards `gecko/gx-stats`: GX submission and draw-call counters surfaced by the core.                           |
-| `profile`             |   off   | Forwards `gecko/profile`: in-process profiler (Windows-only kernel IP sampler).                                 |
-| `hotpath`             |   off   | Compiles `hotpath::measure` instrumentation into the core and the wgpu backend; reports on shutdown.            |
-| `hotpath-alloc`       |   off   | Implies `hotpath`: swaps the global allocator for a counting allocator that attributes allocs to hot functions. |
-| `hotpath-cpu`         |   off   | Implies `hotpath`: samples CPU time per measured function via `hotpath/hotpath-cpu`.                            |
-| `hotpath-tui`         |   off   | Implies `hotpath`: renders the live `hotpath` TUI instead of dumping a report on exit.                          |
+`tinyapp` always builds with `gecko/fps-counter`.
+
+| Flag                  | Default | Description                                                                                                      |
+| --------------------- | :-----: | ---------------------------------------------------------------------------------------------------------------- |
+| `scripting`           |   off   | Enables Lua scripting support and the `--script` CLI option (pulls in `gecko/hooks` + the `scripting` crate).    |
+| `scripting-mut-traps` |   off   | Implies `scripting`: lets scripted hooks re-register themselves at runtime (`scripting/hooks-mut-traps`).        |
+| `renderdoc-capture`   |   off   | Enables `backend-wgpu/renderdoc-capture`. With this enabled, F10 triggers a RenderDoc capture of the next frame. |
+| `hotpath`             |   off   | Compiles `hotpath::measure` instrumentation into the core and the wgpu backend; reports on shutdown.             |
+| `hotpath-alloc`       |   off   | Implies `hotpath`: swaps the global allocator for a counting allocator that attributes allocs to hot functions.  |
+| `hotpath-cpu`         |   off   | Implies `hotpath`: samples CPU time per measured function via `hotpath/hotpath-cpu`.                             |
+| `hotpath-tui`         |   off   | Implies `hotpath`: renders the live `hotpath` TUI instead of dumping a report on exit.                           |
 
 #### `debugger`
 
 `debugger` always builds with `gecko/hooks`, `gecko/audio-wav-dump`, `image/symbols` (ELF/IDA symbol parsing), and the full `scripting` crate enabled.
 
-| Flag                  | Default | Description                                                                                                       |
-| --------------------- | :-----: | ----------------------------------------------------------------------------------------------------------------- |
-| `scripting-mut-traps` |   off   | Same as in `tinyapp`: re-registerable scripted hooks (`gecko/hooks-mut-traps` + `scripting/hooks-mut-traps`).     |
-| `renderdoc-capture`   |   off   | Forwards `backend-wgpu/renderdoc-capture`. With this enabled, F10 triggers a RenderDoc capture of the next frame. |
+| Flag                | Default | Description                                                                                                      |
+| ------------------- | :-----: | ---------------------------------------------------------------------------------------------------------------- |
+| `renderdoc-capture` |   off   | Enables `backend-wgpu/renderdoc-capture`. With this enabled, F10 triggers a RenderDoc capture of the next frame. |
+
+Use `--features scripting/hooks-mut-traps` for re-registerable scripted hooks.
 
 #### `gecko`
 
@@ -458,9 +462,10 @@ Features below are listed based on the frontend crate that supports them. Most o
 | `audio-wav-dump`      |   off   | Compiles the `hound`-backed `.wav` audio sink.                                                                         |
 | `fps-counter`         |   off   | Compiles the core FPS counter for more accurate measurements.                                                          |
 | `jit-stats`           |   off   | Implies `jit`: per-block JIT hit counts, idle-skip stats, CSV dumps (pulls in `backtrace`).                            |
+| `jit-map`             |   off   | Implies `jit`: writes a perf-style symbol map of all emitted JIT code to `cache/jit.map` in the data directory.        |
+| `no-fastmem`          |   off   | Uses the software page LUT instead of host fastmem mappings.                                                           |
 | `gx-stats`            |   off   | GX command-processor / BP / XF submission counters.                                                                    |
 | `vtx-jit-validate`    |   off   | Implies `jit` + `gx-stats`. Runs both the GX vertex JIT and interpreter for every draw and reports drift between them. |
-| `profile`             |   off   | Per-block PPC/DSP heatmap profiler; on Windows it also enables a kernel-IP sampler via `windows-sys`.                  |
 | `rendersink-blackbox` |   off   | Wraps `EmptyRenderSink::exec` in `std::hint::black_box`. Useful for benchmarking.                                      |
 | `hotpath`             |   off   | Compiles `hotpath::measure` instrumentation across the core hot loops.                                                 |
 
@@ -479,10 +484,11 @@ Features below are listed based on the frontend crate that supports them. Most o
 
 #### `tinybench`
 
-| Flag        | Default | Description                                                                                       |
-| ----------- | :-----: | ------------------------------------------------------------------------------------------------- |
-| _(default)_ |    —    | Forwards `gecko/rendersink-blackbox` so the renderless benchmark loop doesn't get optimized away. |
-| `jit-stats` |   off   | Forwards `gecko/jit-stats` for benchmarking.                                                      |
+`tinybench` always builds with `gecko/rendersink-blackbox` so the renderless benchmark loop doesn't get optimized away.
+
+| Flag        | Default | Description                                                    |
+| ----------- | :-----: | -------------------------------------------------------------- |
+| `jit-bench` |   off   | Builds the `jit_bench` binary (enables `gecko/frame-timings`). |
 
 </details>
 

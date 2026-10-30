@@ -36,9 +36,7 @@ static GLOBAL: hotpath::CountingAllocator<DefaultMiMalloc> = hotpath::CountingAl
 use backend_wgpu::sink::TargetAspect;
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-#[cfg(feature = "audio-wav-dump")]
-use gecko::audio::WavAudioSink;
-use gecko::audio::{AudioSink, EmptyAudioSink, MultiplexAudioSink};
+use gecko::audio::{EmptyAudioSink, MultiplexAudioSink};
 use gecko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
 use gecko::gamecube::GameCube;
 use gecko::hollywood::starlet::hle::usb as wiimote;
@@ -158,51 +156,8 @@ struct Args {
     #[arg(long)]
     no_cap: bool,
 
-    /// Enable periodic profiling dumps.
-    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
-    #[arg(long)]
-    heatmap: bool,
-
-    /// Frames between heatmap CSV writes
-    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
-    #[arg(long, default_value_t = 60)]
-    heatmap_interval_frames: u32,
-
-    /// Output directory for heatmap CSV files
-    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
-    #[arg(long, default_value = "./profile-dumps")]
-    heatmap_out: String,
-
-    /// Top-K rows per heatmap CSV
-    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
-    #[arg(long, default_value_t = 64)]
-    heatmap_top_k: usize,
-
-    /// Run an in-process pprof sampling profile for N seconds, then write a
-    /// flamegraph SVG (requires --features profile)
-    #[cfg(feature = "profile")]
-    #[arg(long)]
-    pprof_secs: Option<u32>,
-
-    /// Sampling rate (Hz) for pprof
-    #[cfg(feature = "profile")]
-    #[arg(long, default_value_t = 997)]
-    pprof_hz: u32,
-
-    /// Output path for the pprof samples CSV (rank,samples,pct,symbol)
-    #[cfg(feature = "profile")]
-    #[arg(long, default_value = "./profile-dumps/pprof-samples.csv")]
-    pprof_out: String,
-
-    /// Delay starting pprof for N emulated vsyncs (e.g. 3600 = 60s of in-game vsyncs)
-    #[cfg(feature = "profile")]
-    #[arg(long, default_value_t = 0)]
-    pprof_delay: u32,
-
-    /// Append per-second emu FPS samples to a CSV at this path (requires --features fps-counter)
-    #[cfg(feature = "fps-counter")]
-    #[arg(long)]
-    fps_log: Option<String>,
+    #[command(flatten)]
+    debug: gecko::debug::DebugOptions,
 
     /// Show a small centered window and block until space is pressed before booting
     #[arg(long)]
@@ -433,25 +388,7 @@ fn configure<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, args: &Args)
 
     emulator.apply_host_input(&initial_input::<SYSTEM>(args));
 
-    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
-    {
-        emulator.heatmap = gecko::profile::HeatmapConfig {
-            enabled: args.heatmap,
-            interval_frames: args.heatmap_interval_frames,
-            out_dir: std::path::PathBuf::from(&args.heatmap_out),
-            top_k: args.heatmap_top_k,
-        };
-    }
-
-    #[cfg(feature = "profile")]
-    if let Some(secs) = args.pprof_secs {
-        emulator.pprof_config = Some(gecko::profile::PprofConfig {
-            hz: args.pprof_hz,
-            secs,
-            out: std::path::PathBuf::from(&args.pprof_out),
-            delay_vsyncs: args.pprof_delay,
-        });
-    }
+    args.debug.apply(emulator);
 }
 
 fn run<const SYSTEM: SystemId>(
@@ -499,13 +436,7 @@ fn run<const SYSTEM: SystemId>(
 
     let audio_stream = install_audio_sink(args, &mut emulator);
 
-    #[cfg(feature = "fps-counter")]
     let fps_shared = emulator.fps_counter.shared();
-    #[cfg(feature = "fps-counter")]
-    if let Some(ref path) = args.fps_log {
-        emulator.fps_counter.log_path = Some(std::path::PathBuf::from(path));
-        let _ = std::fs::write(path, "wall_secs,fps,native_pct,vsyncs\n");
-    }
 
     let input = Arc::new(Mutex::new(initial_input::<SYSTEM>(args)));
 
@@ -619,7 +550,6 @@ fn run<const SYSTEM: SystemId>(
         shutdown_requested,
         start_gate,
         savestate_requests,
-        #[cfg(feature = "fps-counter")]
         fps_shared,
     };
     event_loop.run_app(&mut app).unwrap();
@@ -634,7 +564,7 @@ fn run<const SYSTEM: SystemId>(
 fn install_audio_sink<const SYSTEM: SystemId>(args: &Args, emulator: &mut System<SYSTEM>) -> Option<cpal::Stream> {
     let emulated_rate = emulator.ai.control.aid_sample_rate_hz();
 
-    let mut sinks: Vec<Box<dyn AudioSink>> = Vec::new();
+    let mut sinks = args.debug.audio_sinks(emulated_rate);
     let mut stream: Option<cpal::Stream> = None;
 
     if !args.no_audio {
@@ -648,9 +578,6 @@ fn install_audio_sink<const SYSTEM: SystemId>(args: &Args, emulator: &mut System
             }
         }
     }
-
-    #[cfg(feature = "audio-wav-dump")]
-    sinks.push(Box::new(WavAudioSink::create("dump.wav", emulated_rate)));
 
     emulator.audio_sink = match sinks.len() {
         0 => Box::new(EmptyAudioSink),

@@ -1117,6 +1117,7 @@ impl<const SYSTEM: SystemId> JitEngine<SYSTEM> {
                 guest_pc: source.loc.bits(),
             });
         }
+        #[cfg(feature = "jit-map")]
         crate::jit::register_jit_code(
             "ppc",
             spec.start_pc,

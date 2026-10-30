@@ -1,7 +1,6 @@
 use backend_wgpu::capture::{self, CaptureRequest, ScreenshotControl};
 use egui::ViewportId;
 use gecko::HostInput;
-#[cfg(feature = "fps-counter")]
 use gecko::fps::{self, FpsShared};
 use gecko::hollywood::starlet::hle::usb;
 use spin_sleep::SpinSleeper;
@@ -32,10 +31,7 @@ pub struct State {
     egui_ctx: egui::Context,
     egui_renderer: egui_wgpu::Renderer,
     egui_winit: egui_winit::State,
-    #[cfg(not(feature = "fps-counter"))]
-    last_frame: Instant,
     screenshots: ScreenshotControl,
-    #[cfg(feature = "fps-counter")]
     fps_shared: FpsShared,
     intended_present_time: Option<Instant>,
     frame_period: Duration,
@@ -53,7 +49,7 @@ impl State {
         surface: wgpu::Surface<'static>,
         surface_config: wgpu::SurfaceConfiguration,
         renderer: backend_wgpu::sink::Renderer,
-        #[cfg(feature = "fps-counter")] fps_shared: FpsShared,
+        fps_shared: FpsShared,
     ) -> Self {
         let egui_ctx = egui::Context::default();
         let egui_renderer =
@@ -69,10 +65,7 @@ impl State {
             egui_ctx,
             egui_renderer,
             egui_winit,
-            #[cfg(not(feature = "fps-counter"))]
-            last_frame: Instant::now(),
             screenshots: ScreenshotControl::new(),
-            #[cfg(feature = "fps-counter")]
             fps_shared,
             intended_present_time: None,
             frame_period: FRAME_PERIOD_60HZ,
@@ -149,19 +142,10 @@ impl State {
         };
         let view = frame.texture.create_view(&Default::default());
 
-        #[cfg(feature = "fps-counter")]
         let (fps, native_pct) = if waiting {
             (0.0, 0.0)
         } else {
             fps::read(&self.fps_shared)
-        };
-        #[cfg(not(feature = "fps-counter"))]
-        let fps = if waiting {
-            0.0
-        } else {
-            let delta = self.last_frame.elapsed().as_secs_f64();
-            self.last_frame = Instant::now();
-            if delta > 0.0 { 1.0 / delta } else { 0.0 }
         };
 
         let pending_capture = if waiting {
@@ -255,10 +239,7 @@ impl State {
                     .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
                     .frame(frame)
                     .show(&ctx, |ui| {
-                        #[cfg(feature = "fps-counter")]
                         ui.label(egui::RichText::new(format!("{fps:.1} FPS  {native_pct:.1}%")).monospace());
-                        #[cfg(not(feature = "fps-counter"))]
-                        ui.label(egui::RichText::new(format!("{fps:.1} FPS")).monospace());
                     });
             }
         });
@@ -347,7 +328,6 @@ pub struct App {
     pub shutdown_requested: Arc<AtomicBool>,
     pub start_gate: Arc<AtomicBool>,
     pub savestate_requests: Arc<crate::SavestateRequests>,
-    #[cfg(feature = "fps-counter")]
     pub fps_shared: FpsShared,
 }
 
@@ -418,7 +398,6 @@ impl ApplicationHandler<crate::UserEvent> for App {
             surface,
             surface_config,
             init.renderer,
-            #[cfg(feature = "fps-counter")]
             self.fps_shared.clone(),
         );
         window.request_redraw();

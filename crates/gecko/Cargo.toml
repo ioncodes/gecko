@@ -23,6 +23,10 @@ jit = [
     "dep:yaxpeax-arm",
 ]
 jit-stats = ["jit", "dep:backtrace"]
+# Write a perf-style symbol map of emitted JIT code to cache/jit.map
+jit-map = ["jit"]
+# Use the software LUT instead of host fastmem mappings
+no-fastmem = []
 # Run both interpreter and JIT for every draw call, reports drift
 vtx-jit-validate = ["jit", "gx-stats"]
 fps-counter = []
@@ -30,7 +34,6 @@ fps-counter = []
 clap = ["dep:clap"]
 frame-timings = []
 gx-stats = []
-profile = ["dep:backtrace", "dep:windows-sys"]
 # Enables std::hint::black_box inside `EmptyRenderSink::exec`
 rendersink-blackbox = []
 hotpath = ["dep:hotpath", "hotpath/hotpath"]

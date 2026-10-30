@@ -4,7 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-scripting-mut-traps = ["gecko/hooks-mut-traps", "scripting/hooks-mut-traps"]
 renderdoc-capture = ["backend-wgpu/renderdoc-capture"]
 
 [dependencies]

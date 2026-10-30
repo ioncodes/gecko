@@ -96,20 +96,14 @@ pub struct System<const SYSTEM: SystemId> {
     #[cfg(feature = "fps-counter")]
     pub fps_counter: FpsCounter,
 
-    #[cfg(any(feature = "jit-stats", feature = "profile", feature = "gx-stats"))]
+    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
     pub heatmap: crate::profile::HeatmapConfig,
 
-    #[cfg(any(feature = "jit-stats", feature = "profile", feature = "gx-stats"))]
+    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
     pub vsync_count: u64,
 
     #[cfg(feature = "gx-stats")]
     gx_stats_dump_state: Option<GxStatsDumpState>,
-
-    #[cfg(feature = "profile")]
-    pub pprof_config: Option<crate::profile::PprofConfig>,
-
-    #[cfg(feature = "profile")]
-    pub pprof_session: Option<crate::profile::IpSampler>,
 }
 
 impl<const SYSTEM: SystemId> System<SYSTEM> {
@@ -154,20 +148,14 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             #[cfg(feature = "fps-counter")]
             fps_counter: FpsCounter::new(),
 
-            #[cfg(any(feature = "jit-stats", feature = "profile", feature = "gx-stats"))]
+            #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
             heatmap: crate::profile::HeatmapConfig::default(),
 
-            #[cfg(any(feature = "jit-stats", feature = "profile", feature = "gx-stats"))]
+            #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
             vsync_count: 0,
 
             #[cfg(feature = "gx-stats")]
             gx_stats_dump_state: None,
-
-            #[cfg(feature = "profile")]
-            pprof_config: None,
-
-            #[cfg(feature = "profile")]
-            pprof_session: None,
         }
     }
 
@@ -291,7 +279,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             self.drain_events();
         }
 
-        #[cfg(any(feature = "jit-stats", feature = "profile", feature = "gx-stats"))]
+        #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
         self.on_vsync_boundary();
     }
 
@@ -416,7 +404,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         Ok((ppc_count, dsp_count, vtx_count))
     }
 
-    #[cfg(any(feature = "jit-stats", feature = "profile", feature = "gx-stats"))]
+    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
     fn on_vsync_boundary(&mut self) {
         self.vsync_count = self.vsync_count.wrapping_add(1);
 
@@ -425,9 +413,6 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         #[cfg(feature = "gx-stats")]
         self.dump_gx_stats_if_due();
-
-        #[cfg(feature = "profile")]
-        self.tick_pprof_session();
     }
 
     #[cfg(feature = "gx-stats")]
@@ -757,38 +742,6 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         entries.sort_by(|a, b| b.1.cmp(&a.1));
         entries.truncate(n);
         entries
-    }
-
-    #[cfg(feature = "profile")]
-    fn tick_pprof_session(&mut self) {
-        if self.pprof_session.is_none() {
-            if let Some(cfg) = self.pprof_config.as_ref() {
-                if self.vsync_count >= cfg.delay_vsyncs as u64 {
-                    let cfg = self.pprof_config.take().unwrap();
-                    match crate::profile::IpSampler::start_for_current_thread(cfg.hz, cfg.secs, cfg.out.clone()) {
-                        Ok(s) => {
-                            tracing::info!(
-                                hz = cfg.hz,
-                                secs = cfg.secs,
-                                out = %cfg.out.display(),
-                                "pprof: sampling started",
-                            );
-                            self.pprof_session = Some(s);
-                        }
-                        Err(err) => tracing::warn!(?err, "failed to start pprof sampler"),
-                    }
-                }
-            }
-        }
-
-        let expired = self.pprof_session.as_ref().is_some_and(|s| s.expired());
-        if expired {
-            let session = self.pprof_session.take().unwrap();
-            match session.finish() {
-                Ok(path) => tracing::info!("pprof samples written to {}", path.display()),
-                Err(err) => tracing::warn!(?err, "pprof sample dump failed"),
-            }
-        }
     }
 
     #[inline(always)]

@@ -5,7 +5,7 @@ edition = "2024"
 
 [features]
 hooks = ["gecko/hooks", "dep:scripting"]
-hooks-mut-traps = ["hooks", "gecko/hooks-mut-traps", "scripting/hooks-mut-traps"]
+hooks-mut-traps = ["hooks", "scripting/hooks-mut-traps"]
 
 [dependencies]
 gecko = { path = "../gecko" }

@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod common;
+pub mod debug;
 pub mod dvd;
 pub mod flipper;
 #[cfg(feature = "fps-counter")]
@@ -14,12 +15,7 @@ pub mod jit;
 pub mod mmio;
 pub mod pacing;
 pub mod paths;
-#[cfg(any(
-    feature = "jit-stats",
-    feature = "profile",
-    feature = "gx-stats",
-    feature = "frame-timings"
-))]
+#[cfg(any(feature = "jit-stats", feature = "gx-stats", feature = "frame-timings"))]
 pub mod profile;
 pub mod savestate;
 pub mod scheduler;
