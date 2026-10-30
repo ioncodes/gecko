@@ -226,7 +226,17 @@ impl VideoInterface {
     }
 
     pub fn latched_field_base(&self, stride: u32) -> u32 {
-        if self.dcr.interlaced() && self.latched_even_field {
+        let odd_pre_blanking = self.vto.pre_blanking_in_half_lines();
+        let even_pre_blanking = self.vte.pre_blanking_in_half_lines();
+        let starts_on_second_row = if self.latched_even_field {
+            even_pre_blanking == odd_pre_blanking + 1
+        } else {
+            odd_pre_blanking == even_pre_blanking + 1
+        };
+
+        // The field with one extra half-line of pre-blanking starts on the
+        // second framebuffer row. Either field can have that offset.
+        if self.dcr.interlaced() && starts_on_second_row {
             self.latched_xfb_base.saturating_sub(stride)
         } else {
             self.latched_xfb_base
