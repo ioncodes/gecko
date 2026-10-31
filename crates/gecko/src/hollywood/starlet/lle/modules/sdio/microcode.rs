@@ -4,7 +4,7 @@ use crate::hollywood::starlet::arm::Cpu;
 const MICROCODE_WORD: u32 = 0x13ED_4D1C;
 const MICROCODE_INSTRUCTION: u32 = 0xE596_17A4;
 
-const PLCP_SIZE: usize = 6;
+pub(super) const PLCP_SIZE: usize = 6;
 const FCS_SIZE: usize = 4;
 const OFDM_FRAME: u8 = 1;
 const RSSI_BIAS: i8 = 4;

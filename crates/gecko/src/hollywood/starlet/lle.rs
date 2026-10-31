@@ -6,6 +6,7 @@ mod memory_controller;
 mod modules;
 mod nand;
 mod regs;
+mod scheduler;
 mod seeprom;
 mod sha;
 mod skip;

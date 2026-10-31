@@ -1,10 +1,10 @@
-mod access_point;
 mod microcode;
 mod wifi;
 
 use std::collections::BTreeMap;
 
 use crate::hollywood::starlet::lle::bus::Memory;
+use crate::hollywood::starlet::lle::scheduler::Scheduler;
 use crate::system::SystemId;
 use wifi::{Transfer, Wifi};
 
@@ -131,6 +131,14 @@ pub(crate) struct Sdio {
 }
 
 impl Sdio {
+    pub(crate) fn poll_network(&mut self, scheduler: &mut Scheduler) {
+        self.wifi.poll_network(scheduler);
+    }
+
+    pub(crate) fn beacon(&mut self, scheduler: &mut Scheduler) {
+        self.wifi.beacon(scheduler);
+    }
+
     pub(crate) fn read(&mut self, offset: u32) -> u32 {
         if let Some(&value) = self.unhandled_registers.get(&offset) {
             tracing::error!(offset = format!("{offset:#04X}"), "unhandled SDIO register read");
@@ -237,11 +245,21 @@ impl Sdio {
                     "unsupported SDIO DMA write"
                 );
             }
+            Transfer::WriteFifo { queue, remaining } if command.dma() => {
+                let data = memory.read(self.dma_address, remaining);
+                let (words, _) = data.as_chunks();
+
+                for &word in words {
+                    self.wifi.write_fifo(queue, u32::from_le_bytes(word));
+                }
+
+                self.interrupt_status.set_transfer_complete(true);
+            }
             Transfer::Read(_) => {
                 self.interrupt_status.set_buffer_read_ready(true);
                 self.transfer = Some(transfer);
             }
-            Transfer::Write(_) => {
+            Transfer::Write(_) | Transfer::WriteFifo { .. } => {
                 self.interrupt_status.set_buffer_write_ready(true);
                 self.transfer = Some(transfer);
             }
@@ -273,15 +291,24 @@ impl Sdio {
     }
 
     fn write_buffer(&mut self, value: u32) {
-        let Some(&Transfer::Write(argument)) = self.transfer.as_ref() else {
-            tracing::error!(
-                value = format!("{value:08X}"),
-                "SDIO buffer write without a pending write transfer"
-            );
-            return;
-        };
+        match &mut self.transfer {
+            Some(Transfer::WriteFifo { queue, remaining }) => {
+                self.wifi.write_fifo(*queue, value);
+                *remaining -= size_of::<u32>();
 
-        self.wifi.write_extended(argument, value);
+                if *remaining != 0 {
+                    return;
+                }
+            }
+            Some(Transfer::Write(argument)) => self.wifi.write_extended(*argument, value),
+            _ => {
+                tracing::error!(
+                    value = format!("{value:08X}"),
+                    "SDIO buffer write without a pending write transfer"
+                );
+                return;
+            }
+        }
 
         self.transfer = None;
         self.interrupt_status.set_buffer_write_ready(false);

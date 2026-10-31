@@ -113,6 +113,32 @@ impl InternalMemory {
         }
     }
 
+    // DMA uses the fixed bank layout regardless of the CPU's SRAM and ROM mapping.
+    fn dma_range(address: u32, len: usize) -> Option<Range<usize>> {
+        let start = address.checked_sub(LOW_WINDOW_BASE)? as usize;
+        let end = start.checked_add(len)?;
+
+        Some(start..end)
+    }
+
+    pub(super) fn dma_read(&self, address: u32, output: &mut [u8]) -> bool {
+        let Some(source) = Self::dma_range(address, output.len()).and_then(|range| self.sram.get(range)) else {
+            return false;
+        };
+
+        output.copy_from_slice(source);
+        true
+    }
+
+    pub(super) fn dma_write(&mut self, address: u32, input: &[u8]) -> bool {
+        let Some(destination) = Self::dma_range(address, input.len()).and_then(|range| self.sram.get_mut(range)) else {
+            return false;
+        };
+
+        destination.copy_from_slice(input);
+        true
+    }
+
     #[inline]
     pub(super) fn read_array<const N: usize>(&self, mapping: Mapping, address: u32) -> Option<[u8; N]> {
         let region = mapping.region(address)?;

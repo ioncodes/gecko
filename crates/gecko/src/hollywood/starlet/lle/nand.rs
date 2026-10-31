@@ -2,6 +2,7 @@ mod filesystem;
 
 use super::bus::Memory;
 use super::regs::{NAND_ADDR0, NAND_ADDR1, NAND_CONFIG, NAND_CTRL, NAND_DATABUF, NAND_ECCBUF, NandCtrl};
+use super::scheduler::{Event, STEPS_PER_MICROSECOND, Scheduler};
 use crate::system::SystemId;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -11,7 +12,6 @@ const PAGE_SIZE: usize = 0x800;
 const SPARE_SIZE: usize = 0x40;
 const RAW_PAGE_SIZE: usize = PAGE_SIZE + SPARE_SIZE;
 const PAGES_PER_BLOCK: u32 = 64;
-const STEPS_PER_MICROSECOND: u64 = 243;
 const COMMAND_SETUP_DELAY_STEPS: u64 = 1;
 const READ_DELAY_STEPS: u64 = 25 * STEPS_PER_MICROSECOND;
 const PROGRAM_DELAY_STEPS: u64 = 200 * STEPS_PER_MICROSECOND;
@@ -48,7 +48,6 @@ pub(super) struct Nand {
     pages: BTreeMap<u32, Vec<u8>>,
     program: Option<(u32, Vec<u8>)>,
     erase: Option<u32>,
-    deadline: Option<u64>,
 
     ctrl: NandCtrl,
     config: u32,
@@ -66,7 +65,6 @@ impl Nand {
             pages: BTreeMap::new(),
             program: None,
             erase: None,
-            deadline: None,
 
             ctrl: NandCtrl::zeroed(),
             config: 0,
@@ -89,15 +87,11 @@ impl Nand {
         }
     }
 
-    pub(super) fn deadline(&self) -> Option<u64> {
-        self.deadline
-    }
-
     pub(super) fn write<const SYSTEM: SystemId>(
         &mut self,
         offset: u32,
         value: u32,
-        now: u64,
+        scheduler: &mut Scheduler,
         memory: &mut Memory<SYSTEM>,
     ) {
         match offset {
@@ -105,9 +99,12 @@ impl Nand {
                 // Error is controller status, not a writable command flag.
                 self.ctrl = NandCtrl::from_raw(value).with_error(self.ctrl.error());
                 if self.ctrl.exec() {
-                    assert!(self.deadline.is_none(), "NAND command submitted while busy");
+                    assert!(
+                        !scheduler.is_scheduled(Event::NandCompletion),
+                        "NAND command submitted while busy"
+                    );
                     self.execute(memory);
-                    self.deadline = Some(now + command_delay_steps(self.ctrl.command()));
+                    scheduler.schedule_in(command_delay_steps(self.ctrl.command()), Event::NandCompletion);
                 }
             }
             NAND_CONFIG => self.config = value,
@@ -119,12 +116,7 @@ impl Nand {
         }
     }
 
-    pub(super) fn complete(&mut self, now: u64) -> bool {
-        if self.deadline.is_none_or(|deadline| now < deadline) {
-            return false;
-        }
-
-        self.deadline = None;
+    pub(super) fn complete(&mut self) -> bool {
         self.ctrl.set_exec(false);
         self.ctrl.irq()
     }

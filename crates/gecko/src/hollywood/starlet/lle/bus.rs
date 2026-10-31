@@ -14,6 +14,7 @@ use super::regs::{
     HW_USB_RESET, NAND_BASE, NAND_END, Resets, SD_CARD_BASE, SD_CARD_END, SDIO_BASE, SDIO_END, SHA_BASE, SHA_END,
     Spare0, SramProtection, USB_RESET_ALL, USB0_BASE, USB0_END, USB1_BASE, USB1_END,
 };
+use super::scheduler::{Event, Scheduler};
 use super::seeprom::Seeprom;
 use super::sha::Sha;
 use crate::flipper::exi::ExternalInterface;
@@ -29,6 +30,7 @@ use crate::mmio::traits::read_be_subword;
 use crate::system::SystemId;
 
 const TIMER_DIVIDER: u64 = 128;
+const TIMER_PERIOD: u64 = 1 << u32::BITS;
 
 pub(super) struct Hardware {
     boot_code: [u8; EXI_BOOT_SIZE],
@@ -51,7 +53,7 @@ pub(super) struct Hardware {
     pub(super) sd_card: SdCard,
     pub(super) disc_interface: DiscInterface,
 
-    steps: u64,
+    scheduler: Scheduler,
     previous_debug: u8,
     console: String,
 }
@@ -60,7 +62,7 @@ impl Hardware {
     pub(super) fn new(boot_rom: Vec<u8>, otp: &[u8; 128], seeprom: Seeprom, nand: Nand) -> Self {
         let (otp_words, _) = otp.as_chunks();
 
-        Self {
+        let mut hardware = Self {
             boot_code: [0; EXI_BOOT_SIZE],
             broadway_boot: None,
             internal_memory: InternalMemory::new(boot_rom),
@@ -81,54 +83,75 @@ impl Hardware {
             sd_card: SdCard::default(),
             disc_interface: DiscInterface::default(),
 
-            steps: 0,
+            scheduler: Scheduler::default(),
             previous_debug: 0,
             console: String::new(),
-        }
+        };
+
+        hardware.schedule_alarm(0);
+        hardware.scheduler.schedule_in(0, Event::Beacon);
+        hardware.scheduler.schedule_in(0, Event::NetworkPoll);
+
+        hardware
     }
 
     #[inline(always)]
     pub(super) fn tick(&mut self) {
-        self.steps += 1;
+        self.scheduler.advance(1);
 
         if self.sd_card.irq_pending() {
             self.interrupt_status.set_sd_card(true);
         }
 
-        if self.nand.complete(self.steps) {
-            self.interrupt_status.set_nand(true);
+        if self.scheduler.due() {
+            self.dispatch_events();
         }
+    }
 
-        if self.steps.is_multiple_of(TIMER_DIVIDER) && self.timer() == self.reg(HW_ALARM) {
-            self.interrupt_status.set_timer(true);
+    #[inline(never)]
+    fn dispatch_events(&mut self) {
+        while let Some(event) = self.scheduler.poll() {
+            match event {
+                Event::TimerAlarm => {
+                    self.interrupt_status.set_timer(true);
+                    self.schedule_alarm(self.reg(HW_ALARM));
+                }
+                Event::NandCompletion => {
+                    if self.nand.complete() {
+                        self.interrupt_status.set_nand(true);
+                    }
+                }
+                Event::Beacon => {
+                    self.sdio.beacon(&mut self.scheduler);
+                    self.update_sdio_interrupt();
+                }
+                Event::NetworkPoll => {
+                    self.sdio.poll_network(&mut self.scheduler);
+                    self.update_sdio_interrupt();
+                }
+            }
         }
     }
 
     fn timer(&self) -> u32 {
-        (self.steps / TIMER_DIVIDER) as u32
+        (self.scheduler.now() / TIMER_DIVIDER) as u32
+    }
+
+    fn schedule_alarm(&mut self, alarm: u32) {
+        let ticks = match alarm.wrapping_sub(self.timer()) {
+            0 => TIMER_PERIOD,
+            ticks => u64::from(ticks),
+        };
+
+        self.scheduler.cancel(Event::TimerAlarm);
+        self.scheduler.schedule_in(self.steps_until(ticks), Event::TimerAlarm);
     }
 
     pub(super) fn skip_idle(&mut self, budget: u64, loop_steps: u64) -> u64 {
-        let ticks = self.reg(HW_ALARM).wrapping_sub(self.timer());
-        let ticks = if ticks == 0 {
-            u64::from(u32::MAX) + 1
-        } else {
-            u64::from(ticks)
-        };
-        let until_alarm = self.steps_until(ticks);
-        let until_nand = self
-            .nand
-            .deadline()
-            .map_or(u64::MAX, |deadline| deadline.saturating_sub(self.steps));
-        let skipped = budget.min(until_alarm).min(until_nand) / loop_steps * loop_steps;
+        let skipped = budget.min(self.scheduler.steps_until_next()) / loop_steps * loop_steps;
 
-        self.steps += skipped;
-        if self.nand.complete(self.steps) {
-            self.interrupt_status.set_nand(true);
-        }
-        if skipped == until_alarm {
-            self.interrupt_status.set_timer(true);
-        }
+        self.scheduler.advance(skipped);
+        self.dispatch_events();
 
         skipped
     }
@@ -144,7 +167,7 @@ impl Hardware {
     }
 
     fn steps_until(&self, ticks: u64) -> u64 {
-        ticks * TIMER_DIVIDER - self.steps % TIMER_DIVIDER
+        ticks * TIMER_DIVIDER - self.scheduler.now() % TIMER_DIVIDER
     }
 
     #[inline]
@@ -264,6 +287,7 @@ impl Hardware {
                 self.interrupt_status = ArmInterrupts::from_raw(self.interrupt_status.raw() & !value);
                 return;
             }
+            HW_ALARM => self.schedule_alarm(value),
             HW_GPIO1BINTFLAG | HW_GPIO1INTFLAG => {
                 self.regs[offset as usize / 4] &= !value;
                 return;
@@ -317,18 +341,18 @@ pub(super) struct Memory<'a, const SYSTEM: SystemId> {
 }
 
 impl<const SYSTEM: SystemId> Memory<'_, SYSTEM> {
-    fn load(&mut self, address: u32, output: &mut [u8]) -> bool {
-        if let Some(memory) = ram(self.mmio, address, output.len()) {
-            output.copy_from_slice(memory);
-            return true;
-        }
+    fn load_ram(&mut self, address: u32, output: &mut [u8]) -> bool {
+        let Some(memory) = ram(self.mmio, address, output.len()) else {
+            return false;
+        };
 
-        self.internal_memory.read(self.mapping, address, output)
+        output.copy_from_slice(memory);
+        true
     }
 
-    fn store(&mut self, address: u32, input: &[u8]) -> bool {
+    fn store_ram(&mut self, address: u32, input: &[u8]) -> bool {
         let Some(memory) = ram(self.mmio, address, input.len()) else {
-            return self.internal_memory.write(self.mapping, address, input);
+            return false;
         };
 
         memory.copy_from_slice(input);
@@ -339,9 +363,13 @@ impl<const SYSTEM: SystemId> Memory<'_, SYSTEM> {
         true
     }
 
+    fn store(&mut self, address: u32, input: &[u8]) -> bool {
+        self.store_ram(address, input) || self.internal_memory.write(self.mapping, address, input)
+    }
+
     pub(super) fn read(&mut self, address: u32, len: usize) -> Vec<u8> {
         let mut data = vec![0; len];
-        if self.load(address, &mut data) {
+        if self.load_ram(address, &mut data) || self.internal_memory.dma_read(address, &mut data) {
             return data;
         }
 
@@ -354,13 +382,15 @@ impl<const SYSTEM: SystemId> Memory<'_, SYSTEM> {
     }
 
     pub(super) fn write(&mut self, address: u32, data: &[u8]) {
-        if !self.store(address, data) {
-            tracing::error!(
-                address = format!("{address:08X}"),
-                len = data.len(),
-                "Starlet DMA write to unmapped memory"
-            );
+        if self.store_ram(address, data) || self.internal_memory.dma_write(address, data) {
+            return;
         }
+
+        tracing::error!(
+            address = format!("{address:08X}"),
+            len = data.len(),
+            "Starlet DMA write to unmapped memory"
+        );
     }
 }
 
@@ -494,7 +524,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
             sdio,
             sd_card,
             interrupt_status,
-            steps,
+            scheduler,
             ..
         } = &mut *self.hw;
 
@@ -527,7 +557,7 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
                 self.hw.update_sdio_interrupt();
             }
             SD_CARD_BASE..=SD_CARD_END => sd_card.write(address - SD_CARD_BASE, value, &mut memory, self.sd_card),
-            NAND_BASE..=NAND_END => nand.write(address - NAND_BASE, value, *steps, &mut memory),
+            NAND_BASE..=NAND_END => nand.write(address - NAND_BASE, value, scheduler, &mut memory),
             AES_BASE..=AES_END => aes.write(address - AES_BASE, value, &mut memory, interrupt_status),
             SHA_BASE..=SHA_END => sha.write(address - SHA_BASE, value, &mut memory, interrupt_status),
             HW_BASE..=HW_END => {
