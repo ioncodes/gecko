@@ -118,6 +118,14 @@ impl Wii {
         });
         Cause::zeroed().with_ipc(true).write(emu, WriteMask::FULL_U32);
         tracing::info!("IOS startup handshake complete");
+
+        // IOS announces IPC readiness before finishing the NAND title launch.
+        // Wait for its memory writes and consume the initial reset before loading
+        // the requested executable. Later firmware resets still boot Broadway.
+        Self::run_starlet_until(emu, "IOS did not release Broadway for direct boot", |emu| {
+            emu.starlet.take_broadway_boot()
+        });
+        tracing::info!("NAND title load complete, ready for direct boot");
     }
 
     pub fn with_image(exe: &impl Executable) -> Self {
