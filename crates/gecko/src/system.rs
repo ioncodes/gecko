@@ -32,7 +32,7 @@ pub const GC: SystemId = 0;
 pub const WII: SystemId = 1;
 
 // Interleave the CPUs often enough to service IPC notifications between firmware control writes.
-const STARLET_LLE_SLICE_CYCLES: u64 = 256;
+const STARLET_LLE_SLICE_CYCLES: u64 = 4096;
 
 /// This only matters if `jit` feature is enabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

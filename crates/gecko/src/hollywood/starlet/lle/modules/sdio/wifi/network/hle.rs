@@ -1,6 +1,8 @@
 mod connection_test;
+mod gamespy;
 mod resolver;
 
+use super::SERVER_ADDRESS;
 use connection_test::ConnectionTest;
 use std::io::{self, Read, Write};
 use std::net::SocketAddrV4;
@@ -12,12 +14,16 @@ pub(super) fn dns(name: &str, query: &[u8]) -> Option<Vec<u8>> {
         return resolver::answer(name, query, *connection_test::ADDRESS.ip());
     }
 
+    if gamespy::serves(name) {
+        return resolver::answer(name, query, SERVER_ADDRESS);
+    }
+
     None
 }
 
 // Return a UDP response payload or None to forward the UDP packet through the host.
-pub(super) fn udp(_source: SocketAddrV4, _destination: SocketAddrV4, _request: &[u8]) -> Option<Vec<u8>> {
-    None
+pub(super) fn udp(source: SocketAddrV4, destination: SocketAddrV4, request: &[u8]) -> Option<Vec<u8>> {
+    gamespy::udp(source, destination, request)
 }
 
 // Return a local service for a destination or None to connect through the host.
