@@ -1,6 +1,14 @@
 use crate::hollywood::regs::{ArmCtrl, ArmMsg, PpcCtrl, PpcMsg};
 use crate::{System, SystemId};
 
+pub(crate) const IOS_OPEN: u32 = 1;
+pub(crate) const IOS_CLOSE: u32 = 2;
+pub(crate) const IOS_READ: u32 = 3;
+pub(crate) const IOS_WRITE: u32 = 4;
+pub(crate) const IOS_SEEK: u32 = 5;
+pub(crate) const IOS_IOCTL: u32 = 6;
+pub(crate) const IOS_IOCTLV: u32 = 7;
+
 #[derive(Clone, Copy)]
 pub struct Ipc {
     pub ppcmsg: PpcMsg,

@@ -39,6 +39,8 @@ rendersink-blackbox = []
 hotpath = ["dep:hotpath", "hotpath/hotpath"]
 # Starlet LLE WiFi stuff
 dump-pcap = ["dep:pcap-file"]
+# Resolve through the Wiimmfi DNS server instead of the GameSpy HLE
+wiimmfi = []
 
 [dependencies]
 aes = "0.8.4"

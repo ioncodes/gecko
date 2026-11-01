@@ -19,7 +19,16 @@ use std::time::{Duration, Instant};
 
 const DNS_PORT: u16 = 53;
 const GATEWAY_DNS: SocketAddrV4 = SocketAddrV4::new(SERVER_ADDRESS, DNS_PORT);
-const UPSTREAM_DNS: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), DNS_PORT);
+const PUBLIC_DNS: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
+const WIIMMFI_DNS: Ipv4Addr = Ipv4Addr::new(95, 217, 77, 181);
+const UPSTREAM_DNS: SocketAddrV4 = SocketAddrV4::new(
+    if cfg!(feature = "wiimmfi") {
+        WIIMMFI_DNS
+    } else {
+        PUBLIC_DNS
+    },
+    DNS_PORT,
+);
 const MAX_FLOWS: usize = 128;
 const TCP_BUFFER_SIZE: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);

@@ -1,4 +1,5 @@
 pub(crate) mod ios;
+mod launch;
 
 use crate::gekko::IPL_RESET_VECTOR;
 use crate::hollywood::regs::{Cause, PpcCtrl};
@@ -99,24 +100,35 @@ impl Wii {
         }
     }
 
+    fn wait_for_starlet(emu: &mut Wii, timeout: &str, mut done: impl FnMut(&Wii) -> bool) {
+        Self::run_starlet_until(emu, timeout, |emu| if done(emu) { Some(()) } else { None });
+    }
+
+    fn ipc_control() -> PpcCtrl {
+        PpcCtrl::zeroed()
+            .with_irq_arm_response(true)
+            .with_irq_arm_post_ack(true)
+    }
+
+    fn acknowledge_ipc(emu: &mut Wii, control: PpcCtrl, timeout: &str) {
+        control.write(emu, WriteMask::FULL_U32);
+        Self::wait_for_starlet(emu, timeout, |emu| !emu.hollywood.ipc.ppcctrl.ack_response());
+        Cause::zeroed().with_ipc(true).write(emu, WriteMask::FULL_U32);
+    }
+
     fn boot_ios(emu: &mut Wii) {
         tracing::info!("waiting for IOS startup notification");
-        Self::run_starlet_until(emu, "IOS startup notification timed out", |emu| {
-            emu.hollywood.ipc.ppcctrl.arm_post_ack().then_some(())
+        Self::wait_for_starlet(emu, "IOS startup notification timed out", |emu| {
+            emu.hollywood.ipc.ppcctrl.arm_post_ack()
         });
 
         // Complete the launcher handshake before the game can submit a request.
         // IOS preserves X2 during worker startup when Broadway IPC interrupts are enabled.
-        PpcCtrl::zeroed()
-            .with_arm_post_ack(true)
-            .with_ack_response(true)
-            .with_irq_arm_response(true)
-            .with_irq_arm_post_ack(true)
-            .write(emu, WriteMask::FULL_U32);
-        Self::run_starlet_until(emu, "IOS startup acknowledgement timed out", |emu| {
-            (!emu.hollywood.ipc.ppcctrl.ack_response()).then_some(())
-        });
-        Cause::zeroed().with_ipc(true).write(emu, WriteMask::FULL_U32);
+        Self::acknowledge_ipc(
+            emu,
+            Self::ipc_control().with_arm_post_ack(true).with_ack_response(true),
+            "IOS startup acknowledgement timed out",
+        );
         tracing::info!("IOS startup handshake complete");
 
         // IOS announces IPC readiness before finishing the NAND title launch.
@@ -210,7 +222,13 @@ impl Wii {
 
         Self::run_apploader(&mut emu, dvd.as_ref(), apploader_entry);
 
+        let partition_offset = dvd.data_partition_offset();
         emu.insert_dvd(dvd);
+
+        if starlet_lle.is_some() {
+            launch::open_disc_partition(&mut emu, partition_offset);
+        }
+
         emu
     }
 

@@ -1,3 +1,4 @@
+use crate::hollywood::ipc::{IOS_CLOSE, IOS_IOCTLV, IOS_OPEN};
 use crate::hollywood::starlet::arm::Cpu;
 use crate::hollywood::starlet::hle::IPC_EINVAL;
 use crate::hollywood::starlet::hle::usb::{Bluetooth as BluetoothDevice, SensorBarPosition};
@@ -21,9 +22,6 @@ const RECEIVED_INSTRUCTION: u32 = 0x9D00;
 const POLL_MESSAGE: u32 = 0xFFFF_FFFE;
 const POLL_INTERVAL_US: u32 = 1000;
 
-const IOS_OPEN: u32 = 1;
-const IOS_CLOSE: u32 = 2;
-const IOS_IOCTLV: u32 = 7;
 const REQUEST_COMMAND: u32 = 0;
 const REQUEST_HANDLE: u32 = 0x0A;
 const REQUEST_ARGUMENT: u32 = 0x0C;

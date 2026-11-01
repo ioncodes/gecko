@@ -8,8 +8,8 @@ use crate::system::SystemId;
 use zerocopy::byteorder::big_endian::U32;
 use zerocopy::{FromBytes, Immutable, KnownLayout};
 
-const IOCTL_ENTRY: u32 = 0x2020_0400;
-const IOCTLV_ENTRY: u32 = 0x2020_0284;
+const IOCTL_ENTRIES: [u32; 2] = [0x2020_0400, 0x2020_03B8];
+const IOCTLV_ENTRIES: [u32; 2] = [0x2020_0284, 0x2020_0254];
 const ENTRY_INSTRUCTION: u32 = 0xB5F0;
 
 const BRIDGED_IOCTLS: [u32; 7] = [
@@ -132,13 +132,17 @@ impl DiscInterface {
             self.device.select_partition(Some(open.offset));
         }
 
-        let entry = match address {
-            IOCTL_ENTRY => Entry::Ioctl,
-            IOCTLV_ENTRY => Entry::Ioctlv,
-            _ => return None,
-        };
+        if !cpu.is_thumb() || instruction != ENTRY_INSTRUCTION {
+            return None;
+        }
 
-        (cpu.is_thumb() && instruction == ENTRY_INSTRUCTION).then_some(entry)
+        if IOCTL_ENTRIES.contains(&address) {
+            Some(Entry::Ioctl)
+        } else if IOCTLV_ENTRIES.contains(&address) {
+            Some(Entry::Ioctlv)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn dispatch<const SYSTEM: SystemId>(

@@ -10,6 +10,7 @@ pub mod usb;
 
 use self::fs::host::HostBackedFile;
 use crate::System;
+use crate::hollywood::ipc::{IOS_CLOSE, IOS_IOCTL, IOS_IOCTLV, IOS_OPEN, IOS_READ, IOS_SEEK, IOS_WRITE};
 use crate::hollywood::regs::ArmMsg;
 use crate::scheduler::microseconds_to_cycles;
 use crate::system::SystemId;
@@ -286,14 +287,6 @@ fn ensure_delivery_scheduled<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, d
         crate::scheduler::Handler::IpcDeliver,
     );
 }
-
-const IOS_OPEN: u32 = 1;
-const IOS_CLOSE: u32 = 2;
-const IOS_READ: u32 = 3;
-const IOS_WRITE: u32 = 4;
-const IOS_SEEK: u32 = 5;
-const IOS_IOCTL: u32 = 6;
-const IOS_IOCTLV: u32 = 7;
 
 fn process_command(wii: &mut crate::Wii, cmd_paddr: u32) -> (i32, Option<&'static crate::wii::ios::MemoryValues>) {
     use self::fs::FS_ENOENT;

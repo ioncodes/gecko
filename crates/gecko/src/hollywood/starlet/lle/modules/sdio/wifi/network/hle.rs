@@ -14,7 +14,7 @@ pub(super) fn dns(name: &str, query: &[u8]) -> Option<Vec<u8>> {
         return resolver::answer(name, query, *connection_test::ADDRESS.ip());
     }
 
-    if gamespy::serves(name) {
+    if !cfg!(feature = "wiimmfi") && gamespy::serves(name) {
         return resolver::answer(name, query, SERVER_ADDRESS);
     }
 
