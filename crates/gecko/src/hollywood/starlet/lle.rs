@@ -16,6 +16,7 @@ use crate::flipper::exi::ExternalInterface;
 use crate::hollywood::ipc::Ipc;
 use crate::hollywood::irq::Irq;
 use crate::hollywood::starlet::arm::Cpu;
+use crate::hollywood::starlet::hle::usb::SensorBarPosition;
 use crate::mmio::Mmio;
 use crate::sdcard::SdCard;
 use crate::system::SystemId;
@@ -137,9 +138,11 @@ impl StarletLle {
 
         let nand_key = otp[NAND_KEY_OFFSET..].first_chunk::<NAND_KEY_SIZE>().unwrap();
         let sysconf = hw.nand.read_sysconf(nand_key);
-        let wiimote_address = super::hle::sysconf::paired_wiimote_address(&sysconf)
-            .expect("NAND SYSCONF has no paired Wiimote for the Bluetooth bridge");
-        let sensor_bar = super::hle::sysconf::sensor_bar_position(&sysconf).expect("NAND SYSCONF has no BT.BAR entry");
+        let wiimote_address = super::hle::sysconf::paired_wiimote_address(&sysconf).unwrap_or_else(|| {
+            tracing::warn!("NAND SYSCONF has no paired Wiimote, using the default address");
+            super::hle::usb::WIIMOTE_ADDR
+        });
+        let sensor_bar = super::hle::sysconf::sensor_bar_position(&sysconf).unwrap_or(SensorBarPosition::Below);
 
         Self {
             cpu: Cpu::new(),

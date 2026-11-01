@@ -1,4 +1,4 @@
-use super::device::{MTU, PacketDevice};
+use super::device::PacketDevice;
 use super::{Frame, SERVER_ADDRESS, build_udp_packet, hle};
 use mio::net::TcpStream;
 use mio::{Events, Interest, Poll, Token};
@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::{Entry, RandomState};
 use std::hash::BuildHasher;
 use std::io::{self, ErrorKind};
-use std::net::{Ipv4Addr, Shutdown, SocketAddrV4, UdpSocket};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant};
 
 const DNS_PORT: u16 = 53;
@@ -32,8 +32,8 @@ const UPSTREAM_DNS: SocketAddrV4 = SocketAddrV4::new(
 const MAX_FLOWS: usize = 128;
 const TCP_BUFFER_SIZE: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-const MAX_UDP_PAYLOAD_SIZE: usize = 65535;
+const UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_IPV4_PACKET_SIZE: usize = u16::MAX as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Flow {
@@ -56,22 +56,27 @@ struct UdpSession {
 }
 
 impl UdpSession {
-    fn connect(flow: Flow) -> io::Result<Self> {
-        let destination = if flow.destination == GATEWAY_DNS {
-            UPSTREAM_DNS
-        } else {
-            flow.destination
-        };
-
+    fn bind() -> io::Result<Self> {
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
         socket.set_nonblocking(true)?;
-        socket.connect(destination)?;
 
         Ok(Self {
             socket,
             last_activity: Instant::now(),
         })
     }
+}
+
+fn host_endpoint(destination: SocketAddrV4) -> SocketAddrV4 {
+    if destination == GATEWAY_DNS {
+        UPSTREAM_DNS
+    } else {
+        destination
+    }
+}
+
+fn guest_endpoint(remote: SocketAddrV4) -> SocketAddrV4 {
+    if remote == UPSTREAM_DNS { GATEWAY_DNS } else { remote }
 }
 
 enum Stream {
@@ -201,7 +206,7 @@ pub(super) struct Forwarder {
     device: PacketDevice,
     interface: Interface,
     sockets: SocketSet<'static>,
-    udp_sessions: HashMap<Flow, UdpSession>,
+    udp_sessions: HashMap<SocketAddrV4, UdpSession>,
     connections: HashMap<Flow, Connection>,
     host_poll: Poll,
     host_events: Events,
@@ -231,7 +236,7 @@ impl Forwarder {
             host_poll: Poll::new().expect("failed to create Wi-Fi host socket poller"),
             host_events: Events::with_capacity(MAX_FLOWS),
             next_token: 0,
-            buffer: vec![0; MAX_UDP_PAYLOAD_SIZE].into_boxed_slice(),
+            buffer: vec![0; MAX_IPV4_PACKET_SIZE].into_boxed_slice(),
         }
     }
 
@@ -294,16 +299,18 @@ impl Forwarder {
         }
 
         let full = self.udp_sessions.len() >= MAX_FLOWS;
-        let session = match self.udp_sessions.entry(flow) {
+        let session = match self.udp_sessions.entry(flow.source) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(_) if full => return Err(io::Error::other("Wi-Fi UDP flow limit reached")),
-            Entry::Vacant(entry) => entry.insert(UdpSession::connect(flow)?),
+            Entry::Vacant(_) if full => return Err(io::Error::other("Wi-Fi UDP socket limit reached")),
+            Entry::Vacant(entry) => entry.insert(UdpSession::bind()?),
         };
 
         session.last_activity = Instant::now();
-        session.socket.send(payload)?;
 
-        Ok(())
+        match session.socket.send_to(payload, host_endpoint(flow.destination)) {
+            Err(error) if error.kind() != ErrorKind::ConnectionReset => Err(error),
+            _ => Ok(()),
+        }
     }
 
     fn connect(&mut self, flow: Flow) -> io::Result<()> {
@@ -337,7 +344,7 @@ impl Forwarder {
     }
 
     fn connect_host(&mut self, destination: SocketAddrV4) -> io::Result<Stream> {
-        let mut socket = TcpStream::connect(destination.into())?;
+        let mut socket = TcpStream::connect(host_endpoint(destination).into())?;
         let token = Token(self.next_token);
         self.next_token += 1;
 
@@ -403,16 +410,26 @@ impl Forwarder {
     }
 
     fn poll_udp(&mut self) {
-        self.udp_sessions.retain(|flow, session| {
+        self.udp_sessions.retain(|source, session| {
             while !self.device.outgoing_full() {
-                match session.socket.recv(&mut self.buffer) {
-                    Ok(length) => {
+                match session.socket.recv_from(&mut self.buffer) {
+                    Ok((length, SocketAddr::V4(remote))) => {
                         session.last_activity = Instant::now();
-                        queue_udp(&mut self.device, *flow, &self.buffer[..length]);
+
+                        let flow = Flow {
+                            source: *source,
+                            destination: guest_endpoint(remote),
+                        };
+
+                        queue_udp(&mut self.device, flow, &self.buffer[..length]);
+                    }
+                    Ok((_, SocketAddr::V6(remote))) => {
+                        tracing::error!(%source, %remote, "unsupported Wi-Fi UDP IPv6 datagram");
                     }
                     Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                    Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
                     Err(error) => {
-                        tracing::error!(?flow, %error, "Wi-Fi UDP receive failed");
+                        tracing::error!(%source, %error, "Wi-Fi UDP receive failed");
                         return false;
                     }
                 }
@@ -424,10 +441,11 @@ impl Forwarder {
 }
 
 fn queue_udp(device: &mut PacketDevice, flow: Flow, payload: &[u8]) {
-    if IPV4_HEADER_LEN + UDP_HEADER_LEN + payload.len() > MTU {
+    if IPV4_HEADER_LEN + UDP_HEADER_LEN + payload.len() > MAX_IPV4_PACKET_SIZE {
         tracing::error!(
+            ?flow,
             length = payload.len(),
-            "Wi-Fi UDP reply requires unsupported fragmentation"
+            "Wi-Fi UDP reply exceeds the IPv4 datagram size"
         );
         return;
     }
@@ -440,6 +458,7 @@ fn queue_udp(device: &mut PacketDevice, flow: Flow, payload: &[u8]) {
     let packet = build_udp_packet(flow.destination, flow.source, payload.len(), |bytes| {
         bytes.copy_from_slice(payload)
     });
+
     device.push_outgoing(packet);
 }
 

@@ -151,8 +151,11 @@ fn dhcp(bytes: &[u8], station: EthernetAddress) -> Option<Frame> {
         DhcpMessageType::Discover => DhcpMessageType::Offer,
         DhcpMessageType::Request => {
             let address = request.requested_ip.unwrap_or(request.client_ip);
-            assert_eq!(address, CLIENT_ADDRESS, "unexpected DHCP requested address");
-            DhcpMessageType::Ack
+            if address == CLIENT_ADDRESS {
+                DhcpMessageType::Ack
+            } else {
+                DhcpMessageType::Nak
+            }
         }
         kind => {
             tracing::error!(?kind, "unsupported DHCP message");
@@ -160,7 +163,9 @@ fn dhcp(bytes: &[u8], station: EthernetAddress) -> Option<Frame> {
         }
     };
 
-    let response = DhcpRepr {
+    let declined = message_type == DhcpMessageType::Nak;
+
+    let lease = DhcpRepr {
         message_type,
         transaction_id: request.transaction_id,
         secs: 0,
@@ -184,7 +189,23 @@ fn dhcp(bytes: &[u8], station: EthernetAddress) -> Option<Frame> {
         additional_options: ROUTER_OPTIONS,
     };
 
-    let (destination, receiver) = if !request.client_ip.is_unspecified() {
+    let response = if declined {
+        DhcpRepr {
+            client_ip: Ipv4Address::UNSPECIFIED,
+            your_ip: Ipv4Address::UNSPECIFIED,
+            subnet_mask: None,
+            dns_servers: None,
+            lease_duration: None,
+            additional_options: &[],
+            ..lease
+        }
+    } else {
+        lease
+    };
+
+    let (destination, receiver) = if declined {
+        (Ipv4Address::BROADCAST, EthernetAddress::BROADCAST)
+    } else if !request.client_ip.is_unspecified() {
         (request.client_ip, station)
     } else if request.broadcast {
         (Ipv4Address::BROADCAST, EthernetAddress::BROADCAST)

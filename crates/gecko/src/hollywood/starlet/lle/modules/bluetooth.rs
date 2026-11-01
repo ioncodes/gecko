@@ -14,13 +14,19 @@ const REQUEST_RECEIVE: u32 = 0x138B_23F2;
 const REQUEST_RECEIVED: u32 = 0x138B_23CE;
 const REQUEST_QUEUE: u32 = 0x138B_5004;
 const CREATE_TIMER: u32 = 0x138B_367C;
+const RESTART_TIMER: u32 = 0x138B_3654;
+const STOP_TIMER: u32 = 0x138B_3664;
 const DISPATCH_INSTRUCTION: u32 = 0x682B;
 const REPLY_INSTRUCTION: u16 = 0x1C28;
 const RECEIVE_INSTRUCTION: u32 = 0x4B9F;
 const RECEIVED_INSTRUCTION: u32 = 0x9D00;
 
+const THUMB_BIT: u32 = 1;
+const RETURN_ADDRESS: u32 = REQUEST_RECEIVE | THUMB_BIT;
+
 const POLL_MESSAGE: u32 = 0xFFFF_FFFE;
 const POLL_INTERVAL_US: u32 = 1000;
+const ONE_SHOT: u32 = 0;
 
 const REQUEST_COMMAND: u32 = 0;
 const REQUEST_HANDLE: u32 = 0x0A;
@@ -30,7 +36,9 @@ const REQUEST_VECTORS: u32 = 0x18;
 enum PollTimer {
     Uninitialized,
     Creating,
-    Ready,
+    Ready(u32),
+    Stopping(u32),
+    Restarting(u32),
 }
 
 pub(crate) struct Bluetooth {
@@ -66,9 +74,7 @@ impl Bluetooth {
                 self.complete_reads(cpu, mmio, instruction);
                 return;
             }
-            REQUEST_RECEIVED
-                if matches!(self.poll_timer, PollTimer::Ready) && mmio.phys_read_u32(cpu.sp()) == POLL_MESSAGE =>
-            {
+            REQUEST_RECEIVED if mmio.phys_read_u32(cpu.sp()) == POLL_MESSAGE => {
                 assert!(cpu.is_thumb() && instruction == RECEIVED_INSTRUCTION);
                 cpu.set_pc(REQUEST_RECEIVE);
                 return;
@@ -144,24 +150,39 @@ impl Bluetooth {
 
         match self.poll_timer {
             PollTimer::Uninitialized => {
+                let queue = mmio.phys_read_u32(REQUEST_QUEUE);
+
                 self.poll_timer = PollTimer::Creating;
-                cpu.registers[0] = POLL_INTERVAL_US;
-                cpu.registers[1] = POLL_INTERVAL_US;
-                cpu.registers[2] = mmio.phys_read_u32(REQUEST_QUEUE);
-                cpu.registers[3] = POLL_MESSAGE;
-                cpu.set_lr(REQUEST_RECEIVE + 1);
-                cpu.set_pc(CREATE_TIMER);
+                Self::call(cpu, CREATE_TIMER, &[POLL_INTERVAL_US, ONE_SHOT, queue, POLL_MESSAGE]);
                 return;
             }
             PollTimer::Creating => {
-                assert!(
-                    (cpu.registers[0] as i32) >= 0,
-                    "Bluetooth timer creation failed: {}",
-                    cpu.registers[0] as i32
-                );
-                self.poll_timer = PollTimer::Ready;
+                let timer = cpu.registers[0];
+                assert!((timer as i32) >= 0, "Bluetooth timer creation failed: {}", timer as i32);
+
+                self.poll_timer = PollTimer::Ready(timer);
+                tracing::debug!(timer, "OH1 poll timer created");
             }
-            PollTimer::Ready => {}
+            PollTimer::Ready(timer) => {
+                self.poll_timer = PollTimer::Stopping(timer);
+                Self::call(cpu, STOP_TIMER, &[timer]);
+                return;
+            }
+            PollTimer::Stopping(timer) => {
+                self.poll_timer = PollTimer::Restarting(timer);
+                Self::call(cpu, RESTART_TIMER, &[timer, POLL_INTERVAL_US, ONE_SHOT]);
+                return;
+            }
+            PollTimer::Restarting(timer) => {
+                let result = cpu.registers[0] as i32;
+                if result < 0 {
+                    tracing::warn!(timer, result, "OH1 poll timer restart failed, recreating it");
+                    self.poll_timer = PollTimer::Uninitialized;
+                    return;
+                }
+
+                self.poll_timer = PollTimer::Ready(timer);
+            }
         }
 
         let ready = self
@@ -183,6 +204,12 @@ impl Bluetooth {
         let transfer = mmio.phys_read_u32(request + REQUEST_ARGUMENT);
         let vectors = mmio.phys_read_u32(request + REQUEST_VECTORS);
         device.transfer(mmio, transfer, vectors)
+    }
+
+    fn call(cpu: &mut Cpu, function: u32, arguments: &[u32]) {
+        cpu.registers[..arguments.len()].copy_from_slice(arguments);
+        cpu.set_lr(RETURN_ADDRESS);
+        cpu.set_pc(function);
     }
 
     fn reply(cpu: &mut Cpu, request: u32, result: i32) {

@@ -1,15 +1,19 @@
 use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
 use smoltcp::time::Instant;
+use smoltcp::wire::{IPV4_HEADER_LEN, Ipv4Packet};
 use std::collections::VecDeque;
 
 pub(super) const MTU: usize = 1500;
 
 const QUEUE_CAPACITY: usize = 256;
+const FRAGMENT_OFFSET_UNIT: usize = 8;
+const FRAGMENT_PAYLOAD_SIZE: usize = (MTU - IPV4_HEADER_LEN) / FRAGMENT_OFFSET_UNIT * FRAGMENT_OFFSET_UNIT;
 
 #[derive(Default)]
 pub(super) struct PacketDevice {
     incoming: VecDeque<Vec<u8>>,
     outgoing: VecDeque<Vec<u8>>,
+    next_identification: u16,
 }
 
 impl PacketDevice {
@@ -23,7 +27,34 @@ impl PacketDevice {
     }
 
     pub(super) fn push_outgoing(&mut self, packet: Vec<u8>) {
-        self.outgoing.push_back(packet);
+        if packet.len() <= MTU {
+            self.outgoing.push_back(packet);
+            return;
+        }
+
+        let identification = self.next_identification;
+        self.next_identification = identification.wrapping_add(1);
+
+        let (header, body) = packet.split_at(IPV4_HEADER_LEN);
+        let chunks = body.chunks(FRAGMENT_PAYLOAD_SIZE);
+        let count = chunks.len();
+
+        for (index, chunk) in chunks.enumerate() {
+            let mut fragment = [header, chunk].concat();
+            let length = fragment.len() as u16;
+
+            let mut ip = Ipv4Packet::new_unchecked(&mut fragment[..]);
+            ip.set_total_len(length);
+            ip.set_ident(identification);
+            ip.set_dont_frag(false);
+            ip.set_more_frags(index + 1 < count);
+            ip.set_frag_offset((index * FRAGMENT_PAYLOAD_SIZE) as u16);
+            ip.fill_checksum();
+
+            self.outgoing.push_back(fragment);
+        }
+
+        tracing::debug!(length = packet.len(), fragments = count, "Wi-Fi IPv4 packet fragmented");
     }
 
     pub(super) fn outgoing_full(&self) -> bool {

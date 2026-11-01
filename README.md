@@ -148,6 +148,16 @@ tinyapp --starlet-lle --wii --dol homebrew.dol --boot0 boot0.bin --otp otp.bin -
 
 `--sd-card <folder>` imports a folder into an in-memory FAT32 SD card. SD files are written back when the frontend closes.
 
+#### Are we fully LLE yet?
+
+LLE still uses HLE in a few places:
+* Bluetooth/Wiimote requests
+* A handful of disc ioctls are answered by the HLE devices
+* The WL/Wi-Fi microcode is fully HLEd
+* Connection Test and some GameSpy related services are stubbed
+
+Perhaps in the future we will fully LLE everything, but for now we're focusing on LLEing the most important parts and getting those right! It was a matter of user experience vs performance vs accuracy, for example: to fully LLE disc interface I'd have to reencrypt sectors for RVZ based images, so the solution would be to either accept that performance tradeoff or forcing users to supply WBFS which would suck from a user experience perspective.
+
 ### Controls
 
 Gamepads are supported on all frontends through SDL3. Xbox, DualSense (PS5) and anything else SDL recognizes works out of the box. Keyboard and mouse stay active.

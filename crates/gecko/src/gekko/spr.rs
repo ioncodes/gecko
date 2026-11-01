@@ -1,3 +1,8 @@
+// Dumped from the console I got off of Ricardo
+const ECID_UPPER: u32 = 0x0000C34E;
+const ECID_MIDDLE: u32 = 0x235D54A2;
+const ECID_LOWER: u32 = 0x70E530C3;
+
 #[chapa::bitfield(u32, width = 32, order = msb0)]
 #[derive(Clone, Copy, Default)]
 pub struct Srr0 {
@@ -255,6 +260,9 @@ impl Spr {
             921 => self.wpar,
             922 => self.dmau.raw(),
             923 => self.dmal.raw(),
+            924 => ECID_UPPER,
+            925 => ECID_MIDDLE,
+            926 => ECID_LOWER,
             936 => self.ummcr0,
             937 => self.upmc1,
             938 => self.upmc2,
