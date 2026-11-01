@@ -56,14 +56,30 @@ struct UdpSession {
 }
 
 impl UdpSession {
-    fn bind() -> io::Result<Self> {
-        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    fn bind(port: u16) -> io::Result<Self> {
+        let socket = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)) {
+            Ok(socket) => socket,
+            Err(error) => {
+                tracing::warn!(port, %error, "Wi-Fi UDP port unavailable on the host, using an ephemeral port");
+                UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?
+            }
+        };
         socket.set_nonblocking(true)?;
 
         Ok(Self {
             socket,
             last_activity: Instant::now(),
         })
+    }
+}
+
+pub(super) fn host_address() -> io::Result<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    socket.connect(UPSTREAM_DNS)?;
+
+    match socket.local_addr()? {
+        SocketAddr::V4(address) if !address.ip().is_unspecified() => Ok(*address.ip()),
+        address => Err(io::Error::other(format!("unexpected host address {address}"))),
     }
 }
 
@@ -302,7 +318,7 @@ impl Forwarder {
         let session = match self.udp_sessions.entry(flow.source) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(_) if full => return Err(io::Error::other("Wi-Fi UDP socket limit reached")),
-            Entry::Vacant(entry) => entry.insert(UdpSession::bind()?),
+            Entry::Vacant(entry) => entry.insert(UdpSession::bind(flow.source.port())?),
         };
 
         session.last_activity = Instant::now();

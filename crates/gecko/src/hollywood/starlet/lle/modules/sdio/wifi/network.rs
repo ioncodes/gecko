@@ -15,8 +15,10 @@ use std::net::SocketAddrV4;
 pub(super) const POLL_INTERVAL_STEPS: u64 = POLL_INTERVAL_MICROSECONDS * STEPS_PER_MICROSECOND;
 
 const SERVER_ADDRESS: Ipv4Address = Ipv4Address::new(10, 0x13, 0x37, 0x67);
-const CLIENT_ADDRESS: Ipv4Address = Ipv4Address::new(10, 0x13, 0x37, 0x69);
+const FALLBACK_CLIENT_ADDRESS: Ipv4Address = Ipv4Address::new(10, 0x13, 0x37, 0x69);
 const SUBNET_MASK: Ipv4Address = Ipv4Address::new(255, 255, 255, 0);
+const ROUTER_HOST: u32 = 1;
+const ALTERNATE_ROUTER_HOST: u32 = 254;
 const LEASE_SECONDS: u32 = 0x1337;
 const HOP_LIMIT: u8 = 0x69;
 const POLL_INTERVAL_MICROSECONDS: u64 = 2_000;
@@ -24,19 +26,48 @@ const POLL_INTERVAL_MICROSECONDS: u64 = 2_000;
 const MIN_DHCP_SIZE: usize = 300;
 const DHCP_ROUTER_OPTION: u8 = 3;
 
-const ROUTER_OPTIONS: &[DhcpOption] = &[DhcpOption {
-    kind: DHCP_ROUTER_OPTION,
-    data: &SERVER_ADDRESS.octets(),
-}];
-
 pub(super) struct Frame {
     pub(super) destination: EthernetAddress,
     pub(super) protocol: EthernetProtocol,
     pub(super) payload: Vec<u8>,
 }
 
+#[derive(Clone, Copy)]
+struct Lease {
+    client: Ipv4Address,
+    router: Ipv4Address,
+}
+
+impl Lease {
+    fn detect() -> Self {
+        let client = match forwarder::host_address() {
+            Ok(address) => address,
+            Err(error) => {
+                tracing::error!(%error, "failed to detect the host LAN address for the Wi-Fi lease");
+                return Self {
+                    client: FALLBACK_CLIENT_ADDRESS,
+                    router: SERVER_ADDRESS,
+                };
+            }
+        };
+
+        let network = client.to_bits() & SUBNET_MASK.to_bits();
+        let router_host = if client.to_bits() == network | ROUTER_HOST {
+            ALTERNATE_ROUTER_HOST
+        } else {
+            ROUTER_HOST
+        };
+        let router = Ipv4Address::from_bits(network | router_host);
+
+        tracing::info!(%client, %router, "Wi-Fi lease uses the host LAN address");
+
+        Self { client, router }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Network {
+    lease: Option<Lease>,
     forwarder: Option<Forwarder>,
 }
 
@@ -53,7 +84,7 @@ impl Network {
         gateway: EthernetAddress,
     ) -> Option<Frame> {
         match protocol {
-            EthernetProtocol::Arp => arp(bytes, station, gateway),
+            EthernetProtocol::Arp => arp(bytes, self.lease(), station, gateway),
             EthernetProtocol::Ipv4 => self.ipv4(bytes, station),
             protocol => {
                 tracing::error!(?protocol, "unsupported Wi-Fi network protocol");
@@ -78,7 +109,7 @@ impl Network {
                         ip.dst_addr == Ipv4Address::BROADCAST || ip.dst_addr == SERVER_ADDRESS,
                         "unexpected DHCP destination"
                     );
-                    return dhcp(udp_packet.payload(), station);
+                    return dhcp(udp_packet.payload(), self.lease(), station);
                 }
 
                 let flow = Flow::new(&ip, udp.src_port, udp.dst_port);
@@ -91,12 +122,16 @@ impl Network {
         None
     }
 
+    fn lease(&mut self) -> Lease {
+        *self.lease.get_or_insert_with(Lease::detect)
+    }
+
     fn forwarder(&mut self, station: EthernetAddress) -> &mut Forwarder {
         self.forwarder.get_or_insert_with(|| Forwarder::new(station))
     }
 }
 
-fn arp(bytes: &[u8], station: EthernetAddress, gateway: EthernetAddress) -> Option<Frame> {
+fn arp(bytes: &[u8], lease: Lease, station: EthernetAddress, gateway: EthernetAddress) -> Option<Frame> {
     let packet = ArpPacket::new_checked(bytes).expect("invalid Wi-Fi ARP packet");
     let ArpRepr::EthernetIpv4 {
         operation,
@@ -109,7 +144,7 @@ fn arp(bytes: &[u8], station: EthernetAddress, gateway: EthernetAddress) -> Opti
         unimplemented!("unsupported Wi-Fi ARP representation");
     };
 
-    if operation != ArpOperation::Request || target_protocol_addr != SERVER_ADDRESS {
+    if operation != ArpOperation::Request || target_protocol_addr == lease.client {
         return None;
     }
 
@@ -118,7 +153,7 @@ fn arp(bytes: &[u8], station: EthernetAddress, gateway: EthernetAddress) -> Opti
     let response = ArpRepr::EthernetIpv4 {
         operation: ArpOperation::Reply,
         source_hardware_addr: gateway,
-        source_protocol_addr: SERVER_ADDRESS,
+        source_protocol_addr: target_protocol_addr,
         target_hardware_addr: source_hardware_addr,
         target_protocol_addr: source_protocol_addr,
     };
@@ -126,7 +161,7 @@ fn arp(bytes: &[u8], station: EthernetAddress, gateway: EthernetAddress) -> Opti
     let mut bytes = vec![0; response.buffer_len()];
     response.emit(&mut ArpPacket::new_unchecked(&mut bytes[..]));
 
-    tracing::debug!(address = %SERVER_ADDRESS, "ARP reply");
+    tracing::debug!(address = %target_protocol_addr, "ARP reply");
 
     Some(Frame {
         destination: station,
@@ -135,7 +170,7 @@ fn arp(bytes: &[u8], station: EthernetAddress, gateway: EthernetAddress) -> Opti
     })
 }
 
-fn dhcp(bytes: &[u8], station: EthernetAddress) -> Option<Frame> {
+fn dhcp(bytes: &[u8], lease: Lease, station: EthernetAddress) -> Option<Frame> {
     let packet = DhcpPacket::new_checked(bytes).expect("invalid DHCP packet");
     assert_eq!(packet.opcode(), DhcpOpCode::Request);
 
@@ -151,7 +186,7 @@ fn dhcp(bytes: &[u8], station: EthernetAddress) -> Option<Frame> {
         DhcpMessageType::Discover => DhcpMessageType::Offer,
         DhcpMessageType::Request => {
             let address = request.requested_ip.unwrap_or(request.client_ip);
-            if address == CLIENT_ADDRESS {
+            if address == lease.client {
                 DhcpMessageType::Ack
             } else {
                 DhcpMessageType::Nak
@@ -164,14 +199,19 @@ fn dhcp(bytes: &[u8], station: EthernetAddress) -> Option<Frame> {
     };
 
     let declined = message_type == DhcpMessageType::Nak;
+    let router = lease.router.octets();
+    let router_options = [DhcpOption {
+        kind: DHCP_ROUTER_OPTION,
+        data: &router,
+    }];
 
-    let lease = DhcpRepr {
+    let offer = DhcpRepr {
         message_type,
         transaction_id: request.transaction_id,
         secs: 0,
         client_hardware_address: request.client_hardware_address,
         client_ip: request.client_ip,
-        your_ip: CLIENT_ADDRESS,
+        your_ip: lease.client,
         server_ip: Ipv4Address::UNSPECIFIED,
         relay_agent_ip: Ipv4Address::UNSPECIFIED,
         broadcast: request.broadcast,
@@ -186,7 +226,7 @@ fn dhcp(bytes: &[u8], station: EthernetAddress) -> Option<Frame> {
         lease_duration: Some(LEASE_SECONDS),
         renew_duration: None,
         rebind_duration: None,
-        additional_options: ROUTER_OPTIONS,
+        additional_options: &router_options,
     };
 
     let response = if declined {
@@ -197,10 +237,10 @@ fn dhcp(bytes: &[u8], station: EthernetAddress) -> Option<Frame> {
             dns_servers: None,
             lease_duration: None,
             additional_options: &[],
-            ..lease
+            ..offer
         }
     } else {
-        lease
+        offer
     };
 
     let (destination, receiver) = if declined {
@@ -210,7 +250,7 @@ fn dhcp(bytes: &[u8], station: EthernetAddress) -> Option<Frame> {
     } else if request.broadcast {
         (Ipv4Address::BROADCAST, EthernetAddress::BROADCAST)
     } else {
-        (CLIENT_ADDRESS, station)
+        (lease.client, station)
     };
 
     let payload_len = response.buffer_len().max(MIN_DHCP_SIZE);
@@ -225,7 +265,7 @@ fn dhcp(bytes: &[u8], station: EthernetAddress) -> Option<Frame> {
         },
     );
 
-    tracing::debug!(?message_type, transaction_id = request.transaction_id, address = %CLIENT_ADDRESS, "DHCP reply");
+    tracing::debug!(?message_type, transaction_id = request.transaction_id, address = %lease.client, "DHCP reply");
 
     Some(Frame {
         destination: receiver,
