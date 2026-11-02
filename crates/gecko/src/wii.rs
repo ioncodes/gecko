@@ -117,6 +117,18 @@ impl Wii {
     }
 
     fn boot_ios(emu: &mut Wii) {
+        Self::handshake_ios(emu);
+
+        // IOS announces IPC readiness before finishing the NAND title launch.
+        // Wait for its memory writes and consume the initial reset before loading
+        // the requested executable. Later firmware resets still boot Broadway.
+        Self::run_starlet_until(emu, "IOS did not release Broadway for direct boot", |emu| {
+            emu.starlet.take_broadway_boot()
+        });
+        tracing::info!("NAND title load complete, ready for direct boot");
+    }
+
+    fn handshake_ios(emu: &mut Wii) {
         tracing::info!("waiting for IOS startup notification");
         Self::wait_for_starlet(emu, "IOS startup notification timed out", |emu| {
             emu.hollywood.ipc.ppcctrl.arm_post_ack()
@@ -130,14 +142,6 @@ impl Wii {
             "IOS startup acknowledgement timed out",
         );
         tracing::info!("IOS startup handshake complete");
-
-        // IOS announces IPC readiness before finishing the NAND title launch.
-        // Wait for its memory writes and consume the initial reset before loading
-        // the requested executable. Later firmware resets still boot Broadway.
-        Self::run_starlet_until(emu, "IOS did not release Broadway for direct boot", |emu| {
-            emu.starlet.take_broadway_boot()
-        });
-        tracing::info!("NAND title load complete, ready for direct boot");
     }
 
     pub fn with_image(exe: &impl Executable) -> Self {
@@ -185,6 +189,9 @@ impl Wii {
         tracing::info!("Apploader: {apploader_version}");
 
         let mut emu = Self::new_with_starlet_lle(0, starlet_lle.as_ref(), sd_card);
+        if starlet_lle.is_some() {
+            launch::reload_ios(&mut emu, dvd.tmd_ios_title_id());
+        }
 
         Self::setup_bats(&mut emu);
         Self::setup_msr_hid(&mut emu);
