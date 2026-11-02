@@ -22,7 +22,7 @@ pub const NUNCHUK_STICK_MAX: u8 = 0xFF;
 pub const IR_CAMERA_WIDTH: u16 = 1024;
 pub const IR_CAMERA_HEIGHT: u16 = 768;
 
-const SENSOR_BAR_BELOW_OFFSET: u16 = 190;
+pub const SENSOR_BAR_BELOW_OFFSET: u16 = 205;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -403,7 +403,7 @@ impl WiimoteState {
     }
 
     fn ir_objects(&self) -> [Option<(u16, u16)>; 4] {
-        const SENSOR_BAR_HALF: u16 = 50;
+        const SENSOR_BAR_HALF: i32 = 50;
 
         let Some((cx, cy)) = self.ir_pointer else {
             return [None; 4];
@@ -412,12 +412,17 @@ impl WiimoteState {
         let cy = match self.sensor_bar {
             SensorBarPosition::Below => cy.saturating_sub(SENSOR_BAR_BELOW_OFFSET),
             SensorBarPosition::Above => cy,
-        };
+        }
+        .min(IR_CAMERA_HEIGHT - 1);
 
-        let left = cx.saturating_sub(SENSOR_BAR_HALF);
-        let right = (cx + SENSOR_BAR_HALF).min(IR_CAMERA_WIDTH - 1);
+        let dot = |x: i32| (0..IR_CAMERA_WIDTH as i32).contains(&x).then_some((x as u16, cy));
 
-        [Some((left, cy)), Some((right, cy)), None, None]
+        [
+            dot(cx as i32 - SENSOR_BAR_HALF),
+            dot(cx as i32 + SENSOR_BAR_HALF),
+            None,
+            None,
+        ]
     }
 
     pub(super) fn handle_output_report(&mut self, packet: &[u8]) -> Vec<Vec<u8>> {

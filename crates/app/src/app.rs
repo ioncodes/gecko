@@ -45,6 +45,7 @@ pub enum Message {
     PlayerWindowOpened(window::Id, Box<Game>, Arc<PlayerState>),
     PlayerTick,
     PlayerCaptureMouse(window::Id, bool),
+    PlayerPointerMotion(window::Id, iced::Point, iced::Size),
     PlayerFocused(window::Id, bool),
     WindowClosed(window::Id),
     LibraryPicked(Platform, Option<PathBuf>),
@@ -139,7 +140,6 @@ pub struct PlayerWindow {
     pub(crate) state: Arc<PlayerState>,
     pub(crate) fullscreen: bool,
     pub(crate) mouse_capture: Arc<Mutex<player::MouseCapture>>,
-    pub(crate) capture_intent: bool,
     pub(crate) captured: bool,
     pub(crate) overlay: bool,
     pub(crate) toast: Option<Toast>,
@@ -402,7 +402,6 @@ impl App {
                         state,
                         fullscreen: false,
                         mouse_capture: Arc::new(Mutex::new(player::MouseCapture::default())),
-                        capture_intent: false,
                         captured: false,
                         overlay: false,
                         toast: None,
@@ -410,25 +409,44 @@ impl App {
                 );
                 Task::none()
             }
-            Message::PlayerCaptureMouse(id, capture) => {
-                let Some(player) = self.players.get_mut(&id) else {
+            Message::PlayerCaptureMouse(id, capture) => self.apply_mouse_capture(id, capture),
+            Message::PlayerPointerMotion(id, cursor, picture) => {
+                let Some(player) = self.players.get(&id) else {
                     return Task::none();
                 };
 
-                player.capture_intent = capture;
-                self.apply_mouse_capture(id, capture)
+                let mouse_capture = player.mouse_capture.clone();
+                let state = player.state.clone();
+
+                window::scale_factor(id)
+                    .then(move |scale| {
+                        let mouse_capture = mouse_capture.clone();
+                        let state = state.clone();
+
+                        window::run(id, move |window| {
+                            match mouse_capture.lock().unwrap().take_motion(window) {
+                                Ok((dx, dy)) => state.move_ir_pointer((
+                                    dx as f32 / scale / picture.width,
+                                    dy as f32 / scale / picture.height,
+                                )),
+                                Err(_) => state.drag_ir_pointer(cursor, picture),
+                            }
+                            Message::Noop
+                        })
+                    })
+                    .discard()
             }
             Message::PlayerFocused(id, focused) => {
                 let Some(player) = self.players.get(&id) else {
                     return Task::none();
                 };
 
-                if !focused {
-                    player.state.clear_input();
+                if focused {
+                    return Task::none();
                 }
 
-                let capture = focused && player.capture_intent;
-                self.apply_mouse_capture(id, capture)
+                player.state.clear_input();
+                self.apply_mouse_capture(id, false)
             }
             Message::PlayerTick => {
                 let now = Instant::now();

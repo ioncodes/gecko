@@ -13,6 +13,7 @@ use gecko::wii::Wii;
 use gecko::{ConsoleFiles, HostInput, system};
 use iced::keyboard::key::{Code, Physical};
 use iced::mouse::Button as MouseButton;
+use iced::{Point, Size};
 
 use crate::config::{
     self, BOOT0_FILE, Config, DSP_COEF_FILE, DSP_ROM_FILE, IPL_FILE, MEMCARD_A_FILE, NAND_IMAGE_FILE, OTP_FILE,
@@ -60,6 +61,13 @@ pub struct PlayerState {
     boot_error: Option<String>,
     first_frame: Arc<AtomicBool>,
     fps: FpsShared,
+    pointer: Mutex<Pointer>,
+}
+
+#[derive(Default)]
+struct Pointer {
+    aim: (f32, f32),
+    anchor: Option<Point>,
 }
 
 #[derive(Debug, Clone)]
@@ -134,6 +142,7 @@ impl PlayerState {
             boot_error,
             first_frame: Arc::new(AtomicBool::new(false)),
             fps: Arc::new(AtomicU64::new(0)),
+            pointer: Mutex::new(Pointer::default()),
         })
     }
 
@@ -250,11 +259,45 @@ impl PlayerState {
         }
     }
 
-    pub fn set_ir_pointer(&self, aim_x: f32, aim_y: f32) {
+    pub fn set_ir_pointer(&self, aim: (f32, f32), cursor: Point) {
+        *self.pointer.lock().unwrap() = Pointer {
+            aim,
+            anchor: Some(cursor),
+        };
+        self.apply_ir_pointer(aim);
+    }
+
+    pub fn move_ir_pointer(&self, delta: (f32, f32)) {
+        const OVERSCAN: f32 = 0.35;
+
+        let mut pointer = self.pointer.lock().unwrap();
+        pointer.aim = (
+            (pointer.aim.0 + delta.0).clamp(-OVERSCAN, 1.0 + OVERSCAN),
+            (pointer.aim.1 + delta.1).clamp(-OVERSCAN, 1.0 + OVERSCAN),
+        );
+        let aim = pointer.aim;
+        drop(pointer);
+
+        self.apply_ir_pointer(aim);
+    }
+
+    pub fn drag_ir_pointer(&self, cursor: Point, picture: Size) {
+        let anchor = self.pointer.lock().unwrap().anchor.replace(cursor);
+
+        if let Some(anchor) = anchor {
+            let delta = (
+                (cursor.x - anchor.x) / picture.width,
+                (cursor.y - anchor.y) / picture.height,
+            );
+            self.move_ir_pointer(delta);
+        }
+    }
+
+    fn apply_ir_pointer(&self, aim: (f32, f32)) {
         if self.platform != Platform::Wii {
             return;
         }
-        let (ir_x, ir_y) = gecko::input::aim_to_ir(aim_x, aim_y);
+        let (ir_x, ir_y) = gecko::input::aim_to_ir(aim.0, aim.1);
         let mut input_guard = self.input.lock().unwrap();
         if let HostInput::Wii { ir_pointer, .. } = &mut *input_guard {
             *ir_pointer = Some((ir_x, ir_y));
@@ -273,6 +316,10 @@ impl PlayerState {
 
     pub fn fps(&self) -> (f32, f32) {
         fps::read(&self.fps)
+    }
+
+    pub fn aspect(&self) -> TargetAspect {
+        self.aspect
     }
 
     pub fn capture_frame(&self) -> Option<CapturedFrame> {

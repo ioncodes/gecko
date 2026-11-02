@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
+use backend_wgpu::sink::viewport_for_aspect;
 use iced::advanced::graphics::Viewport;
 use iced::widget::shader::{self, Pipeline, Primitive, Program, Shader};
-use iced::{Rectangle, mouse, window};
+use iced::{Point, Rectangle, Size, mouse, window};
 
 use crate::app::Message;
 use crate::keybinds::Hotkey;
@@ -86,11 +87,25 @@ impl Program<Message> for PlayerProgram {
                 _ => None,
             },
             iced::Event::Mouse(ev) => match ev {
-                iced::mouse::Event::CursorMoved { .. } => {
-                    if let Some(p) = cursor.position_in(bounds) {
-                        let nx = p.x / bounds.width.max(1.0);
-                        let ny = p.y / bounds.height.max(1.0);
-                        self.state.set_ir_pointer(nx, ny);
+                iced::mouse::Event::CursorMoved { position } => {
+                    let (vx, vy, vw, vh) = viewport_for_aspect(
+                        (bounds.width.round() as u32, bounds.height.round() as u32),
+                        self.state.aspect(),
+                    );
+                    let picture = Size::new(vw.max(1.0), vh.max(1.0));
+                    let p = Point::new(position.x - bounds.x, position.y - bounds.y);
+
+                    if self.captured {
+                        return Some(shader::Action::publish(Message::PlayerPointerMotion(
+                            self.window,
+                            p,
+                            picture,
+                        )));
+                    }
+
+                    if cursor.is_over(bounds) {
+                        let aim = ((p.x - vx) / picture.width, (p.y - vy) / picture.height);
+                        self.state.set_ir_pointer(aim, p);
                     } else {
                         self.state.clear_ir_pointer();
                     }
