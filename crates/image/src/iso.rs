@@ -38,6 +38,10 @@ impl Iso {
 }
 
 impl crate::Dvd for Iso {
+    fn disc_size(&self) -> u64 {
+        self.data.len() as u64
+    }
+
     fn header(&self) -> &Header {
         &self.header
     }

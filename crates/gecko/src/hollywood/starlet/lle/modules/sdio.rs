@@ -182,7 +182,7 @@ impl Sdio {
             HOST_POWER_CONTROL if value & !HOST_POWER_CONTROL_WRITABLE == 0 => self.set_power(value),
             CLOCK_TIMEOUT_RESET if value & !CLOCK_CONTROL_WRITABLE == 0 => self.set_clock(value),
             INTERRUPT_STATUS => {
-                self.interrupt_status = InterruptStatus::from_raw(self.interrupt_status.raw() & !value);
+                self.interrupt_status &= !value;
             }
             STATUS_ENABLE => self.status_enable = InterruptStatus::from_raw(value),
             SIGNAL_ENABLE if value & !InterruptStatus::CARD_INTERRUPT_MASK == 0 => {

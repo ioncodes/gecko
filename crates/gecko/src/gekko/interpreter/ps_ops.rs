@@ -212,13 +212,21 @@ pub fn ps_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
             ctx.gekko.cr.set_field(instr.crfd(), fp_compare(fa, fb));
         }
         opcode::PS_RES => {
-            let ps0 = (1.0f32 / ctx.gekko.read_fpr(instr.rb()) as f32) as f64;
-            let ps1 = (1.0f32 / ctx.gekko.read_ps1(instr.rb()) as f32) as f64;
+            let input0 = ctx.gekko.read_fpr(instr.rb());
+            let input1 = ctx.gekko.read_ps1(instr.rb());
+            let ps0 = f64::from_bits(crate::gekko::floating_point::reciprocal_estimate(input0.to_bits()));
+            let ps1 = f64::from_bits(crate::gekko::floating_point::reciprocal_estimate(input1.to_bits()));
             ps_write(ctx, &instr, ps0, ps1);
         }
         opcode::PS_RSQRTE => {
-            let ps0 = (1.0f32 / (ctx.gekko.read_fpr(instr.rb()) as f32).sqrt()) as f64;
-            let ps1 = (1.0f32 / (ctx.gekko.read_ps1(instr.rb()) as f32).sqrt()) as f64;
+            let input0 = ctx.gekko.read_fpr(instr.rb());
+            let input1 = ctx.gekko.read_ps1(instr.rb());
+            let ps0 = f64::from_bits(crate::gekko::floating_point::reciprocal_square_root_estimate(
+                input0.to_bits(),
+            )) as f32 as f64;
+            let ps1 = f64::from_bits(crate::gekko::floating_point::reciprocal_square_root_estimate(
+                input1.to_bits(),
+            )) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
         _ => todo!("PS instruction with OP = {OP:#x}"),

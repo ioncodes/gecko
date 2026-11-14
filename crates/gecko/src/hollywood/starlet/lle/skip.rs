@@ -21,6 +21,14 @@ const CLEAN_INSTRUCTION: u32 = 0xEE07_0F3A;
 const LINE_SIZE: u32 = 32;
 const CACHE_LOOP_STEPS: u64 = 6;
 
+#[cfg(feature = "jit")]
+pub(super) fn dispatch_address(address: u32) -> bool {
+    IDLE_BRANCHES.contains(&address)
+        || matches!(address, WL_DELAY_FIRST | WL_DELAY_SECOND)
+        || INVALIDATE_LINES.contains(&address)
+        || CLEAN_LINES.contains(&address)
+}
+
 pub(super) fn firmware_loop<const SYSTEM: SystemId>(cpu: &mut Cpu, bus: &mut Bus<SYSTEM>, budget: u64) -> u64 {
     match cpu.pipeline.pending()[0] {
         Some((address, IDLE_BRANCH_INSTRUCTION)) if IDLE_BRANCHES.contains(&address) => idle(cpu, bus, budget, address),

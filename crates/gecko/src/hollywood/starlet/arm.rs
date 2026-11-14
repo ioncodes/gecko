@@ -2,10 +2,12 @@ mod bus;
 mod cp15;
 pub mod decoder;
 pub mod interpreter;
+#[cfg(all(feature = "jit", target_arch = "x86_64"))]
+pub mod jit;
 mod mmu;
-mod multiply;
 mod operand;
 mod pipeline;
+mod semihosting;
 mod shift;
 
 use std::fmt;
@@ -13,6 +15,11 @@ use std::ops::RangeInclusive;
 
 pub use bus::Bus;
 pub use pipeline::Pipeline;
+
+pub(super) const UNDEFINED_VECTOR: u32 = 0x04;
+pub(super) const SOFTWARE_INTERRUPT_VECTOR: u32 = 0x08;
+pub(super) const DATA_ABORT_VECTOR: u32 = 0x10;
+pub(super) const IRQ_VECTOR: u32 = 0x18;
 
 pub struct Cpu {
     cp15: cp15::Cp15,
@@ -58,9 +65,21 @@ impl Cpu {
     #[cold]
     #[inline(never)]
     pub fn take_irq(&mut self) {
+        let next_address = self.next_address();
+        self.enter_exception(Mode::Irq, IRQ_VECTOR, next_address.wrapping_add(4));
+    }
+
+    pub(crate) fn fill_pipeline(&mut self, bus: &mut impl Bus) {
+        while self.pipeline.pending()[0].is_none() {
+            let instruction = self.fetch_instruction(bus);
+            self.pipeline.advance(self.pc(), instruction);
+            self.registers[15] = self.registers[15].wrapping_add(self.instruction_width());
+        }
+    }
+
+    pub(crate) fn next_address(&self) -> u32 {
         let [decode, fetch] = self.pipeline.pending();
-        let next_address = decode.or(fetch).map_or(self.pc(), |(address, _)| address);
-        self.enter_exception(Mode::Irq, 0x18, next_address.wrapping_add(4));
+        decode.or(fetch).map_or(self.pc(), |(address, _)| address)
     }
 
     pub(crate) fn update_irq(&mut self, pending: bool) {
@@ -140,6 +159,20 @@ impl Cpu {
             .index()
             .map(|index| self.spsr[index])
             .expect("something is fucked")
+    }
+
+    pub(crate) fn semihosting(&mut self, bus: &mut impl Bus) -> bool {
+        let [operation, parameter] = [self.registers[0], self.registers[1]];
+        let output = semihosting::output(operation, parameter, |address| {
+            let address = self.translate(bus, address);
+            bus.read8(address)
+        });
+        let Some(result) = output.and_then(|bytes| bus.semihosting_write(&bytes)) else {
+            return false;
+        };
+
+        self.registers[0] = result;
+        true
     }
 
     pub(crate) fn branch_exchange(&mut self, target: u32) {
@@ -223,6 +256,7 @@ impl Default for Cpu {
 }
 
 #[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
     #[fallback]
     User = 0b10000,

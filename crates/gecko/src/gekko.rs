@@ -1,6 +1,7 @@
 pub mod condition;
 pub mod cycles;
 pub mod dec;
+pub(crate) mod floating_point;
 pub mod fpscr;
 #[allow(dead_code, unused_variables, non_upper_case_globals, clippy::all)]
 pub mod instruction;
@@ -80,6 +81,9 @@ pub struct Gekko {
     pub cia: u32, // Current Instruction Address
     pub nia: u32, // Next Instruction Address
     pub reserve_addr: u32,
+    pub jit_exception: u32,
+    pub gqr_load_ids: u64,
+    pub gqr_store_ids: u64,
 }
 
 impl Gekko {
@@ -103,6 +107,9 @@ impl Gekko {
             fpscr: fpscr::Fpscr::default(),
             sr: [sr::Sr::default(); 16],
             reserve_addr: Self::NO_RESERVATION,
+            jit_exception: 0,
+            gqr_load_ids: 0,
+            gqr_store_ids: 0,
         }
     }
 

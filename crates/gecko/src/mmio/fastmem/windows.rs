@@ -51,6 +51,7 @@ impl Shared {
         }
     }
 
+    #[inline]
     pub(super) fn address(&self) -> usize {
         self.view.Value as usize
     }
@@ -154,7 +155,7 @@ impl Reservation {
         Ok(())
     }
 
-    pub(super) fn map(&mut self, offset: usize, len: usize, shared: &Shared) -> io::Result<()> {
+    pub(super) fn map(&mut self, offset: usize, len: usize, shared: &Shared, backing_offset: usize) -> io::Result<()> {
         self.split(offset)?;
         self.split(offset + len)?;
 
@@ -166,7 +167,7 @@ impl Reservation {
                 shared.handle,
                 ptr::null_mut(),
                 (self.base + offset) as *const c_void,
-                0,
+                backing_offset as u64,
                 len,
                 MEM_REPLACE_PLACEHOLDER,
                 PAGE_READWRITE,

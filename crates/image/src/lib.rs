@@ -30,6 +30,7 @@ pub const GC_MAGIC: [u8; 4] = [0xC2, 0x33, 0x9F, 0x3D];
 pub trait Dvd: Send {
     fn header(&self) -> &Header;
     fn apploader(&self) -> &Apploader;
+    fn disc_size(&self) -> u64;
     fn read_disc_into(&self, offset: usize, buf: &mut [u8]);
     fn data_partition_offset(&self) -> u64;
 
@@ -90,6 +91,10 @@ pub trait Dvd: Send {
 }
 
 impl<T: Dvd + ?Sized> Dvd for Box<T> {
+    fn disc_size(&self) -> u64 {
+        (**self).disc_size()
+    }
+
     fn has_partition(&self, partition_offset: u64) -> bool {
         (**self).has_partition(partition_offset)
     }

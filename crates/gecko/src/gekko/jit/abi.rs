@@ -1,4 +1,4 @@
-use core::mem::{offset_of, size_of};
+use core::mem::offset_of;
 
 use crate::flipper::pi::ProcessorInterface;
 use crate::gekko::condition::ConditionRegister;
@@ -8,6 +8,31 @@ use crate::gekko::{FprFile, Gekko};
 use crate::mmio::Mmio;
 use crate::scheduler::Scheduler;
 use crate::system::{System, SystemId};
+
+const ALIASING_WINDOW: usize = 4096;
+
+pub const fn assert_state_window<const SYSTEM: SystemId>() {
+    let ends = [
+        gekko_offset::<SYSTEM>() + size_of::<Gekko>(),
+        cycles_offset::<SYSTEM>() + size_of::<u64>(),
+        next_deadline_offset::<SYSTEM>() + size_of::<u64>(),
+        timebase_offset_offset::<SYSTEM>() + size_of::<i64>(),
+        pi_intsr_offset::<SYSTEM>() + size_of::<u32>(),
+        pi_intmr_offset::<SYSTEM>() + size_of::<u32>(),
+        fastmem_lut_ptr_offset::<SYSTEM>() + size_of::<usize>(),
+        code_refcount_ptr_offset::<SYSTEM>() + size_of::<usize>(),
+        jit_dirty_offset::<SYSTEM>() + size_of::<u8>(),
+    ];
+    let mut index = 0;
+
+    while index < ends.len() {
+        assert!(
+            ends[index] <= ALIASING_WINDOW,
+            "Gekko JIT state must stay within the first 4 KiB of System to avoid 4K aliasing"
+        );
+        index += 1;
+    }
+}
 
 const _: () = {
     if core::mem::size_of::<ConditionRegister>() != 4 {
@@ -66,11 +91,6 @@ pub const fn fpr_base_offset<const SYSTEM: SystemId>() -> usize {
 }
 
 #[inline(always)]
-pub const fn ps1_base_offset<const SYSTEM: SystemId>() -> usize {
-    gekko_offset::<SYSTEM>() + offset_of!(Gekko, fprs) + size_of::<f64>()
-}
-
-#[inline(always)]
 pub const fn pi_intsr_offset<const SYSTEM: SystemId>() -> usize {
     offset_of!(System<SYSTEM>, pi) + offset_of!(ProcessorInterface, intsr)
 }
@@ -83,6 +103,16 @@ pub const fn pi_intmr_offset<const SYSTEM: SystemId>() -> usize {
 #[inline(always)]
 pub const fn dec_interrupt_pending_offset<const SYSTEM: SystemId>() -> usize {
     gekko_offset::<SYSTEM>() + offset_of!(Gekko, dec) + crate::gekko::dec::interrupt_pending_offset()
+}
+
+#[inline(always)]
+pub const fn dec_start_cycle_offset<const SYSTEM: SystemId>() -> usize {
+    gekko_offset::<SYSTEM>() + offset_of!(Gekko, dec) + crate::gekko::dec::start_cycle_offset()
+}
+
+#[inline(always)]
+pub const fn dec_start_value_offset<const SYSTEM: SystemId>() -> usize {
+    gekko_offset::<SYSTEM>() + offset_of!(Gekko, dec) + crate::gekko::dec::start_value_offset()
 }
 
 #[inline(always)]
@@ -111,21 +141,8 @@ pub const fn fpscr_offset<const SYSTEM: SystemId>() -> usize {
 }
 
 #[inline(always)]
-pub const fn ram_ptr_offset<const SYSTEM: SystemId>() -> usize {
-    offset_of!(System<SYSTEM>, mmio) + offset_of!(Mmio<SYSTEM>, ram_ptr)
-}
-
-#[inline(always)]
 pub const fn fastmem_lut_ptr_offset<const SYSTEM: SystemId>() -> usize {
     offset_of!(System<SYSTEM>, mmio) + offset_of!(Mmio<SYSTEM>, fastmem_lut_ptr)
-}
-
-pub const fn fastmem_base_offset<const SYSTEM: SystemId>() -> usize {
-    offset_of!(System<SYSTEM>, mmio) + offset_of!(Mmio<SYSTEM>, fastmem_base)
-}
-
-pub const fn lcache_fastmem_ptr_offset<const SYSTEM: SystemId>() -> usize {
-    offset_of!(System<SYSTEM>, mmio) + offset_of!(Mmio<SYSTEM>, lcache_fastmem_ptr)
 }
 
 #[inline(always)]
@@ -134,25 +151,13 @@ pub const fn code_refcount_ptr_offset<const SYSTEM: SystemId>() -> usize {
 }
 
 #[inline(always)]
-pub const fn jit_dirty_offset<const SYSTEM: SystemId>() -> usize {
-    offset_of!(System<SYSTEM>, mmio) + offset_of!(Mmio<SYSTEM>, jit_dirty)
+pub const fn memory_write_generation_offset<const SYSTEM: SystemId>() -> usize {
+    offset_of!(System<SYSTEM>, mmio) + offset_of!(Mmio<SYSTEM>, memory_write_generation)
 }
 
 #[inline(always)]
-pub const fn gqr_offset<const SYSTEM: SystemId>(i: u8) -> usize {
-    let spr_off = gekko_offset::<SYSTEM>() + offset_of!(Gekko, spr);
-    spr_off
-        + match i {
-            0 => offset_of!(Spr, gqr0),
-            1 => offset_of!(Spr, gqr1),
-            2 => offset_of!(Spr, gqr2),
-            3 => offset_of!(Spr, gqr3),
-            4 => offset_of!(Spr, gqr4),
-            5 => offset_of!(Spr, gqr5),
-            6 => offset_of!(Spr, gqr6),
-            7 => offset_of!(Spr, gqr7),
-            _ => panic!("GQR index out of range"),
-        }
+pub const fn jit_dirty_offset<const SYSTEM: SystemId>() -> usize {
+    offset_of!(System<SYSTEM>, mmio) + offset_of!(Mmio<SYSTEM>, jit_dirty)
 }
 
 #[inline(always)]
@@ -181,6 +186,21 @@ pub const fn reserve_addr_offset<const SYSTEM: SystemId>() -> usize {
 }
 
 #[inline(always)]
+pub const fn jit_exception_offset<const SYSTEM: SystemId>() -> usize {
+    gekko_offset::<SYSTEM>() + offset_of!(Gekko, jit_exception)
+}
+
+#[inline(always)]
+pub const fn gqr_load_ids_offset<const SYSTEM: SystemId>() -> usize {
+    gekko_offset::<SYSTEM>() + offset_of!(Gekko, gqr_load_ids)
+}
+
+#[inline(always)]
+pub const fn gqr_store_ids_offset<const SYSTEM: SystemId>() -> usize {
+    gekko_offset::<SYSTEM>() + offset_of!(Gekko, gqr_store_ids)
+}
+
+#[inline(always)]
 pub const fn sr_base_offset<const SYSTEM: SystemId>() -> usize {
     gekko_offset::<SYSTEM>() + offset_of!(Gekko, sr)
 }
@@ -194,6 +214,7 @@ pub fn spr_field_offset<const SYSTEM: SystemId>(spr_num: u16) -> Option<usize> {
         9 => offset_of!(Spr, ctr),
         18 => offset_of!(Spr, dsisr),
         19 => offset_of!(Spr, dar),
+        22 => offset_of!(Spr, dec),
         25 => offset_of!(Spr, sdr1),
         26 => offset_of!(Spr, srr0),
         27 => offset_of!(Spr, srr1),
@@ -245,6 +266,9 @@ pub fn spr_field_offset<const SYSTEM: SystemId>(spr_num: u16) -> Option<usize> {
         918 => offset_of!(Spr, gqr6),
         919 => offset_of!(Spr, gqr7),
         920 => offset_of!(Spr, hid2),
+        921 => offset_of!(Spr, wpar),
+        922 => offset_of!(Spr, dmau),
+        923 => offset_of!(Spr, dmal),
         936 => offset_of!(Spr, ummcr0),
         937 => offset_of!(Spr, upmc1),
         938 => offset_of!(Spr, upmc2),

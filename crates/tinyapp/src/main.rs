@@ -200,11 +200,15 @@ struct Args {
     /// JIT caches.
     #[arg(long)]
     load_state: Option<String>,
+
+    #[arg(long, help = "Disable loading and saving disk JIT caches")]
+    no_jit_cache: bool,
 }
 
 pub struct SavestateRequests {
     pub save: AtomicBool,
     pub load: AtomicBool,
+    pub status: Mutex<Option<String>>,
 }
 
 fn main() {
@@ -225,10 +229,6 @@ fn main() {
     if tracing::level_filters::STATIC_MAX_LEVEL != tracing::level_filters::LevelFilter::OFF {
         let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"))
-            .add_directive("cranelift_jit=warn".parse().unwrap())
-            .add_directive("cranelift_codegen=warn".parse().unwrap())
-            .add_directive("cranelift_frontend=warn".parse().unwrap())
-            .add_directive("regalloc2=warn".parse().unwrap())
             .add_directive("wgpu_core=warn".parse().unwrap())
             .add_directive("wgpu_hal=warn".parse().unwrap())
             .add_directive("naga=warn".parse().unwrap());
@@ -475,8 +475,10 @@ fn run<const SYSTEM: SystemId>(
     let savestate_requests = Arc::new(SavestateRequests {
         save: AtomicBool::new(false),
         load: AtomicBool::new(false),
+        status: Mutex::new(None),
     });
     let savestate_path = gecko::savestate::state_path(game_id.as_deref());
+    let cache_game_id = game_id.filter(|_| !args.no_jit_cache);
 
     if let Some(ref path) = args.load_state {
         match emulator.load_state_from_file(std::path::Path::new(path)) {
@@ -485,7 +487,7 @@ fn run<const SYSTEM: SystemId>(
         }
     }
 
-    if let Some(ref id) = game_id {
+    if let Some(ref id) = cache_game_id {
         let (ppc_c, ppc_s, dsp_c, dsp_s, vtx_c, vtx_s) = emulator.load_jit_cache(id);
         if ppc_c > 0 || dsp_c > 0 || vtx_c > 0 || ppc_s > 0 || dsp_s > 0 || vtx_s > 0 {
             tracing::info!(
@@ -521,7 +523,7 @@ fn run<const SYSTEM: SystemId>(
                 emulator,
                 emu_input,
                 input_config,
-                game_id,
+                cache_game_id,
                 throttle,
                 emu_start_gate,
                 emu_shutdown,
@@ -534,7 +536,7 @@ fn run<const SYSTEM: SystemId>(
 
     let mut app = app::App {
         input,
-        wii_notice: None,
+        notice: None,
         window: None,
         state: None,
         present_mode,

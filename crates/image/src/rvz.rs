@@ -159,7 +159,7 @@ impl Rvz {
             (Vec::new(), None)
         };
 
-        let (header, apploader, iso_size) = match data_partition {
+        let (header, apploader) = match data_partition {
             None => {
                 let mut header_bytes = [0u8; DVD_HEADER_SIZE];
                 self::read_into(
@@ -187,12 +187,10 @@ impl Rvz {
                 );
                 let apploader = Apploader::read_from_bytes(&apploader_bytes).expect("invalid apploader");
 
-                (header, apploader, iso_size)
+                (header, apploader)
             }
             Some(idx) => {
                 let partition = &partitions[idx];
-                let partition_iso_size = self::partition_user_size(partition);
-
                 let mut header_bytes = [0u8; DVD_HEADER_SIZE];
                 self::read_partition_decrypted(
                     &data,
@@ -218,7 +216,7 @@ impl Rvz {
                 );
                 let apploader = Apploader::read_from_bytes(&apploader_bytes).expect("invalid apploader");
 
-                (header, apploader, partition_iso_size)
+                (header, apploader)
             }
         };
 
@@ -741,6 +739,10 @@ impl Lfg {
 }
 
 impl crate::Dvd for Rvz {
+    fn disc_size(&self) -> u64 {
+        self.iso_size
+    }
+
     fn has_partition(&self, partition_offset: u64) -> bool {
         self.find_partition(partition_offset).is_some()
     }
@@ -763,8 +765,11 @@ impl crate::Dvd for Rvz {
     }
 
     fn read_disc_into(&self, offset: usize, buf: &mut [u8]) {
+        let read_size = self
+            .data_partition
+            .map_or(self.iso_size, |idx| self::partition_user_size(&self.partitions[idx]));
         assert!(
-            (offset as u64) + (buf.len() as u64) <= self.iso_size,
+            (offset as u64) + (buf.len() as u64) <= read_size,
             "read past end of disc image"
         );
 
@@ -793,7 +798,9 @@ impl crate::Dvd for Rvz {
     fn read_raw_disc(&self, offset: usize, buf: &mut [u8]) {
         assert!(
             (offset as u64) + (buf.len() as u64) <= self.iso_size,
-            "read past end of disc image"
+            "read past end of disc image: offset={offset:#X}, length={:#X}, disc size={:#X}",
+            buf.len(),
+            self.iso_size,
         );
 
         self::read_into(

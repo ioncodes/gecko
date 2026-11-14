@@ -3,7 +3,7 @@ use crate::system::{System, SystemId};
 
 // Dequantize lookup table (64 entries, indexed by 6-bit unsigned scale)
 // Scale 0-31: 1.0 / 2^i, Scale 32-63: 2^(64-i) (signed interpretation: -32..-1)
-const DEQUANT_TABLE: [f32; 64] = {
+pub(crate) const DEQUANT_TABLE: [f32; 64] = {
     let mut table = [0.0f32; 64];
     let mut i = 0u32;
     while i < 32 {
@@ -19,7 +19,7 @@ const DEQUANT_TABLE: [f32; 64] = {
 
 // Quantize lookup table (inverse of dequantize)
 // Scale 0-31: 2^i, Scale 32-63: 1.0 / 2^(64-i)
-const QUANT_TABLE: [f32; 64] = {
+pub(crate) const QUANT_TABLE: [f32; 64] = {
     let mut table = [0.0f32; 64];
     let mut i = 0u32;
     while i < 32 {
@@ -33,20 +33,20 @@ const QUANT_TABLE: [f32; 64] = {
     table
 };
 
-pub(crate) fn gqr_ld_type(gqr: u32) -> u8 {
+fn gqr_ld_type(gqr: u32) -> u8 {
     ((gqr >> 16) & 0x7) as u8
 }
 fn gqr_ld_scale(gqr: u32) -> u8 {
     ((gqr >> 24) & 0x3f) as u8
 }
-pub(crate) fn gqr_st_type(gqr: u32) -> u8 {
+fn gqr_st_type(gqr: u32) -> u8 {
     (gqr & 0x7) as u8
 }
 fn gqr_st_scale(gqr: u32) -> u8 {
     ((gqr >> 8) & 0x3f) as u8
 }
 
-fn quant_element_size(qtype: u8) -> u32 {
+pub(crate) fn quant_element_size(qtype: u8) -> u32 {
     match qtype {
         0 => 4,     // f32
         4 | 6 => 1, // u8 / s8

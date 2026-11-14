@@ -186,7 +186,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         self.mmio.set_fastmem_page(base, ptr);
     }
 
-    #[cold]
+    #[inline]
     pub(crate) fn sync_deferred_efb_writeback(&mut self, phys: u32, len: usize) {
         if !self.mmio.efb_writeback_needed(phys, len) {
             return;
@@ -195,6 +195,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         self.flush_deferred_efb_writebacks();
     }
 
+    #[cold]
     pub(crate) fn flush_deferred_efb_writebacks(&mut self) {
         let mut ram = self.mmio.ram_view_mut();
         self.render_sink.flush_efb_copies(&mut ram);
@@ -427,6 +428,13 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 self.write_u32_mmio(phys, addr, val);
             }
         });
+    }
+
+    #[cfg(feature = "jit")]
+    pub(crate) fn icbi_line(&mut self, ea: u32) {
+        let phys = crate::mmio::virt_to_phys(ea);
+        self.mmio
+            .queue_icbi_for_range(phys & crate::mmio::CODE_LINE_MASK, crate::mmio::CODE_LINE_BYTES);
     }
 
     pub fn dcbz_line(&mut self, ea: u32) {

@@ -169,11 +169,11 @@ impl GraphicsProcessor {
             return;
         };
 
-        #[cfg(feature = "jit")]
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
         let changed = *register != val;
         *register = val;
 
-        #[cfg(feature = "jit")]
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
         if changed
             && ((ARRAY_BASE_REG..ARRAY_BASE_REG + super::jit::RESOLVED_ARRAY_COUNT).contains(&idx)
                 || (ARRAY_STRIDE_REG..ARRAY_STRIDE_REG + super::jit::RESOLVED_ARRAY_COUNT).contains(&idx))

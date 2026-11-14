@@ -1,5 +1,4 @@
 use crate::gekko::condition::ConditionField;
-use crate::gekko::fpscr::Fpscr;
 use crate::gekko::instruction::{Instruction, opcode};
 use crate::system::{System, SystemId};
 
@@ -40,15 +39,9 @@ pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
 
     match OP {
         opcode::MTFSFX => {
-            let fm = instr.fm();
+            let mask = crate::gekko::condition::field_mask(instr.fm());
             let fb = ctx.gekko.read_fpr(instr.rb()).to_bits() as u32;
-            let mut mask = 0u32;
-            for i in 0u8..8 {
-                if fm & (1 << (7 - i)) != 0 {
-                    mask |= 0xF << ((7 - i) * 4);
-                }
-            }
-            ctx.gekko.fpscr = Fpscr::from((ctx.gekko.fpscr.raw() & !mask) | (fb & mask));
+            ctx.gekko.fpscr = (ctx.gekko.fpscr & !mask) | (fb & mask);
             ctx.gekko.recompute_fpscr_summary();
             if instr.rc() {
                 ctx.gekko.update_cr1();
@@ -64,7 +57,7 @@ pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
             }
         }
         opcode::MTFSB0X => {
-            ctx.gekko.fpscr = Fpscr::from(ctx.gekko.fpscr.raw() & !(1 << (31 - instr.crbd())));
+            ctx.gekko.fpscr &= !(1u32 << (31 - instr.crbd()));
             ctx.gekko.recompute_fpscr_summary();
             if instr.rc() {
                 ctx.gekko.update_cr1();
@@ -72,11 +65,10 @@ pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
         }
         opcode::MTFSB1X => {
             let bit = 1 << (31 - instr.crbd());
-            let mut fpscr = ctx.gekko.fpscr.raw();
-            if bit & FPSCR_ANY_X != 0 && fpscr & bit == 0 {
-                fpscr |= FPSCR_FX;
+            if bit & FPSCR_ANY_X != 0 && ctx.gekko.fpscr.raw() & bit == 0 {
+                ctx.gekko.fpscr |= FPSCR_FX;
             }
-            ctx.gekko.fpscr = Fpscr::from(fpscr | bit);
+            ctx.gekko.fpscr |= bit;
             ctx.gekko.recompute_fpscr_summary();
             if instr.rc() {
                 ctx.gekko.update_cr1();
@@ -87,7 +79,7 @@ pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
             let imm = (instr.0 >> 12) & 0xF;
             let shift = (7 - crfd) * 4;
             let mask = 0xFu32 << shift;
-            ctx.gekko.fpscr = Fpscr::from((ctx.gekko.fpscr.raw() & !mask) | (imm << shift));
+            ctx.gekko.fpscr = (ctx.gekko.fpscr & !mask) | (imm << shift);
             ctx.gekko.recompute_fpscr_summary();
             if instr.rc() {
                 ctx.gekko.update_cr1();
@@ -101,7 +93,7 @@ pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
                 .cr
                 .set_field(instr.crfd(), ConditionField::from(fpscr_nibble as u8));
             let clear_mask = (0xF << shift) & (FPSCR_FX | FPSCR_ANY_X);
-            ctx.gekko.fpscr = Fpscr::from(ctx.gekko.fpscr.raw() & !clear_mask);
+            ctx.gekko.fpscr &= !clear_mask;
             ctx.gekko.recompute_fpscr_summary();
         }
         opcode::FMRX => {
@@ -260,8 +252,16 @@ pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
         }
         opcode::FSQRTX => fp_write(ctx, &instr, ctx.gekko.read_fpr(instr.rb()).sqrt()),
         opcode::FSQRTSX => fp_write_single(ctx, &instr, (ctx.gekko.read_fpr(instr.rb()).sqrt()) as f32 as f64),
-        opcode::FRESX => fp_write_single(ctx, &instr, (1.0f32 / ctx.gekko.read_fpr(instr.rb()) as f32) as f64),
-        opcode::FRSQRTEX => fp_write(ctx, &instr, 1.0 / ctx.gekko.read_fpr(instr.rb()).sqrt()),
+        opcode::FRESX => {
+            let input = ctx.gekko.read_fpr(instr.rb());
+            let result = crate::gekko::floating_point::reciprocal_estimate(input.to_bits());
+            fp_write_single(ctx, &instr, f64::from_bits(result));
+        }
+        opcode::FRSQRTEX => {
+            let input = ctx.gekko.read_fpr(instr.rb());
+            let result = crate::gekko::floating_point::reciprocal_square_root_estimate(input.to_bits());
+            fp_write(ctx, &instr, f64::from_bits(result));
+        }
         opcode::FSELX => {
             let fa = ctx.gekko.read_fpr(instr.ra());
             let fb = ctx.gekko.read_fpr(instr.rb());

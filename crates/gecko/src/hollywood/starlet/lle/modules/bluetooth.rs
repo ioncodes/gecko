@@ -49,6 +49,11 @@ pub(crate) struct Bluetooth {
 }
 
 impl Bluetooth {
+    #[cfg(feature = "jit")]
+    pub(crate) fn dispatch_address(address: u32) -> bool {
+        matches!(address, REQUEST_DISPATCH | REQUEST_RECEIVE | REQUEST_RECEIVED)
+    }
+
     pub(crate) fn new(wiimote_address: [u8; 6], sensor_bar: SensorBarPosition) -> Self {
         Self {
             device: BluetoothDevice::new(wiimote_address, sensor_bar),

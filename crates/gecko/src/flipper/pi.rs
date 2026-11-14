@@ -46,13 +46,11 @@ impl ProcessorInterface {
     }
 
     pub fn assert_interrupt(&mut self, flag: InterruptFlag) {
-        let raw = self.intsr.raw() | (flag as u32);
-        self.intsr = regs::InterruptCause::from_raw(raw);
+        self.intsr |= flag as u32;
     }
 
     pub fn clear_interrupt(&mut self, flag: InterruptFlag) {
-        let raw = self.intsr.raw() & !(flag as u32);
-        self.intsr = regs::InterruptCause::from_raw(raw);
+        self.intsr &= !(flag as u32);
     }
 
     pub fn interrupt_pending(&self) -> bool {

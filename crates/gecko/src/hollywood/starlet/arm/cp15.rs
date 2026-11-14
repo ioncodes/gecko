@@ -1,6 +1,11 @@
+use super::decoder::arm;
 use super::mmu::TranslationCache;
+use super::{Cpu, Mode};
 
-pub(super) const WAIT_FOR_INTERRUPT: (u8, u8, u8, u8) = (0, 7, 0, 4);
+const WAIT_FOR_INTERRUPT: (u8, u8, u8, u8) = (0, 7, 0, 4);
+const SYSTEM_COPROCESSOR: u8 = 15;
+const CACHE_OPERATIONS: u8 = 7;
+pub(super) const CACHE_CLEAN: u32 = 1 << 30;
 
 const FAULT_STATUS_MASK: u32 = 0xFF;
 
@@ -79,7 +84,7 @@ impl Cp15 {
             (0, 5, 0, 0) => Some(self.data_fault_status),
             (0, 5, 0, 1) => Some(self.instruction_fault_status),
             (0, 6, 0, 0) => Some(self.fault_address),
-            (0, 7, 10 | 14, 3) => Some(1 << 30),
+            (0, 7, 10 | 14, 3) => Some(CACHE_CLEAN),
             _ => None,
         }
     }
@@ -117,5 +122,74 @@ impl Cp15 {
         }
 
         true
+    }
+}
+
+pub(super) fn accessible(instruction: arm::Instruction, mode: Mode) -> bool {
+    mode != Mode::User && instruction.coproc() == SYSTEM_COPROCESSOR
+}
+
+pub(super) fn invalidates_instruction_cache(instruction: arm::Instruction) -> bool {
+    instruction.mnemonic() == arm::Mnemonic::Mcr
+        && instruction.crn() == CACHE_OPERATIONS
+        && matches!(instruction.crm(), 5 | 7)
+}
+
+#[cfg(feature = "jit")]
+pub(super) fn data_cache_operation(instruction: arm::Instruction, mode: Mode) -> bool {
+    accessible(instruction, mode)
+        && instruction.opc1() == 0
+        && instruction.crn() == CACHE_OPERATIONS
+        && matches!(
+            (instruction.crm(), instruction.opc2()),
+            (6, 0 | 1) | (10, 1 | 4) | (14, 1)
+        )
+}
+
+#[cfg(feature = "jit")]
+pub(super) fn cache_test(instruction: arm::Instruction, mode: Mode) -> bool {
+    instruction.mnemonic() == arm::Mnemonic::Mrc
+        && accessible(instruction, mode)
+        && matches!(
+            (
+                instruction.opc1(),
+                instruction.crn(),
+                instruction.crm(),
+                instruction.opc2()
+            ),
+            (0, CACHE_OPERATIONS, 10 | 14, 3)
+        )
+}
+
+impl Cpu {
+    pub(super) fn write_coprocessor(&mut self, instruction: arm::Instruction, value: u32, address: u32) {
+        let register @ (opc1, crn, crm, opc2) = (
+            instruction.opc1(),
+            instruction.crn(),
+            instruction.crm(),
+            instruction.opc2(),
+        );
+
+        if register == WAIT_FOR_INTERRUPT {
+            self.waiting_for_interrupt = true;
+            return;
+        }
+
+        assert!(
+            self.cp15.write(opc1, crn, crm, opc2, value),
+            "unsupported CP15 write {:#010X} at {address:#010X}",
+            instruction.0
+        );
+    }
+
+    pub(super) fn read_coprocessor(&self, instruction: arm::Instruction, address: u32) -> u32 {
+        self.cp15
+            .read(
+                instruction.opc1(),
+                instruction.crn(),
+                instruction.crm(),
+                instruction.opc2(),
+            )
+            .unwrap_or_else(|| panic!("unsupported CP15 read {:#010X} at {address:#010X}", instruction.0))
     }
 }

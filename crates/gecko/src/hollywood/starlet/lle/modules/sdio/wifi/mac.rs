@@ -242,12 +242,12 @@ impl Mac {
             }
             _ if let Some(queue) = pio_queue(offset, PIO_TRANSMIT_DATA) => self.write_fifo(queue, value),
             DMA_INTERRUPT_STATUS => {
-                self.dma_interrupt_status = DmaInterrupt::from_raw(self.dma_interrupt_status.raw() & !value);
+                self.dma_interrupt_status &= !value;
             }
             DMA_INTERRUPT_MASK => self.dma_interrupt_mask = value,
             MAC_CONTROL => self.set_control(MacControl::from_raw(value)),
             INTERRUPT_STATUS => {
-                self.interrupt_status = InterruptStatus::from_raw(self.interrupt_status.raw() & !value);
+                self.interrupt_status &= !value;
             }
             INTERRUPT_MASK => self.interrupt_mask = value,
             PIO_RECEIVE_CONTROL => {

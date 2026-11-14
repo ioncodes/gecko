@@ -8,4 +8,4 @@ default = ["disasm"]
 disasm = []
 
 [dependencies]
-chipi-macros = "1.0.1"
+chipi-macros = "1.1.0"

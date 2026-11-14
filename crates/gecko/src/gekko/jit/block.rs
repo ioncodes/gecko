@@ -1,5 +1,4 @@
 use crate::gekko::instruction::Instruction;
-use crate::system::{System, SystemId};
 
 pub const MAX_BLOCK_INSTRS: usize = 256;
 
@@ -12,7 +11,6 @@ pub enum TermKind {
     Rfi,
     Mtmsr,
     Mtspr,
-    Isync,
     LengthCap,
 }
 
@@ -20,7 +18,7 @@ pub enum TermKind {
 pub struct BlockSpec {
     pub start_pc: u32,
     pub instrs: Vec<u32>,
-    pub pcs: Vec<u32>,
+    pub addresses: Vec<u32>,
     pub terminator: TermKind,
 }
 
@@ -31,71 +29,20 @@ impl BlockSpec {
     }
 
     #[inline(always)]
-    pub fn end_pc(&self) -> u32 {
-        self.pcs
-            .last()
-            .copied()
-            .map(|p| p.wrapping_add(4))
-            .unwrap_or(self.start_pc)
-    }
-
-    #[inline(always)]
     pub fn pc_of(&self, i: usize) -> u32 {
-        self.pcs[i]
-    }
-}
-
-pub fn discover<const SYSTEM: SystemId>(sys: &System<SYSTEM>, start_pc: u32) -> BlockSpec {
-    const EXTENSION_MAX_FORWARD_BYTES: u32 = 1024;
-
-    let mut instrs: Vec<u32> = Vec::with_capacity(8);
-    let mut pcs: Vec<u32> = Vec::with_capacity(8);
-    let mut terminator = TermKind::LengthCap;
-    let mut pc = start_pc;
-
-    while instrs.len() < MAX_BLOCK_INSTRS {
-        let instr = Instruction(sys.mmio.fetch_instruction(pc));
-        let cur_pc = pc;
-
-        if let Some(target) = extension_target(instr, cur_pc) {
-            if target > cur_pc && target.wrapping_sub(cur_pc) <= EXTENSION_MAX_FORWARD_BYTES && !pcs.contains(&target) {
-                pc = target;
-                continue;
-            }
-        }
-
-        instrs.push(instr.0);
-        pcs.push(cur_pc);
-
-        if let Some(t) = classify_terminator(instr) {
-            terminator = t;
-            break;
-        }
-        pc = pc.wrapping_add(4);
+        self.addresses[i]
     }
 
-    BlockSpec {
-        start_pc,
-        instrs,
-        pcs,
-        terminator,
+    pub fn pcs(&self) -> impl Iterator<Item = u32> + '_ {
+        (0..self.instrs.len()).map(|index| self.pc_of(index))
     }
-}
 
-#[inline]
-fn extension_target(instr: Instruction, pc: u32) -> Option<u32> {
-    if instr.primary_opcode() != 18 {
-        return None;
+    pub fn cycles(&self) -> u64 {
+        self.instrs
+            .iter()
+            .map(|&word| crate::gekko::cycles::cycles_for_op(Instruction(word).opcode()) as u64)
+            .sum()
     }
-    if instr.lk() {
-        return None;
-    }
-    let target = if instr.aa() {
-        instr.li() as u32
-    } else {
-        pc.wrapping_add_signed(instr.li() as i32)
-    };
-    Some(target)
 }
 
 #[inline]

@@ -129,6 +129,9 @@ pub struct StarletLle {
     hw: Hardware,
     pending_cycles: u64,
     bootmii: Option<bootmii::BootMii>,
+    counter_bias: u32,
+    #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+    jit: Option<(internal_memory::Mapping, super::arm::jit::StarletJit)>,
 }
 
 impl StarletLle {
@@ -150,6 +153,9 @@ impl StarletLle {
             hw,
             pending_cycles: 0,
             bootmii: None,
+            counter_bias: super::hle::sysconf::counter_bias(&sysconf).unwrap_or(0),
+            #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+            jit: None,
         }
     }
 
@@ -164,6 +170,14 @@ impl StarletLle {
         self.cpu.cpsr.set_i(true);
         self.cpu.cpsr.set_f(true);
         self.cpu.set_pc(RESET_VECTOR);
+    }
+
+    pub(crate) fn initialize_exi(&self, exi: &mut ExternalInterface) {
+        use crate::flipper::exi::macronix::ExiMacronix;
+
+        let mut rtc = ExiMacronix::new(Vec::new());
+        rtc.set_counter_bias(self.counter_bias);
+        exi.attach_device(ExiMacronix::CHANNEL, ExiMacronix::DEVICE, Box::new(rtc));
     }
 
     pub(super) fn unimplemented(&self) -> ! {
@@ -259,9 +273,41 @@ impl StarletLle {
                 bus.hw.sdio.dispatch(&mut self.cpu);
             }
 
-            self.cpu.step(&mut bus);
-            remaining -= 1;
-            bus.hw.tick();
+            #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+            let executed = {
+                let instruction_limit = i32::try_from(remaining).unwrap_or(i32::MAX);
+                let mapping = bus.hw.mapping();
+                let jit = match &mut self.jit {
+                    Some((current, jit)) if *current == mapping => jit,
+                    slot => {
+                        let fastmem = bus
+                            .mmio
+                            .starlet_fastmem(|space| bus.hw.internal_memory.map_fastmem(space, mapping));
+                        let jit = super::arm::jit::StarletJit::new(
+                            |address| {
+                                modules::Bluetooth::dispatch_address(address)
+                                    || modules::DiscInterface::dispatch_address(address)
+                                    || modules::Sdio::dispatch_address(address)
+                                    || skip::dispatch_address(address)
+                            },
+                            fastmem,
+                        );
+
+                        &mut slot.insert((mapping, jit)).1
+                    }
+                };
+
+                jit.run(&mut self.cpu, &mut bus, instruction_limit)
+            };
+
+            #[cfg(not(all(feature = "jit", target_arch = "x86_64")))]
+            let executed = {
+                self.cpu.step(&mut bus);
+                1
+            };
+
+            remaining = remaining.saturating_sub(executed);
+            bus.hw.advance(executed);
         }
     }
 }

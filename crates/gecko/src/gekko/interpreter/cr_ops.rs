@@ -1,4 +1,4 @@
-use crate::gekko::condition::{ConditionField, ConditionRegister};
+use crate::gekko::condition::ConditionField;
 use crate::gekko::instruction::{Instruction, opcode};
 use crate::system::{System, SystemId};
 
@@ -20,17 +20,9 @@ pub fn cr_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
     match OP {
         opcode::MTCRF => {
-            let crm = instr.crm();
+            let mask = crate::gekko::condition::field_mask(instr.crm());
             let rs = ctx.gekko.read_gpr(instr.rs());
-            let mut cr = ctx.gekko.cr.raw();
-            for i in 0u8..8 {
-                if crm & (1 << (7 - i)) != 0 {
-                    let shift = (7 - i) * 4;
-                    let mask = 0xFu32 << shift;
-                    cr = (cr & !mask) | (rs & mask);
-                }
-            }
-            ctx.gekko.cr = ConditionRegister::from(cr);
+            ctx.gekko.cr = (ctx.gekko.cr & !mask) | (rs & mask);
         }
         opcode::MFCR => {
             ctx.gekko.write_gpr(instr.rd(), ctx.gekko.cr.raw());

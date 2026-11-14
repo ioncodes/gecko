@@ -253,6 +253,11 @@ pub(crate) fn sensor_bar_position(blob: &[u8]) -> Option<SensorBarPosition> {
     }
 }
 
+pub(crate) fn counter_bias(blob: &[u8]) -> Option<u32> {
+    let offset = self::entry_data_offset(blob, b"IPL.CB")?;
+    Some(u32::from_be_bytes(blob.get(offset..offset + 4)?.try_into().ok()?))
+}
+
 fn encode_type_namelen(type_code: u8, name_len: usize) -> u8 {
     (type_code << 5) | ((name_len - 1) as u8 & 0x1F)
 }

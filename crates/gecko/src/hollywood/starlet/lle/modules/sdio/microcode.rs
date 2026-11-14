@@ -24,6 +24,11 @@ struct PhyStatus1 {
 }
 
 impl Sdio {
+    #[cfg(feature = "jit")]
+    pub(crate) fn dispatch_address(address: u32) -> bool {
+        address == MICROCODE_WORD
+    }
+
     pub(crate) fn dispatch(&mut self, cpu: &mut Cpu) {
         if let Some((MICROCODE_WORD, instruction)) = cpu.pipeline.pending()[0] {
             assert_eq!(instruction, MICROCODE_INSTRUCTION);

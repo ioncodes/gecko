@@ -17,6 +17,13 @@ impl Shift {
         }
     }
 
+    pub(super) fn decode_immediate(kind: u8, amount: u32) -> Self {
+        match Self::decode(kind, amount) {
+            Self::Ror(0) => Self::Rrx,
+            shift => shift,
+        }
+    }
+
     pub(super) fn apply(self, value: u32, carry: bool) -> (u32, bool) {
         match self {
             Self::Lsl(0) | Self::Lsr(0) | Self::Asr(0) | Self::Ror(0) => (value, carry),

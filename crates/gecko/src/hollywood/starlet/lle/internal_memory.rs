@@ -1,6 +1,8 @@
 use std::ops::Range;
 
-use super::regs::{Boot0, SramProtection};
+use crate::mmio::Memory;
+#[cfg(feature = "jit")]
+use crate::mmio::fastmem::AddressSpace;
 
 const BANK_A_SIZE: usize = 0x1_0000;
 const BANK_B_SIZE: usize = 0x8000;
@@ -26,10 +28,10 @@ struct Region {
     remaining: usize,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub(super) struct Mapping {
-    pub protection: SramProtection,
-    pub boot: Boot0,
+    pub swapped: bool,
+    pub rom_visible: bool,
 }
 
 impl Mapping {
@@ -43,9 +45,8 @@ impl Mapping {
 
         let offset = address as usize & (WINDOW_SIZE - 1);
         let upper_half = offset >= BANK_A_SIZE;
-        let swapped = self.protection.bank_swap();
 
-        if !self.boot.rom_disabled() && (high && upper_half) != swapped {
+        if self.rom_visible && (high && upper_half) != self.swapped {
             let offset = offset & (BOOT_ROM_SIZE - 1);
             return Some(Region {
                 backing: Backing::Rom,
@@ -54,7 +55,7 @@ impl Mapping {
             });
         }
 
-        let offset = if swapped { offset ^ BANK_A_SIZE } else { offset };
+        let offset = if self.swapped { offset ^ BANK_A_SIZE } else { offset };
         let end = if offset < BANK_A_SIZE { BANK_A_SIZE } else { SRAM_SIZE };
         if offset >= end {
             return None;
@@ -100,17 +101,41 @@ impl Mapping {
 
 pub(super) struct InternalMemory {
     boot_rom: Box<[u8]>,
-    sram: Box<[u8]>,
+    sram: Memory,
 }
 
 impl InternalMemory {
     pub(super) fn new(boot_rom: Vec<u8>) -> Self {
         assert_eq!(boot_rom.len(), BOOT_ROM_SIZE, "boot0 must be {BOOT_ROM_SIZE} bytes");
 
+        #[cfg(feature = "jit")]
+        let sram = Memory::new(SRAM_SIZE);
+
+        #[cfg(not(feature = "jit"))]
+        let sram = vec![0; SRAM_SIZE];
+
         Self {
             boot_rom: boot_rom.into_boxed_slice(),
-            sram: vec![0; SRAM_SIZE].into_boxed_slice(),
+            sram,
         }
+    }
+
+    #[cfg(feature = "jit")]
+    pub(super) fn map_fastmem(&self, space: &mut AddressSpace, mapping: Mapping) -> std::io::Result<()> {
+        for window in [LOW_WINDOW_BASE, HIGH_WINDOW_BASE] {
+            for half in [0, BANK_A_SIZE as u32] {
+                let ea = window + half;
+
+                if let Some(region) = mapping.region(ea)
+                    && region.backing == Backing::Sram
+                {
+                    let range = region.offset..region.offset + region.remaining;
+                    space.map(ea, &self.sram, range, region::Protection::READ_WRITE)?;
+                }
+            }
+        }
+
+        Ok(())
     }
 
     // DMA uses the fixed bank layout regardless of the CPU's SRAM and ROM mapping.

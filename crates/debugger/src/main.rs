@@ -480,10 +480,6 @@ fn initial_window_size(target_aspect: TargetAspect) -> (u32, u32) {
 fn main() {
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
-        .add_directive("cranelift_jit=warn".parse().unwrap())
-        .add_directive("cranelift_codegen=warn".parse().unwrap())
-        .add_directive("cranelift_frontend=warn".parse().unwrap())
-        .add_directive("regalloc2=warn".parse().unwrap())
         .add_directive("wgpu_core=warn".parse().unwrap())
         .add_directive("wgpu_hal=warn".parse().unwrap())
         .add_directive("naga=warn".parse().unwrap());

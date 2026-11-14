@@ -20,6 +20,10 @@ impl thumb::Instruction {
     }
 }
 
+pub fn base_written_back(list: u16, base: usize) -> bool {
+    list & (1 << base) == 0 || list == 1 << base || list >> base != 1
+}
+
 pub fn registers(mut mask: u16) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
         let reg = (mask != 0).then(|| mask.trailing_zeros() as usize)?;

@@ -11,6 +11,7 @@ const L2CAP_CONNECT_RSP: u8 = 0x03;
 const L2CAP_CONFIG_REQ: u8 = 0x04;
 const L2CAP_CONFIG_RSP: u8 = 0x05;
 const L2CAP_DISCONNECT_REQ: u8 = 0x06;
+const L2CAP_DISCONNECT_RSP: u8 = 0x07;
 
 impl Bluetooth {
     pub(super) fn handle_acl_out(&mut self, packet: &[u8]) {
@@ -123,7 +124,30 @@ impl Bluetooth {
                         }
                     }
                 }
-                L2CAP_DISCONNECT_REQ => tracing::debug!("ignored Wiimote L2CAP disconnect request"),
+                L2CAP_DISCONNECT_REQ if data.len() >= 4 => {
+                    let dest_cid = u16::from_le_bytes([data[0], data[1]]);
+                    let source_cid = u16::from_le_bytes([data[2], data[3]]);
+                    let channel = match dest_cid {
+                        L2CAP_CID_HID_CONTROL => &mut self.host_hid_control_cid,
+                        L2CAP_CID_HID_INTERRUPT => &mut self.host_hid_interrupt_cid,
+                        _ => unimplemented!("Wiimote L2CAP disconnect channel {dest_cid:#06X}"),
+                    };
+                    assert_eq!(*channel, Some(source_cid), "Wiimote L2CAP disconnect peer");
+                    *channel = None;
+
+                    let response = [
+                        L2CAP_DISCONNECT_RSP,
+                        ident,
+                        0x04,
+                        0x00,
+                        data[0],
+                        data[1],
+                        data[2],
+                        data[3],
+                    ];
+                    self.queue_acl_l2cap(L2CAP_CID_SIGNALING, &response);
+                    tracing::debug!(dest_cid, source_cid, "disconnected Wiimote L2CAP channel");
+                }
                 _ => tracing::debug!(code = format!("{code:#04x}"), "ignored L2CAP signaling command"),
             }
 

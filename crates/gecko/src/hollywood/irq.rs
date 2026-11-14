@@ -16,7 +16,7 @@ impl Irq {
     }
 
     pub fn acknowledge(&mut self, cleared: Cause) {
-        self.cause = Cause::from_raw(self.cause.raw() & !cleared.raw());
+        self.cause &= !cleared;
     }
 }
 

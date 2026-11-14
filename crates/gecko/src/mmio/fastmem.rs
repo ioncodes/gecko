@@ -1,10 +1,12 @@
 use std::io;
-use std::ops::{Deref, DerefMut};
+use std::ops::{Deref, DerefMut, Range, RangeInclusive};
 
 use region::Protection;
 
 use super::constants::*;
 use super::{FASTMEM_PAGE_BYTES, FASTMEM_PAGE_SHIFT, PHYS_MASK, RAM_ALIASES};
+
+pub(crate) mod fault;
 
 #[cfg(unix)]
 mod unix;
@@ -37,14 +39,22 @@ enum Backing {
 }
 
 impl Memory {
-    pub(crate) fn owned(len: usize) -> Self {
+    pub(crate) fn new(len: usize) -> Self {
+        if !enabled() {
+            return Self::owned(len);
+        }
+
+        Self::shared(len).unwrap_or_else(|_| Self::owned(len))
+    }
+
+    fn owned(len: usize) -> Self {
         Self {
             backing: Backing::Owned(vec![0; len]),
             len,
         }
     }
 
-    pub(crate) fn shared(len: usize) -> io::Result<Self> {
+    fn shared(len: usize) -> io::Result<Self> {
         if len == 0 {
             return Ok(Self::owned(0));
         }
@@ -61,6 +71,7 @@ impl Memory {
 impl Deref for Memory {
     type Target = [u8];
 
+    #[inline]
     fn deref(&self) -> &[u8] {
         match &self.backing {
             Backing::Owned(data) => data,
@@ -70,6 +81,7 @@ impl Deref for Memory {
 }
 
 impl DerefMut for Memory {
+    #[inline]
     fn deref_mut(&mut self) -> &mut [u8] {
         match &mut self.backing {
             Backing::Owned(data) => data,
@@ -90,97 +102,53 @@ impl View {
     }
 }
 
-pub(crate) struct Fastmem {
+pub(crate) struct AddressSpace {
     reservation: os::Reservation,
     views: Vec<View>,
-    code_pages: Vec<u16>,
-    host_page_bytes: usize,
-    page_hosts: Vec<usize>,
 }
 
-impl Fastmem {
-    pub(crate) fn with_cache(
-        ram: &Memory,
-        mem2: &Memory,
-        lcache: &Memory,
-        cached_ram: &Memory,
-        cached_mem2: &Memory,
-    ) -> io::Result<Self> {
-        let mut mapping = Self::reserve(ram.len() + mem2.len())?;
-
-        for alias in RAM_ALIASES {
-            if alias == CACHED_ALIAS {
-                mapping.map_ram(alias, cached_ram, cached_mem2)?;
-            } else {
-                mapping.map_ram(alias, ram, mem2)?;
-            }
-        }
-        mapping.map(LCACHE_BASE, lcache, false)?;
-
-        Ok(mapping)
-    }
-
-    pub(crate) fn allocate(wii: bool) -> io::Result<(Memory, Memory, Memory, Self)> {
-        let host_page_bytes = region::page::size();
-        if FASTMEM_PAGE_BYTES % host_page_bytes != 0 {
+impl AddressSpace {
+    pub(crate) fn new() -> io::Result<Self> {
+        if !fault::install() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "host page size incompatible with fastmem",
+                "cannot install the fastmem fault handler",
             ));
         }
-
-        let mem2_len = if wii { MEM2_SIZE } else { 0 };
-        let ram = Memory::shared(RAM_SIZE)?;
-        let mem2 = Memory::shared(mem2_len)?;
-        let lcache = Memory::shared(LCACHE_SIZE)?;
-
-        let mut mapping = Self::reserve(RAM_SIZE + mem2_len)?;
-
-        for alias in RAM_ALIASES {
-            mapping.map_ram(alias, &ram, &mem2)?;
-        }
-        mapping.map(LCACHE_BASE, &lcache, false)?;
-
-        Ok((ram, mem2, lcache, mapping))
-    }
-
-    fn reserve(ram_bytes: usize) -> io::Result<Self> {
-        let host_page_bytes = region::page::size();
 
         Ok(Self {
             reservation: os::Reservation::new(RESERVATION_BYTES)?,
             views: Vec::new(),
-            code_pages: vec![0; ram_bytes / host_page_bytes],
-            host_page_bytes,
-            page_hosts: vec![usize::MAX; super::FASTMEM_LUT_PAGES],
         })
     }
 
-    fn map_ram(&mut self, alias: u32, ram: &Memory, mem2: &Memory) -> io::Result<()> {
-        self.map(alias, ram, true)?;
-
-        if !mem2.is_empty() {
-            self.map(MEM2_BASE | alias, mem2, true)?;
-        }
-
-        Ok(())
-    }
-
-    fn map(&mut self, ea: u32, memory: &Memory, accessible: bool) -> io::Result<()> {
+    pub(crate) fn map(
+        &mut self,
+        ea: u32,
+        memory: &Memory,
+        range: Range<usize>,
+        protection: Protection,
+    ) -> io::Result<()> {
         let Backing::Shared(backing) = &memory.backing else {
-            unreachable!("fastmem views need shared backing")
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "fastmem views need shared backing",
+            ));
         };
+        let len = range.len();
+        let mapped = len.next_multiple_of(VIEW_GRANULARITY);
 
-        let len = memory.len.next_multiple_of(VIEW_GRANULARITY);
-        self.reservation.map(ea as usize, len, backing)?;
-        if !accessible {
-            self.protect(ea as usize, len, Protection::NONE)?;
+        self.reservation.map(ea as usize, mapped, backing, range.start)?;
+        self.protect(ea as usize, len, protection)?;
+
+        if mapped > len {
+            self.protect(ea as usize + len, mapped - len, Protection::NONE)?;
         }
 
         self.views.push(View {
             ea,
-            len: memory.len,
-            backing: memory.as_ptr() as usize,
+            len,
+            backing: memory.as_ptr() as usize + range.start,
         });
 
         Ok(())
@@ -196,6 +164,79 @@ impl Fastmem {
         unsafe { region::protect(address, len, protection) }.map_err(io::Error::other)
     }
 
+    fn view(&self, ea: usize) -> Option<&View> {
+        self.views.iter().find(|view| view.contains(ea))
+    }
+
+    pub(crate) fn ranges(&self) -> impl Iterator<Item = RangeInclusive<u32>> {
+        self.views.iter().map(|view| view.ea..=view.ea + (view.len as u32 - 1))
+    }
+
+    pub(crate) fn slice(&self, ea: u32, len: usize) -> Option<&[u8]> {
+        let view = self.view(ea as usize)?;
+        if len > view.len - (ea as usize - view.ea as usize) {
+            return None;
+        }
+
+        Some(unsafe { std::slice::from_raw_parts((self.base() + ea as usize) as *const u8, len) })
+    }
+}
+
+pub(crate) struct Fastmem {
+    space: AddressSpace,
+    code_pages: Vec<u16>,
+    host_page_bytes: usize,
+    page_hosts: Vec<usize>,
+}
+
+impl Fastmem {
+    pub(crate) fn new(
+        ram: &Memory,
+        mem2: &Memory,
+        lcache: &Memory,
+        cache: Option<(&Memory, &Memory)>,
+    ) -> io::Result<Self> {
+        let host_page_bytes = region::page::size();
+        if !FASTMEM_PAGE_BYTES.is_multiple_of(host_page_bytes) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "host page size incompatible with fastmem",
+            ));
+        }
+
+        let mut mapping = Self {
+            space: AddressSpace::new()?,
+            code_pages: vec![0; (ram.len() + mem2.len()) / host_page_bytes],
+            host_page_bytes,
+            page_hosts: vec![usize::MAX; super::FASTMEM_LUT_PAGES],
+        };
+
+        for alias in RAM_ALIASES {
+            let (ram, mem2) = match cache {
+                Some(cache) if alias == CACHED_ALIAS => cache,
+                _ => (ram, mem2),
+            };
+
+            mapping.space.map(alias, ram, 0..ram.len(), Protection::READ_WRITE)?;
+
+            if !mem2.is_empty() {
+                mapping
+                    .space
+                    .map(MEM2_BASE | alias, mem2, 0..mem2.len(), Protection::READ_WRITE)?;
+            }
+        }
+
+        mapping
+            .space
+            .map(LCACHE_BASE, lcache, 0..lcache.len(), Protection::NONE)?;
+
+        Ok(mapping)
+    }
+
+    pub(crate) fn base(&self) -> usize {
+        self.space.base()
+    }
+
     pub(crate) fn set_page(&mut self, page: usize, host: usize) -> io::Result<()> {
         if self.page_hosts[page] == host {
             return Ok(());
@@ -204,7 +245,7 @@ impl Fastmem {
         self.page_hosts[page] = host;
 
         let ea = page << FASTMEM_PAGE_SHIFT;
-        let Some(view) = self.views.iter().find(|view| view.contains(ea)) else {
+        let Some(view) = self.space.view(ea) else {
             assert_eq!(host, 0, "LUT entry outside fastmem backing views");
             return Ok(());
         };
@@ -215,7 +256,7 @@ impl Fastmem {
         );
 
         if host == 0 {
-            return self.protect(ea, FASTMEM_PAGE_BYTES, Protection::NONE);
+            return self.space.protect(ea, FASTMEM_PAGE_BYTES, Protection::NONE);
         }
 
         let protection = |offset: usize| {
@@ -234,7 +275,7 @@ impl Fastmem {
                 end += self.host_page_bytes;
             }
 
-            self.protect(ea + start, end - start, run)?;
+            self.space.protect(ea + start, end - start, run)?;
             start = end;
         }
 
@@ -280,7 +321,8 @@ impl Fastmem {
         for alias in RAM_ALIASES {
             let ea = page | alias as usize;
             if lut[ea >> FASTMEM_PAGE_SHIFT] != 0 {
-                self.protect(ea, self.host_page_bytes, protection)
+                self.space
+                    .protect(ea, self.host_page_bytes, protection)
                     .expect("cannot update JIT code page protection");
             }
         }

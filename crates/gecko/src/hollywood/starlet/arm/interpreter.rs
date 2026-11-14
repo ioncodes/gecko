@@ -1,17 +1,10 @@
 use super::cp15::FaultStatus;
-use super::decoder::{arm, registers, thumb};
+use super::decoder::{arm, base_written_back, registers, thumb};
+use super::semihosting::{ARM_SEMIHOSTING, THUMB_SEMIHOSTING};
 use super::shift::Shift;
-use super::{Bus, Cpu, Mode, Psr, cp15, multiply};
+use super::{Bus, Cpu, DATA_ABORT_VECTOR, Mode, Psr, SOFTWARE_INTERRUPT_VECTOR, UNDEFINED_VECTOR, cp15};
 
-const ARM_SEMIHOSTING: u32 = 0x12_3456;
-const THUMB_SEMIHOSTING: u8 = 0xAB;
-const UNDEFINED_INSTRUCTION_VECTOR: u32 = 0x04;
-const DATA_ABORT_VECTOR: u32 = 0x10;
 const DATA_ABORT_RETURN_OFFSET: u32 = 8;
-
-const SYS_WRITEC: u32 = 0x03;
-const SYS_WRITE0: u32 = 0x04;
-const SEMIHOSTING_STRING_LIMIT: u32 = 0x1000;
 
 impl Cpu {
     pub(super) fn execute(&mut self, mmio: &mut impl Bus, addr: u32, instruction: u32) {
@@ -84,41 +77,14 @@ impl<B: Bus> Interpreter<'_, B> {
         }
     }
 
-    fn semihosting(&mut self) -> bool {
-        let [operation, parameter] = [self.cpu.registers[0], self.cpu.registers[1]];
-        let (length, terminated) = match operation {
-            SYS_WRITEC => (1, false),
-            SYS_WRITE0 => (SEMIHOSTING_STRING_LIMIT, true),
-            _ => {
-                tracing::error!(
-                    operation = format!("{operation:#04X}"),
-                    parameter = format!("{parameter:08X}"),
-                    "unhandled Starlet semihosting call"
-                );
-                return false;
-            }
-        };
-
-        let bytes: Vec<u8> = (0..length)
-            .map(|offset| self.read8(parameter.wrapping_add(offset)))
-            .take_while(|&byte| !terminated || byte != 0)
-            .collect();
-        let Some(result) = self.mmio.semihosting_write(&bytes) else {
-            return false;
-        };
-
-        self.cpu.registers[0] = result;
-        true
-    }
-
     fn cp15_accessible(&mut self, inst: arm::Instruction) -> bool {
-        if !matches!(self.cpu.cpsr.mode(), Mode::User) && inst.coproc() == 15 {
+        if cp15::accessible(inst, self.cpu.cpsr.mode()) {
             return true;
         }
 
         let return_address = self.cpu.pc().wrapping_sub(4);
         self.cpu
-            .enter_exception(Mode::Undefined, UNDEFINED_INSTRUCTION_VECTOR, return_address);
+            .enter_exception(Mode::Undefined, UNDEFINED_VECTOR, return_address);
         false
     }
 
@@ -192,10 +158,6 @@ impl<B: Bus> Interpreter<'_, B> {
         }
     }
 
-    fn base_written_back(list: u16, base: usize) -> bool {
-        list & (1 << base) == 0 || list == 1 << base || list >> base != 1
-    }
-
     fn add_with_carry(a: u32, b: u32, carry: bool) -> (u32, bool, bool) {
         let sum = a as u64 + b as u64 + carry as u64;
         let result = sum as u32;
@@ -227,23 +189,9 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         }
 
         let value = self.cpu.registers[inst.rd() as usize];
+        let address = self.cpu.pc().wrapping_sub(8);
 
-        if (inst.opc1(), inst.crn(), inst.crm(), inst.opc2()) == cp15::WAIT_FOR_INTERRUPT {
-            self.cpu.waiting_for_interrupt = true;
-            return;
-        }
-
-        if !self
-            .cpu
-            .cp15
-            .write(inst.opc1(), inst.crn(), inst.crm(), inst.opc2(), value)
-        {
-            panic!(
-                "unsupported CP15 write {:#010X} at {:#010X}",
-                inst.0,
-                self.cpu.pc().wrapping_sub(8)
-            );
-        }
+        self.cpu.write_coprocessor(inst, value, address);
     }
 
     fn mrc(&mut self, inst: arm::Instruction) {
@@ -251,17 +199,7 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
             return;
         }
 
-        let value = self
-            .cpu
-            .cp15
-            .read(inst.opc1(), inst.crn(), inst.crm(), inst.opc2())
-            .unwrap_or_else(|| {
-                panic!(
-                    "unsupported CP15 read {:#010X} at {:#010X}",
-                    inst.0,
-                    self.cpu.pc().wrapping_sub(8)
-                )
-            });
+        let value = self.cpu.read_coprocessor(inst, self.cpu.pc().wrapping_sub(8));
 
         if inst.rd() == 15 {
             self.cpu.cpsr = chapa::insert_bits!(self.cpu.cpsr; 28..=31; value);
@@ -362,7 +300,6 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
 
         let rm = self.cpu.registers[inst.rm() as usize];
         let rs = self.cpu.registers[inst.rs() as usize];
-        let signed = matches!(op, Smull | Smlal);
         let accumulator = match op {
             Umlal | Smlal => {
                 ((self.cpu.registers[inst.hi() as usize] as u64) << 32) | self.cpu.registers[inst.lo() as usize] as u64
@@ -380,7 +317,6 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         if inst.s() {
             self.cpu.cpsr.set_n(result >> 63 != 0);
             self.cpu.cpsr.set_z(result == 0);
-            self.cpu.cpsr.set_c(multiply::long_carry(rm, rs, accumulator, signed));
         }
     }
 
@@ -530,7 +466,7 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
                     }
                 }
 
-                if inst.write() && Self::base_written_back(list, rn) {
+                if inst.write() && base_written_back(list, rn) {
                     self.cpu.set_register(rn, updated_base);
                 }
 
@@ -575,12 +511,6 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         if inst.s() {
             self.cpu.cpsr.set_n(result >> 31 != 0);
             self.cpu.cpsr.set_z(result == 0);
-            let carry = if inst.a() {
-                multiply::accumulate_carry(rm, rs, accumulator)
-            } else {
-                multiply::carry(rm, rs)
-            };
-            self.cpu.cpsr.set_c(carry);
         }
     }
 
@@ -591,11 +521,12 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
     }
 
     fn swi(&mut self, inst: arm::Instruction) {
-        if inst.comment() == ARM_SEMIHOSTING && self.semihosting() {
+        if inst.comment() == ARM_SEMIHOSTING && self.cpu.semihosting(self.mmio) {
             return;
         }
         let return_address = self.cpu.pc().wrapping_sub(4);
-        self.cpu.enter_exception(Mode::Supervisor, 0x08, return_address);
+        self.cpu
+            .enter_exception(Mode::Supervisor, SOFTWARE_INTERRUPT_VECTOR, return_address);
     }
 
     fn clz(&mut self, inst: arm::Instruction) {
@@ -623,7 +554,7 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
     fn on_invalid(&mut self, _inst: arm::Instruction) {
         let return_address = self.cpu.pc().wrapping_sub(4);
         self.cpu
-            .enter_exception(Mode::Undefined, UNDEFINED_INSTRUCTION_VECTOR, return_address);
+            .enter_exception(Mode::Undefined, UNDEFINED_VECTOR, return_address);
     }
 }
 
@@ -733,7 +664,7 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
             CmpReg => Self::add_with_carry(lhs, !rs, true),
             CmnReg => Self::add_with_carry(lhs, rs, false),
             OrrReg => (lhs | rs, c_in, v_in),
-            MulReg => (lhs.wrapping_mul(rs), multiply::carry(rs, lhs), v_in),
+            MulReg => (lhs.wrapping_mul(rs), c_in, v_in),
             BicReg => (lhs & !rs, c_in, v_in),
             MvnReg => (!rs, c_in, v_in),
         };
@@ -904,7 +835,7 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
                     }
                 }
 
-                if Self::base_written_back(list, rb) {
+                if base_written_back(list, rb) {
                     self.cpu.set_register(rb, updated_base);
                 }
 
@@ -964,11 +895,12 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
     }
 
     fn swi(&mut self, inst: thumb::Instruction) {
-        if inst.comment() == THUMB_SEMIHOSTING && self.semihosting() {
+        if inst.comment() == THUMB_SEMIHOSTING && self.cpu.semihosting(self.mmio) {
             return;
         }
         let return_address = self.cpu.pc().wrapping_sub(2);
-        self.cpu.enter_exception(Mode::Supervisor, 0x08, return_address);
+        self.cpu
+            .enter_exception(Mode::Supervisor, SOFTWARE_INTERRUPT_VECTOR, return_address);
     }
 
     fn on_invalid(&mut self, inst: thumb::Instruction) {

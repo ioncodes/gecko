@@ -179,6 +179,13 @@ impl SerialInterface {
             self.comcsr = self.comcsr.with_com_error(false);
         } else {
             self.comcsr = self.comcsr.with_com_error(true);
+            self.status = match channel {
+                0 => self.status.with_norep0(true),
+                1 => self.status.with_norep1(true),
+                2 => self.status.with_norep2(true),
+                3 => self.status.with_norep3(true),
+                _ => unreachable!(),
+            };
         }
 
         self.comcsr = self.comcsr.with_tstart(false).with_tc_interrupt(true);

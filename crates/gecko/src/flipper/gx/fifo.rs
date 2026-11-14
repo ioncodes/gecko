@@ -29,9 +29,6 @@ impl GraphicsProcessor {
     ) {
         let mut fifo = std::mem::take(&mut self.fifo);
 
-        #[cfg(feature = "jit")]
-        fifo.reserve(crate::flipper::gx::jit::VEC_OVERREAD_BYTES);
-
         let pos = self::drain_buf::<SYSTEM>(self, mmio, renderer, &fifo, stop_on_token);
         if pos > 0 {
             fifo.drain(..pos);
@@ -154,9 +151,6 @@ fn drain_buf<const SYSTEM: SystemId>(
                         buf.clear();
                         buf.extend_from_slice(slice);
 
-                        #[cfg(feature = "jit")]
-                        buf.reserve(crate::flipper::gx::jit::VEC_OVERREAD_BYTES);
-
                         buf
                     }
                     None => {
@@ -229,9 +223,6 @@ fn drain_buf<const SYSTEM: SystemId>(
                         batch_data.extend_from_slice(&fifo[scan + 3..scan + scan_total]);
                         scan += scan_total;
                     }
-
-                    #[cfg(feature = "jit")]
-                    batch_data.reserve(crate::flipper::gx::jit::VEC_OVERREAD_BYTES);
 
                     gp.create_draw_batch(mmio, renderer, &batch_data, &batch_entries);
                     gp.draw_batch_data = batch_data;

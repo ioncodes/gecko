@@ -3,6 +3,8 @@ use crate::gekko::spr::{Hid0, Spr};
 use crate::gekko::sr::Sr;
 use crate::system::{System, SystemId};
 
+pub(crate) const RFI_MSR_MASK: u32 = 0x87C0_FFFF;
+
 #[inline(always)]
 pub fn msr<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
@@ -14,9 +16,8 @@ pub fn msr<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, in
             ctx.gekko.write_gpr(instr.rd(), ctx.gekko.msr.raw());
         }
         opcode::RFI => {
-            const RFI_MSR_MASK: u32 = 0x87C0_FFFF;
-            let msr = (ctx.gekko.msr.raw() & !RFI_MSR_MASK) | (ctx.gekko.spr.srr1 & RFI_MSR_MASK);
-            ctx.gekko.msr = crate::gekko::msr::Msr::from(msr & !0x0004_0000);
+            let msr = (ctx.gekko.msr & !RFI_MSR_MASK) | (ctx.gekko.spr.srr1 & RFI_MSR_MASK);
+            ctx.gekko.msr = msr & !0x0004_0000u32;
             ctx.gekko.nia = ctx.gekko.spr.srr0.value() << 2;
         }
         _ => todo!("MSR instruction with OP = {OP:#x}"),
@@ -137,14 +138,13 @@ pub fn nop<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, in
     let ea = base.wrapping_add(ctx.gekko.read_gpr(instr.rb()));
 
     if OP == opcode::ICBI {
-        let phys = crate::mmio::virt_to_phys(ea);
-
         #[cfg(feature = "jit")]
-        ctx.mmio
-            .queue_icbi_for_range(phys & crate::mmio::CODE_LINE_MASK, crate::mmio::CODE_LINE_BYTES);
+        ctx.icbi_line(ea);
 
         #[cfg(not(feature = "jit"))]
-        ctx.mmio.instruction_cache.invalidate_line(phys);
+        ctx.mmio
+            .instruction_cache
+            .invalidate_line(crate::mmio::virt_to_phys(ea));
     } else {
         ctx.data_cache_instruction(ea, OP);
     }

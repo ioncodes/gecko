@@ -68,6 +68,7 @@ impl Shared {
         })
     }
 
+    #[inline]
     pub(super) fn address(&self) -> usize {
         self.address
     }
@@ -111,7 +112,7 @@ impl Reservation {
         self.base
     }
 
-    pub(super) fn map(&mut self, offset: usize, len: usize, shared: &Shared) -> io::Result<()> {
+    pub(super) fn map(&mut self, offset: usize, len: usize, shared: &Shared, backing_offset: usize) -> io::Result<()> {
         assert!(offset <= self.len && len <= self.len - offset);
         let address = unsafe {
             libc::mmap(
@@ -120,7 +121,7 @@ impl Reservation {
                 libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_SHARED | libc::MAP_FIXED,
                 shared.fd.as_raw_fd(),
-                0,
+                backing_offset as libc::off_t,
             )
         };
         if address == libc::MAP_FAILED {

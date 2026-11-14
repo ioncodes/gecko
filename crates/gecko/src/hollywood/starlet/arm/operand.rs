@@ -15,13 +15,10 @@ impl Cpu {
         let form = inst.form();
         let (value, shift) = match form {
             arm::Form::Imm | arm::Form::PsrImm => (u32::from(inst.imm8()), Shift::Ror(u32::from(inst.rotate()) * 2)),
-            arm::Form::RegImm | arm::Form::MemReg => {
-                let shift = match Shift::decode(inst.shift(), u32::from(inst.amount())) {
-                    Shift::Ror(0) => Shift::Rrx,
-                    shift => shift,
-                };
-                (self.registers[inst.rm() as usize], shift)
-            }
+            arm::Form::RegImm | arm::Form::MemReg => (
+                self.registers[inst.rm() as usize],
+                Shift::decode_immediate(inst.shift(), u32::from(inst.amount())),
+            ),
             arm::Form::RegReg => {
                 let amount = self.registers[inst.rs() as usize] & 0xff;
                 (

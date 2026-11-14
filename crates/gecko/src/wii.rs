@@ -76,6 +76,7 @@ impl Wii {
         let mut emu = Self::with_scheduler(entrypoint, Scheduler::new_wii());
         emu.sd_card = sd_card;
         if let Some(lle) = lle {
+            lle.initialize_exi(&mut emu.exi);
             emu.mmio.enable_data_cache();
             emu.starlet = Starlet::Lle(lle);
         }

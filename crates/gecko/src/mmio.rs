@@ -33,7 +33,7 @@ pub const CODE_LINE_MASK: u32 = !(CODE_LINE_BYTES - 1);
 
 pub const MEMORY_DIRTY_PAGE_SHIFT: u32 = 12;
 pub const MEMORY_DIRTY_PAGE_BYTES: usize = 1 << MEMORY_DIRTY_PAGE_SHIFT;
-const MEM1_DIRTY_PAGES: usize = RAM_SIZE.div_ceil(MEMORY_DIRTY_PAGE_BYTES);
+pub(crate) const MEM1_DIRTY_PAGES: usize = RAM_SIZE.div_ceil(MEMORY_DIRTY_PAGE_BYTES);
 const MEM2_DIRTY_PAGES: usize = MEM2_SIZE.div_ceil(MEMORY_DIRTY_PAGE_BYTES);
 
 pub const PHYS_MASK: u32 = 0x3FFF_FFFF;
@@ -41,7 +41,12 @@ pub const PHYS_MASK: u32 = 0x3FFF_FFFF;
 pub const MEM1_LINES: usize = RAM_SIZE >> CODE_LINE_SHIFT as usize;
 pub const MEM2_LINES: usize = MEM2_SIZE >> CODE_LINE_SHIFT as usize;
 
+#[repr(C)]
 pub struct Mmio<const SYSTEM: SystemId> {
+    pub fastmem_lut_ptr: usize,
+    pub code_refcount_ptr: usize,
+    #[cfg(feature = "jit")]
+    pub jit_dirty: u8,
     pub(crate) data_cache: Option<data_cache::DataCache>,
     pub(crate) instruction_cache: instruction_cache::InstructionCache,
     #[cfg(feature = "jit")]
@@ -54,18 +59,14 @@ pub struct Mmio<const SYSTEM: SystemId> {
     pub mem2: Memory,
     pub ram_ptr: usize,
     pub fastmem_lut: Vec<usize>,
-    pub fastmem_lut_ptr: usize,
     pub(crate) lcache_fastmem_ptr: usize,
     pub code_refcount: Box<[u8]>,
-    pub code_refcount_ptr: usize,
-    memory_write_generation: u64,
-    memory_page_generations: Box<[u64]>,
+    pub(crate) memory_write_generation: u64,
+    pub(crate) memory_page_generations: Box<[u64]>,
     efb_writeback_pages: FxHashSet<u32>,
     efb_writeback_ranges: Vec<std::ops::Range<u32>>,
     #[cfg(feature = "jit")]
     pub pending_icbi: FxHashSet<u32>,
-    #[cfg(feature = "jit")]
-    pub jit_dirty: u8,
     #[cfg(feature = "jit")]
     pub(crate) fastmem: Option<fastmem::Fastmem>,
     #[cfg(feature = "jit")]
@@ -221,19 +222,36 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
 
     #[cfg(feature = "jit")]
     fn allocate_memory(mem2_len: usize) -> (Memory, Memory, Memory, Option<fastmem::Fastmem>) {
-        if fastmem::enabled() {
-            match fastmem::Fastmem::allocate(SYSTEM == WII) {
-                Ok((ram, mem2, lcache, mapping)) => return (ram, mem2, lcache, Some(mapping)),
-                Err(error) => tracing::warn!(%error, "host fastmem unavailable; using software LUT"),
-            }
-        }
+        let ram = Memory::new(RAM_SIZE);
+        let mem2 = Memory::new(mem2_len);
+        let lcache = Memory::new(LCACHE_SIZE);
+        let mapping = fastmem::enabled().then(|| fastmem::Fastmem::new(&ram, &mem2, &lcache, None));
+        let mapping = mapping.and_then(|mapping| {
+            mapping
+                .inspect_err(|error| tracing::warn!(%error, "host fastmem unavailable; using software LUT"))
+                .ok()
+        });
 
-        (
-            Memory::owned(RAM_SIZE),
-            Memory::owned(mem2_len),
-            Memory::owned(LCACHE_SIZE),
-            None,
-        )
+        (ram, mem2, lcache, mapping)
+    }
+
+    #[cfg(feature = "jit")]
+    pub(crate) fn starlet_fastmem(
+        &self,
+        map_sram: impl FnOnce(&mut fastmem::AddressSpace) -> std::io::Result<()>,
+    ) -> Option<fastmem::AddressSpace> {
+        self.fastmem.as_ref()?;
+
+        let space = fastmem::AddressSpace::new().and_then(|mut space| {
+            space.map(RAM_BASE, &self.ram, 0..self.ram.len(), region::Protection::READ)?;
+            space.map(MEM2_BASE, &self.mem2, 0..self.mem2.len(), region::Protection::READ)?;
+            map_sram(&mut space)?;
+            Ok(space)
+        });
+
+        space
+            .inspect_err(|error| tracing::warn!(%error, "Starlet host fastmem unavailable; using bus callbacks"))
+            .ok()
     }
 
     pub(crate) fn set_fastmem_page(&mut self, ea: u32, host: usize) {
@@ -525,7 +543,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     }
 
     #[inline(always)]
-    fn for_each_code_line(start: u32, len: u32, mut f: impl FnMut(u32)) {
+    pub(crate) fn for_each_code_line(start: u32, len: u32, mut f: impl FnMut(u32)) {
         if len == 0 {
             return;
         }
@@ -754,7 +772,12 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     }
 
     pub(crate) fn try_fetch_instruction(&self, addr: u32) -> Option<u32> {
-        let (slice, offset) = self.resolve(virt_to_phys(addr));
+        let phys = virt_to_phys(addr);
+        if self.instruction_cache.enabled && data_cache::is_cached_ram(phys) {
+            return Some(self.cached_instruction(phys));
+        }
+
+        let (slice, offset) = self.resolve(phys);
         let bytes = slice.get(offset..offset + 4)?;
         Some(u32::from_be_bytes(bytes.try_into().unwrap()))
     }

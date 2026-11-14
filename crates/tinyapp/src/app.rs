@@ -175,7 +175,7 @@ impl State {
         let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
             let ctx = ui.ctx().clone();
             if let Some(message) = notice {
-                egui::Window::new("Wii input")
+                egui::Window::new("Status")
                     .title_bar(false)
                     .resizable(false)
                     .movable(false)
@@ -319,7 +319,7 @@ impl State {
 
 pub struct App {
     pub input: Arc<Mutex<HostInput>>,
-    pub wii_notice: Option<(Instant, &'static str)>,
+    pub notice: Option<(Instant, String)>,
     pub window: Option<Arc<Window>>,
     pub state: Option<State>,
     pub present_mode: wgpu::PresentMode,
@@ -447,7 +447,7 @@ impl ApplicationHandler<crate::UserEvent> for App {
                                     "Wiimote upright"
                                 }
                             };
-                            self.wii_notice = Some((Instant::now(), message));
+                            self.notice = Some((Instant::now(), message.to_owned()));
                             if let Some(window) = &self.window {
                                 window.request_redraw();
                             }
@@ -558,12 +558,17 @@ impl ApplicationHandler<crate::UserEvent> for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if let Some(message) = self.savestate_requests.status.lock().unwrap().take() {
+                    self.notice = Some((Instant::now(), message));
+                }
+
                 let waiting = self.waiting();
                 if let (Some(state), Some(window)) = (&mut self.state, &self.window) {
                     let notice = self
-                        .wii_notice
-                        .filter(|(at, _)| at.elapsed() < Duration::from_secs(3))
-                        .map(|(_, text)| text);
+                        .notice
+                        .as_ref()
+                        .filter(|(at, _)| at.elapsed() < Duration::from_secs(5))
+                        .map(|(_, text)| text.as_str());
                     state.render(window, waiting, notice);
                 }
             }

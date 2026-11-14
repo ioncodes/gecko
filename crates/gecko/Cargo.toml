@@ -9,18 +9,13 @@ hooks = []
 hooks-mut-traps = ["hooks"]
 # Enable the WAV file audio sink
 audio-wav-dump = ["dep:hound"]
-# Cranelift JIT for Gekko
+# jitastic for Gekko, Starlet, DSP and vertex decoding
 jit = [
-    "dep:cranelift-codegen",
-    "dep:cranelift-frontend",
-    "dep:cranelift-jit",
-    "dep:cranelift-module",
-    "dep:cranelift-native",
     "dep:region",
     "dep:windows-sys",
-    "dep:iced-x86",
-    "dep:yaxpeax-arch",
-    "dep:yaxpeax-arm",
+    "dep:jit-gir",
+    "dep:jit-rt",
+    "dep:x64",
 ]
 jit-stats = ["jit", "dep:backtrace"]
 # Write a perf-style symbol map of emitted JIT code to cache/jit.map
@@ -46,7 +41,7 @@ wiimmfi = []
 aes = "0.8.4"
 cbc = "0.1.2"
 chapa = "0.11.0"
-chipi-macros = "1.0.1"
+chipi-macros = "1.1.0"
 dff = { path = "../dff" }
 tracing = "0.1.44"
 image = { path = "../image", default-features = false }
@@ -63,17 +58,15 @@ smallvec = "1.15.1"
 crc32fast = "1.5.0"
 zerocopy = { version = "0.8.48", features = ["derive"] }
 zstd = "0.13.3"
-cranelift-codegen = { version = "0.134.0", optional = true }
-cranelift-frontend = { version = "0.134.0", optional = true }
-cranelift-jit = { version = "0.134.0", optional = true }
 libc = "0.2.186"
 region = { version = "3.0.2", optional = true }
-cranelift-module = { version = "0.134.0", optional = true }
-cranelift-native = { version = "0.134.0", optional = true }
 backtrace = { version = "0.3.76", optional = true }
 hotpath = { version = "0.16.1", optional = true }
 clap = { version = "4.6.0", features = ["derive"], optional = true }
-fatfs = "0.3.6"
+fatfs = { git = "https://github.com/rafalh/rust-fatfs", rev = "38b3a7950bf0e765e34286d1dfe76c519ee347e2" }
+chrono = { version = "0.4.44", features = ["serde"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
 pcap-file = { version = "2.0.0", optional = true }
 ieee80211 = { version = "0.5.9", default-features = false }
 smoltcp = { version = "0.13.1", default-features = false, features = ["std", "medium-ethernet", "medium-ip", "proto-ipv4", "proto-dhcpv4", "proto-dns", "socket-udp", "socket-tcp"] }
@@ -92,8 +85,6 @@ windows-sys = { version = "0.61.2", features = [
 ], optional = true }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
-iced-x86 = { version = "1.21.0", default-features = false, features = ["std", "decoder", "instr_info"], optional = true }
-
-[target.'cfg(target_arch = "aarch64")'.dependencies]
-yaxpeax-arch = { version = "0.3.2", default-features = false, optional = true }
-yaxpeax-arm = { version = "0.5.0", default-features = false, optional = true }
+jit-gir = { path = "../../../jitastic/crates/jit-gir", optional = true }
+jit-rt = { path = "../../../jitastic/crates/jit-rt", optional = true }
+x64 = { path = "../../../jitastic/crates/backends/x64", optional = true, features = ["disasm"] }

@@ -129,16 +129,7 @@ impl DataCache {
 impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     pub(crate) fn enable_data_cache(&mut self) {
         #[cfg(feature = "jit")]
-        let shared = self.fastmem.is_some();
-
-        #[cfg(feature = "jit")]
-        let allocate = |len| {
-            if shared {
-                Memory::shared(len).expect("allocate cached RAM")
-            } else {
-                Memory::owned(len)
-            }
-        };
+        let allocate = Memory::new;
 
         #[cfg(not(feature = "jit"))]
         let allocate = |len| vec![0; len];
@@ -153,13 +144,12 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         };
 
         #[cfg(feature = "jit")]
-        if shared {
-            let mapping = super::fastmem::Fastmem::with_cache(
+        if self.fastmem.is_some() {
+            let mapping = super::fastmem::Fastmem::new(
                 &self.ram,
                 &self.mem2,
                 &self.lcache,
-                &cache.mem1.data,
-                &cache.mem2.data,
+                Some((&cache.mem1.data, &cache.mem2.data)),
             )
             .expect("map cached RAM");
 

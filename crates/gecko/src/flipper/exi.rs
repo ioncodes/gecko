@@ -320,6 +320,14 @@ pub fn refresh_interrupts<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
 
 #[inline(always)]
 pub fn on_chip_select_written<const CHANNEL: usize, const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, new_cs: u8) {
+    if CHANNEL == macronix::ExiMacronix::CHANNEL
+        && ExternalInterface::cs_to_slot(new_cs) == Some(macronix::ExiMacronix::DEVICE)
+        && sys.exi.prev_cs[CHANNEL] != new_cs
+        && let Some(rtc) = sys.exi.macronix_mut()
+    {
+        rtc.update_clock(sys.scheduler.cycles / crate::scheduler::cpu_clock(SYSTEM));
+    }
+
     if let Some(delay) = sys.exi.select_device::<CHANNEL>(new_cs) {
         sys.scheduler
             .schedule_in(delay, crate::scheduler::Handler::memcard_cmd_done(CHANNEL));

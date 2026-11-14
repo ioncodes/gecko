@@ -73,13 +73,14 @@ pub mod frame_timings {
 
     #[derive(Clone, Copy)]
     pub enum Kind {
-        PpcCompile,
         DspCompile,
         VertexCompile,
         DspRun,
+        PpcRun,
+        StarletRun,
     }
 
-    const KINDS: usize = Kind::DspRun as usize + 1;
+    const KINDS: usize = Kind::StarletRun as usize + 1;
 
     thread_local! {
         static TOTALS: Cell<[(u64, u64); KINDS]> = const { Cell::new([(0, 0); KINDS]) };

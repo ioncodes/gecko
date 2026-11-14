@@ -1,5 +1,6 @@
 use gecko::flipper::dsp::Dsp;
 use gecko::flipper::dsp::core::Registers;
+use gecko::flipper::dsp::instruction::{Instruction, opcode};
 use gecko::flipper::dsp::regs::ControlStatus;
 use gecko::gamecube::GameCube;
 use std::path::{Path, PathBuf};
@@ -444,9 +445,6 @@ fn run_case(emu: &mut GameCube, case: &TestCase, jit: bool) -> (TestState, bool)
 
     if jit {
         emu.execution_mode = gecko::system::ExecutionMode::Jit;
-        if let Some(j) = emu.dsp.jit.as_mut() {
-            j.flush();
-        }
 
         let mut steps = 0u64;
         loop {
@@ -481,17 +479,31 @@ fn run_case(emu: &mut GameCube, case: &TestCase, jit: bool) -> (TestState, bool)
 
 const SEQ_CHUNK: usize = 8;
 
+fn changes_control_flow(word: u16) -> bool {
+    matches!(
+        Instruction::from_words(word, 0).opcode(),
+        opcode::JCC
+            | opcode::IFCC
+            | opcode::CALLCC
+            | opcode::RETCC
+            | opcode::RTICC
+            | opcode::JRCC
+            | opcode::CALLRCC
+            | opcode::HALT
+            | opcode::LOOP_REG
+            | opcode::LOOPI
+            | opcode::BLOOP
+            | opcode::BLOOPI
+    )
+}
+
 fn run_sequences(emu: &mut GameCube, test_name: &str, cases: &[TestCase]) -> (u32, u32) {
     let mut passed = 0u32;
     let mut failed = 0u32;
 
     let eligible: Vec<&TestCase> = cases
         .iter()
-        .filter(|c| {
-            !c.instructions
-                .iter()
-                .any(|&w| gecko::flipper::dsp::jit::block::is_terminator_word(w))
-        })
+        .filter(|c| !c.instructions.iter().any(|&word| changes_control_flow(word)))
         .collect();
 
     for chunk in eligible.chunks(SEQ_CHUNK) {

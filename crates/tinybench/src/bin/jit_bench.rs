@@ -109,10 +109,7 @@ fn report(phase: &str, frames: u64, seconds: f64) {
     );
 
     let timings = gecko::profile::frame_timings::take();
-    for (name, (count, ns)) in ["ppc_compile", "dsp_compile", "vertex_compile", "dsp_run"]
-        .into_iter()
-        .zip(timings)
-    {
+    for (name, (count, ns)) in ["dsp_compile", "vertex_compile", "dsp_run"].into_iter().zip(timings) {
         println!("phase={phase} metric={name} count={count} ns={ns}");
     }
 }

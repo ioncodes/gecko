@@ -35,7 +35,7 @@ const TIMER_PERIOD: u64 = 1 << u32::BITS;
 pub(super) struct Hardware {
     boot_code: [u8; EXI_BOOT_SIZE],
     pub(super) broadway_boot: Option<[u8; EXI_BOOT_SIZE]>,
-    internal_memory: InternalMemory,
+    pub(super) internal_memory: InternalMemory,
     otp: [u32; 32],
     seeprom: Seeprom,
     unhandled_registers: BTreeMap<u32, u32>,
@@ -88,6 +88,7 @@ impl Hardware {
             console: String::new(),
         };
 
+        hardware.regs[HW_AHBPROT as usize / 4] = u32::MAX;
         hardware.schedule_alarm(0);
         hardware.scheduler.schedule_in(0, Event::Beacon);
         hardware.scheduler.schedule_in(0, Event::NetworkPoll);
@@ -96,15 +97,20 @@ impl Hardware {
     }
 
     #[inline(always)]
-    pub(super) fn tick(&mut self) {
-        self.scheduler.advance(1);
+    pub(super) fn advance(&mut self, mut steps: u64) {
+        while steps != 0 {
+            let chunk = steps.min(self.scheduler.steps_until_next().max(1));
 
-        if self.sd_card.irq_pending() {
-            self.interrupt_status.set_sd_card(true);
-        }
+            self.scheduler.advance(chunk);
+            steps -= chunk;
 
-        if self.scheduler.due() {
-            self.dispatch_events();
+            if self.sd_card.irq_pending() {
+                self.interrupt_status.set_sd_card(true);
+            }
+
+            if self.scheduler.due() {
+                self.dispatch_events();
+            }
         }
     }
 
@@ -199,15 +205,14 @@ impl Hardware {
 
     pub(super) fn read_broadway_word(&self, address: u32) -> Option<u32> {
         if (LOW_WINDOW_BASE..=LOW_WINDOW_END).contains(&address) {
-            let mapping = self.mapping();
             assert!(
-                mapping.protection.broadway_access(),
+                SramProtection::from_raw(self.reg(HW_SRNPROT)).broadway_access(),
                 "Broadway SRAM read with access disabled at {address:#010X}"
             );
 
             return self
                 .internal_memory
-                .read_array(mapping, address)
+                .read_array(self.mapping(), address)
                 .map(u32::from_be_bytes);
         }
 
@@ -228,10 +233,10 @@ impl Hardware {
     }
 
     #[inline]
-    fn mapping(&self) -> Mapping {
+    pub(super) fn mapping(&self) -> Mapping {
         Mapping {
-            protection: SramProtection::from_raw(self.reg(HW_SRNPROT)),
-            boot: Boot0::from_raw(self.reg(HW_BOOT0)),
+            swapped: SramProtection::from_raw(self.reg(HW_SRNPROT)).bank_swap(),
+            rom_visible: !Boot0::from_raw(self.reg(HW_BOOT0)).rom_disabled(),
         }
     }
 
@@ -284,7 +289,7 @@ impl Hardware {
                 }
             }
             HW_ARMIRQFLAG => {
-                self.interrupt_status = ArmInterrupts::from_raw(self.interrupt_status.raw() & !value);
+                self.interrupt_status &= !value;
                 return;
             }
             HW_ALARM => self.schedule_alarm(value),

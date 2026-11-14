@@ -122,6 +122,11 @@ impl DiscInterface {
         self.cover = self.cover.apply_write(DiCoverRegister::from_raw(value));
     }
 
+    #[cfg(feature = "jit")]
+    pub(crate) fn dispatch_address(address: u32) -> bool {
+        IOCTL_ENTRIES.contains(&address) || IOCTLV_ENTRIES.contains(&address)
+    }
+
     pub(crate) fn entry(&mut self, cpu: &Cpu) -> Option<Entry> {
         let (address, instruction) = cpu.pipeline.pending()[0]?;
         if let Some(open) = self
@@ -262,6 +267,14 @@ impl DiscInterface {
                 Some(Command::ReadSectorData) => (self.commands[1] as usize) << 2,
                 _ => 0,
             };
+            if position as u64 + u64::from(self.dma_length) > disc.disc_size() {
+                tracing::debug!(position, length = self.dma_length, "DIP read past end of disc");
+                self.device.last_error = di::DI_ERROR_LBA_OUT_OF_RANGE;
+                self.status.set_device_error(true);
+                self.control.set_tstart(false);
+                return;
+            }
+
             disc.read_raw_disc(
                 position,
                 mmio.phys_slice_mut(self.dma_address, self.dma_length as usize),

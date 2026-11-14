@@ -60,20 +60,34 @@ pub fn emu_thread<const SYSTEM: SystemId>(
         }
 
         if savestate_requests.save.swap(false, Ordering::Relaxed) {
-            match emulator.save_state_to_file(&savestate_path) {
-                Ok(()) => tracing::info!(path = %savestate_path.display(), "savestate saved"),
-                Err(err) => tracing::error!(%err, "savestate save failed"),
-            }
+            let message = match emulator.save_state_to_file(&savestate_path) {
+                Ok(()) => {
+                    tracing::info!(path = %savestate_path.display(), "savestate saved");
+                    format!("State saved to {}", savestate_path.display())
+                }
+                Err(err) => {
+                    tracing::error!(%err, "savestate save failed");
+                    format!("Save failed: {err}")
+                }
+            };
+
+            *savestate_requests.status.lock().unwrap() = Some(message);
         }
 
         if savestate_requests.load.swap(false, Ordering::Relaxed) {
-            match emulator.load_state_from_file(&savestate_path) {
+            let message = match emulator.load_state_from_file(&savestate_path) {
                 Ok(()) => {
                     emulator.sample_host_input();
                     tracing::info!(path = %savestate_path.display(), "savestate loaded");
+                    format!("State loaded from {}", savestate_path.display())
                 }
-                Err(err) => tracing::error!(%err, "savestate load failed"),
-            }
+                Err(err) => {
+                    tracing::error!(%err, "savestate load failed");
+                    format!("Load failed: {err}")
+                }
+            };
+
+            *savestate_requests.status.lock().unwrap() = Some(message);
         }
     }
 

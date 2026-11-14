@@ -8,9 +8,7 @@ pub enum IdleClass {
     PointerIterLoop { gpr: u8, stride: i32 },
 }
 
-pub fn classify<const SYSTEM: crate::system::SystemId>(spec: &BlockSpec, gprs: &[u32; 32]) -> IdleClass {
-    let _ = gprs;
-
+pub fn classify(spec: &BlockSpec) -> IdleClass {
     if let Some(class) = classify_branch_to_self(spec) {
         return class;
     }

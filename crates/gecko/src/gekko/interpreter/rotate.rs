@@ -2,7 +2,7 @@ use crate::gekko::instruction::{Instruction, opcode};
 use crate::system::{System, SystemId};
 
 #[inline(always)]
-fn mask(mb: u32, me: u32) -> u32 {
+pub(crate) fn mask(mb: u32, me: u32) -> u32 {
     let begin = 0xFFFF_FFFFu32 >> mb;
     let end = if me >= 31 { 0 } else { 0xFFFF_FFFFu32 >> (me + 1) };
     if mb <= me { begin & !end } else { begin | !end }
