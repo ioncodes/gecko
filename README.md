@@ -158,6 +158,10 @@ LLE still uses HLE in a few places:
 
 Perhaps in the future we will fully LLE everything, but for now we're focusing on LLEing the most important parts and getting those right! It was a matter of user experience vs performance vs accuracy, for example: to fully LLE disc interface I'd have to reencrypt sectors for RVZ based images, so the solution would be to either accept that performance tradeoff or forcing users to supply WBFS which would suck from a user experience perspective.
 
+#### Does CTGP-R work?
+
+[While we did manage to get online multiplayer to work](https://www.youtube.com/watch?v=2uZQxYdRkTY), publishing it would enable people to cheat in multiplayer lobbies which is something we're strictly against. Either way, in terms of LLE you're not missing out on anything. The important accuracy improvements are already built in, anything beyond that would just hurt performance, competetive integrity and would simply not even matter outside of extreme edge cases.
+
 ### Controls
 
 Gamepads are supported on all frontends through SDL3. Xbox, DualSense (PS5) and anything else SDL recognizes works out of the box. Keyboard and mouse stay active.
