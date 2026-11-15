@@ -96,6 +96,39 @@ impl VideoInterface {
         }
     }
 
+    pub fn preset_ipl_display(&mut self, format: regs::VideoFormat) {
+        self.vtr = self.vtr.with_equalization_pulse(6).with_active_video(0);
+        self.htr0 = self
+            .htr0
+            .with_halfline_width(429)
+            .with_horizontal_sync_end(105)
+            .with_horizontal_sync_start(71);
+        self.htr1 = self
+            .htr1
+            .with_horizontal_sync_width(64)
+            .with_horizontal_blank_end(162)
+            .with_horizontal_blank_start(373);
+        self.vto = self
+            .vto
+            .with_pre_blanking_in_half_lines(502)
+            .with_post_blanking_in_half_lines(5);
+        self.vte = self
+            .vte
+            .with_pre_blanking_in_half_lines(503)
+            .with_post_blanking_in_half_lines(4);
+        self.di0 = self
+            .di0
+            .with_horizontal_count(430)
+            .with_vertical_count(263)
+            .with_enable(true);
+        self.di1 = self
+            .di1
+            .with_horizontal_count(1)
+            .with_vertical_count(1)
+            .with_enable(true);
+        self.dcr = self.dcr.with_video_format(format).with_enable(true);
+    }
+
     pub fn ticks_per_sample(&self, system: SystemId) -> u64 {
         let clock_idx = self.viclk.clock_select() as usize & 1;
         2 * scheduler::cpu_clock(system) / CLOCK_FREQUENCIES[clock_idx]
