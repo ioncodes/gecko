@@ -6,13 +6,13 @@ use std::collections::HashSet;
 use std::mem::offset_of;
 use std::{fmt, ptr};
 
+use crate::jit_backend::{Config, Jit};
 use chapa::BitField;
 use jit_gir::{
     CodeDependency, Condition, Effects, Endian, Frontend, FunctionBuilder, Guest, GuestLayoutBuilder, GuestMem,
     GuestMemory, HostFunctions, Location, Slot, SlotSet, Type, Value,
 };
 use jit_rt::{DataMemory, Direct, Fastmem, MemoryAccess, MemoryAccessCallbacks};
-use x64::{Config, Jit};
 
 use self::arm::ArmCondition;
 use super::{Bus, Cpu, Mode, Psr, SOFTWARE_INTERRUPT_VECTOR, cp15, decoder};
@@ -805,10 +805,10 @@ impl StarletJit {
             eprintln!("{}", listing.gir);
             eprintln!("{}", listing.mir);
             eprintln!(
-                "x64 func {location} {{
+                "jit func {location} {{
 {}}}
 ",
-                x64::disassemble_at(&listing.code, code_address)
+                crate::jit_backend::disassemble_at(&listing.code, code_address)
             );
         }
     }

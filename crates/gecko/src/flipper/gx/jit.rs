@@ -2,10 +2,10 @@ mod frontend;
 #[cfg(feature = "vtx-jit-validate")]
 pub mod validate;
 
+use crate::jit_backend::{Config, Jit};
 use jit_gir::MemoryRegion;
 use jit_rt::DataMemory;
 use rustc_hash::FxHashMap;
-use x64::{Config, Jit};
 
 use crate::flipper::gx::constants::*;
 use crate::flipper::gx::regs::{AttributeType, DualTexGenReg, TexGenReg, VatA, VatB, VatC, VcdHi, VcdLo};

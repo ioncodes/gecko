@@ -241,11 +241,11 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                 destination = instruction.ra();
                 let source = builder.get_state(general[instruction.rs() as usize]);
                 let amount = if operation == opcode::RLWNMX {
-                    builder.get_state(general[instruction.rb() as usize])
+                    let amount = builder.get_state(general[instruction.rb() as usize]);
+                    builder.isub(zero, amount)
                 } else {
-                    builder.iconst(Type::I32, instruction.sh() as u64)
+                    builder.iconst(Type::I32, u64::from((32 - instruction.sh() as u32) & 31))
                 };
-                let amount = builder.isub(zero, amount);
                 let rotated = builder.rotr(source, amount);
                 let mask = rotate::mask(instruction.mb() as u32, instruction.me() as u32);
                 let mask_value = builder.iconst(Type::I32, mask as u64);

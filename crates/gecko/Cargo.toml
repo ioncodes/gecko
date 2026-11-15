@@ -16,6 +16,7 @@ jit = [
     "dep:jit-gir",
     "dep:jit-rt",
     "dep:x64",
+    "dep:arm64",
 ]
 jit-stats = ["jit", "dep:backtrace"]
 # Write a perf-style symbol map of emitted JIT code to cache/jit.map
@@ -88,3 +89,8 @@ windows-sys = { version = "0.61.2", features = [
 jit-gir = { path = "../../../jitastic/crates/jit-gir", optional = true }
 jit-rt = { path = "../../../jitastic/crates/jit-rt", optional = true }
 x64 = { path = "../../../jitastic/crates/backends/x64", optional = true, features = ["disasm"] }
+
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+jit-gir = { path = "../../../jitastic/crates/jit-gir", optional = true }
+jit-rt = { path = "../../../jitastic/crates/jit-rt", optional = true }
+arm64 = { path = "../../../jitastic/crates/backends/arm64", optional = true, features = ["disasm"] }

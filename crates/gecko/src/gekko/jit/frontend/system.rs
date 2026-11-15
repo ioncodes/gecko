@@ -140,7 +140,7 @@ impl RuntimeFunctions {
                 super::memory::store_byte::<SYSTEM> as extern "C" fn(&mut System<SYSTEM>, u32, u32),
                 Effects {
                     reads: SlotSet::all(),
-                    writes: SlotSet::from_iter([registers.interrupt_status, registers.dirty]),
+                    writes: SlotSet::from_iter([registers.interrupt_status, registers.dirty, registers.deadline]),
                     may_exit: false,
                 },
             ),
@@ -148,8 +148,8 @@ impl RuntimeFunctions {
                 "refill",
                 super::memory::refill::<SYSTEM> as extern "C" fn(&mut System<SYSTEM>, u32, u32),
                 Effects {
-                    reads: translation,
-                    writes: SlotSet::empty(),
+                    reads: translation.union(SlotSet::from_iter([registers.cycles])),
+                    writes: SlotSet::from_iter([registers.deadline]),
                     may_exit: false,
                 },
             ),
@@ -162,8 +162,8 @@ impl RuntimeFunctions {
                 "cache",
                 cache::<SYSTEM> as extern "C" fn(&mut System<SYSTEM>, u32, u32),
                 Effects {
-                    reads: translation,
-                    writes: SlotSet::from_iter([registers.dirty]),
+                    reads: translation.union(SlotSet::from_iter([registers.cycles])),
+                    writes: SlotSet::from_iter([registers.dirty, registers.deadline]),
                     may_exit: false,
                 },
             ),
@@ -187,6 +187,7 @@ fn needs_system_write(number: u32) -> bool {
 extern "C" fn write_special<const SYSTEM: SystemId>(system: &mut System<SYSTEM>, number: u32, value: u32) {
     assert!(needs_system_write(number), "unexpected side effect SPR {number}");
     system.write_spr(number, value);
+    system.request_jit_exit_if_needed();
 }
 
 extern "C" fn cache<const SYSTEM: SystemId>(system: &mut System<SYSTEM>, address: u32, operation: u32) {
@@ -196,6 +197,8 @@ extern "C" fn cache<const SYSTEM: SystemId>(system: &mut System<SYSTEM>, address
         opcode::DCBF | opcode::DCBI | opcode::DCBST => system.data_cache_instruction(address, operation as usize),
         _ => unreachable!("cache operation {operation}"),
     }
+
+    system.request_jit_exit_if_needed();
 }
 
 impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
@@ -352,6 +355,9 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                 let next = builder.iconst(Type::I32, pc.wrapping_add(4) as u64);
                 self.set_next_pc(builder, next);
 
+                let interrupt = self.interrupt_pending(builder);
+                builder.exit_if(interrupt);
+
                 builder.jump(CodeLocation::at(pc.wrapping_add(4)));
             }
             opcode::RFI => {
@@ -369,6 +375,9 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                 let return_pc = builder.get_state(self.registers.srr0);
                 let next = builder.align_down(return_pc, 4);
                 self.set_next_pc(builder, next);
+
+                let interrupt = self.interrupt_pending(builder);
+                builder.exit_if(interrupt);
 
                 builder.jump_indirect(next);
             }

@@ -4,15 +4,15 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use std::cell::Cell;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use std::ptr;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+use crate::jit_backend::{FaultError, FaultResult, Jit};
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use jit_gir::Frontend;
-#[cfg(target_arch = "x86_64")]
-use x64::{FaultError, FaultResult, Jit};
 
 #[derive(Clone, Default)]
 pub(crate) struct Registers {
@@ -22,7 +22,7 @@ pub(crate) struct Registers {
 }
 
 #[cfg(target_arch = "aarch64")]
-const ARM64_SP: usize = 31;
+const ARM64_LR: usize = 30;
 
 #[cfg(target_arch = "x86_64")]
 const X64_RSP: usize = 4;
@@ -39,35 +39,35 @@ pub(crate) fn prepare_thread() -> bool {
     unix::prepare_thread()
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 type Dispatch = fn(*const (), *const u8, *const u8) -> Result<FaultResult, FaultError>;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[derive(Clone, Copy)]
 struct ActiveJit {
     jit: *const (),
     dispatch: Dispatch,
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 thread_local! {
     static ACTIVE: Cell<Option<ActiveJit>> = const { Cell::new(None) };
     static HANDLING: Cell<bool> = const { Cell::new(false) };
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) struct ActiveGuard {
     previous: Option<ActiveJit>,
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 impl Drop for ActiveGuard {
     fn drop(&mut self) {
         ACTIVE.with(|active| active.set(self.previous));
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) fn enter<F: Frontend>(jit: &Jit<'_, F>) -> ActiveGuard {
     let active = ActiveJit {
         jit: ptr::from_ref(jit).cast(),
@@ -79,7 +79,7 @@ pub(crate) fn enter<F: Frontend>(jit: &Jit<'_, F>) -> ActiveGuard {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn dispatch<F: Frontend>(
     jit: *const (),
     instruction_address: *const u8,
@@ -88,7 +88,7 @@ fn dispatch<F: Frontend>(
     unsafe { &*jit.cast::<Jit<'static, F>>() }.handle_fault(instruction_address, fault_address)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn handle(fault_address: usize, registers: &mut Registers) -> bool {
     let Ok(Some(active)) = ACTIVE.try_with(Cell::get) else {
         return false;
@@ -106,8 +106,15 @@ fn handle(fault_address: usize, registers: &mut Registers) -> bool {
     match result {
         FaultResult::Handled => true,
         FaultResult::Redirect { target, return_address } => {
-            registers.gpr[X64_RSP] -= 8;
-            unsafe { (registers.gpr[X64_RSP] as *mut u64).write(return_address as u64) };
+            #[cfg(target_arch = "x86_64")]
+            {
+                registers.gpr[X64_RSP] -= 8;
+                unsafe { (registers.gpr[X64_RSP] as *mut u64).write(return_address as u64) };
+            }
+            #[cfg(target_arch = "aarch64")]
+            {
+                registers.gpr[ARM64_LR] = return_address as u64;
+            }
             registers.pc = target as u64;
             true
         }
@@ -115,7 +122,7 @@ fn handle(fault_address: usize, registers: &mut Registers) -> bool {
     }
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn handle(_fault_address: usize, _registers: &mut Registers) -> bool {
     false
 }

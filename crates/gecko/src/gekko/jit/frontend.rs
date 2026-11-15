@@ -75,6 +75,8 @@ const BRANCH_IGNORE_COUNT: u8 = 0x04;
 const BRANCH_COUNT_ZERO: u8 = 0x02;
 const MAX_INLINE_BRANCH_DISTANCE: i32 = 32;
 
+const _: () = assert!(XER_SUMMARY_OVERFLOW == 1 << 31 && CONDITION_SUMMARY == 1);
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct CodeLocation {
     pub pc: u32,
@@ -332,6 +334,37 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         (calls, cycles)
     }
 
+    pub(super) fn interrupt_pending(&self, builder: &mut FunctionBuilder) -> Value {
+        let msr = builder.get_state(self.registers.msr);
+        let enabled = builder.test_bits(msr, MSR_EXTERNAL_INTERRUPT as u64);
+        let status = builder.get_state(self.registers.interrupt_status);
+        let mask = builder.get_state(self.registers.interrupt_mask);
+        let pending = builder.band(status, mask);
+        let zero = builder.iconst(Type::I32, 0);
+        let external = builder.icmp(Condition::Ne, pending, zero);
+        let decrementer = builder.get_state(self.registers.decrementer_pending);
+        let pending = builder.bor(external, decrementer);
+        builder.band(enabled, pending)
+    }
+
+    fn is_join(&self, pc: u32) -> bool {
+        self.block
+            .addresses
+            .iter()
+            .zip(&self.block.instrs)
+            .any(|(&address, &word)| {
+                let instruction = Instruction(word);
+
+                instruction.opcode() == opcode::BCX
+                    && !instruction.aa()
+                    && address.wrapping_add_signed(instruction.bd() as i32) == pc
+            })
+    }
+
+    pub(super) fn pinned_slots(&self) -> SlotSet {
+        SlotSet::from_iter([self.registers.cycles, self.registers.deadline])
+    }
+
     fn set_next_pc(&self, builder: &mut FunctionBuilder, value: Value) {
         builder.set_state(self.registers.pc, value);
         builder.set_state(self.registers.nia, value);
@@ -375,7 +408,25 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         let greater = builder.icmp(if signed { Condition::Sgt } else { Condition::Ugt }, a, b);
         let equal = builder.icmp(Condition::Eq, a, b);
         let summary = self.read_xer_flag(builder, XER_SUMMARY_OVERFLOW);
-        self.write_condition_predicates(builder, field, [less, greater, equal, summary]);
+
+        let less_mask = builder.iconst(Type::I32, CONDITION_LESS as u64);
+        let greater_mask = builder.iconst(Type::I32, CONDITION_GREATER as u64);
+        let equal_mask = builder.iconst(Type::I32, CONDITION_EQUAL as u64);
+        let not_less = builder.select(greater, greater_mask, equal_mask);
+        let ordered = builder.select(less, less_mask, not_less);
+        let xer = builder.get_state(self.registers.xer);
+        let shift = builder.iconst(Type::I32, XER_SUMMARY_OVERFLOW.trailing_zeros() as u64);
+        let overflow = builder.lshr(xer, shift);
+        let result = builder.bor(ordered, overflow);
+
+        for (mask, predicate) in [CONDITION_LESS, CONDITION_GREATER, CONDITION_EQUAL, CONDITION_SUMMARY]
+            .into_iter()
+            .zip([less, greater, equal, summary])
+        {
+            builder.define_bit_predicate(result, mask.trailing_zeros(), predicate);
+        }
+
+        self.write_condition_field(builder, field, result);
     }
 
     fn condition_bit(&self, builder: &mut FunctionBuilder, bit: u8, set: bool) -> Value {
@@ -576,6 +627,10 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
     }
 
     fn next(&self, at: CodeLocation, instruction: &Instruction) -> Option<CodeLocation> {
+        if self.is_join(at.pc) && !self.ends_block(instruction) {
+            return None;
+        }
+
         if instruction.opcode() == opcode::BX && !self.ends_block(instruction) {
             Some(CodeLocation {
                 pc: at.pc.wrapping_add_signed(instruction.li() as i32),
@@ -598,7 +653,7 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
         if instruction.opcode() == opcode::BCX
             && !instruction.lk()
             && !instruction.aa()
-            && instruction.bd() != 0
+            && (instruction.bd() as i32) > 0
             && instruction.bo() & BRANCH_IGNORE_COUNT != 0
             && instruction.bo() & BRANCH_IGNORE_CONDITION == 0
         {
@@ -620,28 +675,19 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
         self.block.addresses.clear();
         self.block.terminator = block::TermKind::LengthCap;
 
+        builder.set_transient(SlotSet::from_iter([
+            self.registers.pc,
+            self.registers.nia,
+            self.registers.cia,
+        ]));
+
         let pc = builder.iconst(Type::I32, at.pc as u64);
         self.set_next_pc(builder, pc);
-
-        let dirty = builder.get_state(self.registers.dirty);
-        builder.exit_if(dirty);
 
         let cycles = builder.get_state(self.registers.cycles);
         let deadline = builder.get_state(self.registers.deadline);
         let exhausted = builder.icmp(Condition::Uge, cycles, deadline);
         builder.exit_if(exhausted);
-
-        let msr = builder.get_state(self.registers.msr);
-        let enabled = builder.test_bits(msr, MSR_EXTERNAL_INTERRUPT as u64);
-        let status = builder.get_state(self.registers.interrupt_status);
-        let mask = builder.get_state(self.registers.interrupt_mask);
-        let pending = builder.band(status, mask);
-        let zero = builder.iconst(Type::I32, 0);
-        let external = builder.icmp(Condition::Ne, pending, zero);
-        let decrementer = builder.get_state(self.registers.decrementer_pending);
-        let pending = builder.bor(external, decrementer);
-        let interrupt = builder.band(enabled, pending);
-        builder.exit_if(interrupt);
 
         #[cfg(feature = "jit-stats")]
         if at.quantization.is_none() {

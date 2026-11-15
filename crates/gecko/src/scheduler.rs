@@ -122,6 +122,7 @@ struct ScheduledEvent {
 pub struct Scheduler<const SYSTEM: SystemId> {
     pub cycles: u64,
     pub(crate) next_deadline: u64,
+    parked_deadline: Option<u64>,
     pub(crate) timebase_offset: i64,
     events: VecDeque<ScheduledEvent>,
     #[cfg(feature = "jit-stats")]
@@ -133,6 +134,7 @@ impl<const SYSTEM: SystemId> Scheduler<SYSTEM> {
         Scheduler {
             cycles: 0,
             next_deadline: u64::MAX,
+            parked_deadline: None,
             timebase_offset: 0,
             events: VecDeque::with_capacity(8),
             #[cfg(feature = "jit-stats")]
@@ -142,7 +144,26 @@ impl<const SYSTEM: SystemId> Scheduler<SYSTEM> {
 
     #[inline(always)]
     pub fn refresh_deadline(&mut self) {
-        self.next_deadline = self.events.front().map_or(u64::MAX, |e| e.deadline);
+        let deadline = self.events.front().map_or(u64::MAX, |e| e.deadline);
+
+        match &mut self.parked_deadline {
+            Some(parked) => *parked = deadline,
+            None => self.next_deadline = deadline,
+        }
+    }
+
+    pub fn request_exit(&mut self) {
+        if self.parked_deadline.is_none() {
+            self.parked_deadline = Some(self.next_deadline);
+        }
+
+        self.next_deadline = 0;
+    }
+
+    pub fn resume_after_exit(&mut self) {
+        if let Some(deadline) = self.parked_deadline.take() {
+            self.next_deadline = deadline;
+        }
     }
 
     pub fn timebase(&self) -> u64 {
@@ -173,7 +194,10 @@ impl<const SYSTEM: SystemId> Scheduler<SYSTEM> {
     pub fn schedule_at(&mut self, deadline: u64, handler: Handler) {
         let pos = self.events.partition_point(|e| e.deadline <= deadline);
         self.events.insert(pos, ScheduledEvent { deadline, handler });
-        self.next_deadline = self.next_deadline.min(deadline);
+        match &mut self.parked_deadline {
+            Some(parked) => *parked = (*parked).min(deadline),
+            None => self.next_deadline = self.next_deadline.min(deadline),
+        }
     }
 
     pub fn cancel(&mut self, handler: Handler) {

@@ -130,7 +130,7 @@ pub struct StarletLle {
     pending_cycles: u64,
     bootmii: Option<bootmii::BootMii>,
     counter_bias: u32,
-    #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
     jit: Option<(internal_memory::Mapping, super::arm::jit::StarletJit)>,
 }
 
@@ -154,7 +154,7 @@ impl StarletLle {
             pending_cycles: 0,
             bootmii: None,
             counter_bias: super::hle::sysconf::counter_bias(&sysconf).unwrap_or(0),
-            #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+            #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
             jit: None,
         }
     }
@@ -273,7 +273,7 @@ impl StarletLle {
                 bus.hw.sdio.dispatch(&mut self.cpu);
             }
 
-            #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+            #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
             let executed = {
                 let instruction_limit = i32::try_from(remaining).unwrap_or(i32::MAX);
                 let mapping = bus.hw.mapping();
@@ -300,7 +300,7 @@ impl StarletLle {
                 jit.run(&mut self.cpu, &mut bus, instruction_limit)
             };
 
-            #[cfg(not(all(feature = "jit", target_arch = "x86_64")))]
+            #[cfg(not(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64"))))]
             let executed = {
                 self.cpu.step(&mut bus);
                 1

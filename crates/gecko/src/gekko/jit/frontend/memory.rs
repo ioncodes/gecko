@@ -8,6 +8,7 @@ use super::{CONDITION_EQUAL, GekkoFrontend};
 
 pub(super) extern "C" fn store_byte<const SYSTEM: SystemId>(system: &mut System<SYSTEM>, address: u32, value: u32) {
     system.store_byte(address, value);
+    system.request_jit_exit_if_needed();
 }
 
 pub(super) extern "C" fn refill<const SYSTEM: SystemId>(system: &mut System<SYSTEM>, address: u32, size: u32) {
@@ -16,6 +17,8 @@ pub(super) extern "C" fn refill<const SYSTEM: SystemId>(system: &mut System<SYST
     if size > 1 {
         system.read_u8(address.wrapping_add(size - 1));
     }
+
+    system.request_jit_exit_if_needed();
 }
 
 impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {

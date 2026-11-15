@@ -23,6 +23,11 @@ pub mod sdcard;
 pub mod system;
 pub mod wii;
 
+#[cfg(all(feature = "jit", target_arch = "aarch64"))]
+pub(crate) use arm64 as jit_backend;
+#[cfg(all(feature = "jit", target_arch = "x86_64"))]
+pub(crate) use x64 as jit_backend;
+
 pub use gamecube::GameCube;
 pub use hollywood::starlet::lle::ConsoleFiles;
 pub use input::{HostInput, InputSink};

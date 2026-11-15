@@ -2,7 +2,7 @@ mod bus;
 mod cp15;
 pub mod decoder;
 pub mod interpreter;
-#[cfg(all(feature = "jit", target_arch = "x86_64"))]
+#[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub mod jit;
 mod mmu;
 mod operand;

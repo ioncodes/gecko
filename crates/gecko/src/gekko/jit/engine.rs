@@ -2,10 +2,10 @@ use std::ptr;
 #[cfg(feature = "jit-stats")]
 use std::sync::atomic::Ordering;
 
+use crate::jit_backend::{Config, Jit};
 use jit_gir::{CodeDependency, GuestMem};
 use jit_rt::{DataMemory, Direct, Fastmem, MemoryAccess, MemoryAccessCallbacks, PageTable};
 use rustc_hash::FxHashMap;
-use x64::{Config, Jit};
 
 use crate::mmio::fastmem::RESERVATION_BYTES;
 use crate::mmio::{CODE_LINE_BYTES, FASTMEM_PAGE_SHIFT, Mmio};
@@ -15,6 +15,8 @@ use super::block::BlockSpec;
 use super::frontend::{CodeLocation, GekkoFrontend, HostMemory};
 
 const FAULT_PATCH_THRESHOLD: u32 = 2;
+
+const ARENA_CAPACITY: usize = 128 << 20;
 
 #[cfg(feature = "jit-stats")]
 pub static RAM_CALLBACKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -44,13 +46,16 @@ unsafe extern "C" fn read<const SYSTEM: SystemId>(context: *mut u8, address: u64
     #[cfg(feature = "jit-stats")]
     count_callback(address);
 
-    match size {
+    let value = match size {
         1 => system.read_u8(address) as u64,
         2 => system.read_u16(address) as u64,
         4 => system.read_u32(address) as u64,
         8 => system.read_f64(address).to_bits(),
         _ => unreachable!("memory read width {size}"),
-    }
+    };
+
+    system.request_jit_exit_if_needed();
+    value
 }
 
 unsafe extern "C" fn write<const SYSTEM: SystemId>(context: *mut u8, address: u64, size: u32, value: u64) {
@@ -68,6 +73,8 @@ unsafe extern "C" fn write<const SYSTEM: SystemId>(context: *mut u8, address: u6
         8 => system.write_f64(address, f64::from_bits(value)),
         _ => unreachable!("memory write width {size}"),
     }
+
+    system.request_jit_exit_if_needed();
 }
 
 impl<const SYSTEM: SystemId> GuestMem for Mmio<SYSTEM> {
@@ -130,18 +137,19 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
             (MemoryAccess::Fastmem, DataMemory::Fastmem(fastmem))
         };
 
+        let frontend = GekkoFrontend::new(cache_ready, host_memory);
         let config = Config {
             access,
+            pinned: frontend.pinned_slots(),
             max_block_instructions: super::block::MAX_BLOCK_INSTRS,
             dispatch_shift: 2,
-            arena_capacity: 128 << 20,
+            arena_capacity: ARENA_CAPACITY,
             fault_patch_threshold: FAULT_PATCH_THRESHOLD,
             ..Config::default()
         };
 
         Self {
-            jit: Jit::new(GekkoFrontend::new(cache_ready, host_memory), config, memory)
-                .expect("PowerPC JIT initialization"),
+            jit: Jit::new(frontend, config, memory).expect("PowerPC JIT initialization"),
             blocks: FxHashMap::default(),
             base,
         }
@@ -180,6 +188,8 @@ pub struct GekkoJit<const SYSTEM: SystemId> {
     instance: Option<Instance<SYSTEM>>,
     memory: Box<MemoryContext<SYSTEM>>,
     pub(crate) drain_scratch: Vec<u32>,
+    #[cfg(feature = "jit-stats")]
+    listing_baseline: FxHashMap<CodeLocation, u64>,
 }
 
 unsafe impl<const SYSTEM: SystemId> Send for GekkoJit<SYSTEM> {}
@@ -192,6 +202,8 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
                 system: ptr::null_mut(),
             }),
             drain_scratch: Vec::new(),
+            #[cfg(feature = "jit-stats")]
+            listing_baseline: FxHashMap::default(),
         }
     }
 
@@ -316,7 +328,7 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
     }
 
     #[cfg(feature = "jit-stats")]
-    pub fn fault_statistics(&self) -> x64::FaultStatistics {
+    pub fn fault_statistics(&self) -> crate::jit_backend::FaultStatistics {
         self.instance
             .as_ref()
             .map(|instance| instance.jit.fault_statistics())
@@ -385,6 +397,161 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             }
 
             Ok(())
+        })
+    }
+
+    #[cfg(feature = "jit-stats")]
+    pub fn dump_hot_block_listings(
+        &mut self,
+        mmio: &Mmio<SYSTEM>,
+        top_k: usize,
+        depth: usize,
+        directory: &std::path::Path,
+    ) -> std::io::Result<()> {
+        use std::fmt::Write as _;
+
+        let Some(instance) = self.instance.as_mut() else {
+            return Ok(());
+        };
+
+        let counts: FxHashMap<CodeLocation, u64> = instance.jit.frontend().execution_counts().collect();
+        let baseline = std::mem::take(&mut self.listing_baseline);
+        let delta = |location: &CodeLocation| {
+            let count = counts.get(location).copied().unwrap_or(0);
+            count.saturating_sub(baseline.get(location).copied().unwrap_or(0))
+        };
+
+        let mut total = 0u64;
+        let mut hot: Vec<(u64, u64, usize, CodeLocation)> = Vec::new();
+
+        for location in counts.keys() {
+            let Some(spec) = instance.blocks.get(location) else {
+                continue;
+            };
+
+            let executions = delta(location);
+            let weight = executions.saturating_mul(spec.len() as u64);
+            total = total.saturating_add(weight);
+
+            if weight > 0 {
+                hot.push((weight, executions, spec.len(), *location));
+            }
+        }
+
+        hot.sort_unstable_by_key(|&(weight, _, _, location)| (std::cmp::Reverse(weight), location.pc));
+        hot.truncate(top_k);
+
+        std::fs::create_dir_all(directory)?;
+
+        let separator = "=".repeat(100);
+        let mut index_text = String::from("rank pc executions guest_instructions share ppc_instructions host_bytes\n");
+        let (mut guest_total, mut host_total) = (0usize, 0usize);
+
+        for (rank, &(weight, executions, guest, root)) in hot.iter().enumerate() {
+            let host = instance.jit.code(root).map_or(0, <[u8]>::len);
+            guest_total += guest;
+            host_total += host;
+
+            let _ = writeln!(
+                index_text,
+                "{rank:3} {:08X} {executions:10} {weight:12} {:5.2}% {guest:4} {host:6}",
+                root.pc,
+                weight as f64 * 100.0 / total.max(1) as f64
+            );
+
+            let successors_of = |location| instance.jit.successors(location).collect::<Vec<_>>();
+            let mut seen = rustc_hash::FxHashSet::from_iter([root]);
+            let mut chain = vec![(root, 0usize, successors_of(root))];
+            let mut index = 0;
+
+            while index < chain.len() {
+                let hops = chain[index].1;
+
+                if hops < depth {
+                    for slot in 0..chain[index].2.len() {
+                        let successor = chain[index].2[slot];
+
+                        if seen.insert(successor) {
+                            chain.push((successor, hops + 1, successors_of(successor)));
+                        }
+                    }
+                }
+
+                index += 1;
+            }
+
+            let mut text = String::new();
+            let _ = writeln!(
+                text,
+                "hot block rank {rank} pc={:#010X} executions={executions} guest_instructions={weight} chain={} blocks\n",
+                root.pc,
+                chain.len()
+            );
+
+            for (location, hops, successors) in &chain {
+                let successors: Vec<String> = successors
+                    .iter()
+                    .map(|successor| format!("{:08X}", successor.pc))
+                    .collect();
+
+                let _ = writeln!(text, "{separator}");
+                let _ = writeln!(
+                    text,
+                    "block {location:?} hops={hops} executions={} successors=[{}]",
+                    delta(location),
+                    successors.join(", ")
+                );
+                let _ = writeln!(text, "{separator}\n");
+
+                let Some(code) = instance.jit.code(*location) else {
+                    let _ = writeln!(text, "not compiled\n");
+                    continue;
+                };
+                let address = code.as_ptr() as u64;
+
+                if let Some(spec) = instance.blocks.get(location) {
+                    let _ = writeln!(text, "-- ppc ({} instructions, {:?})", spec.len(), spec.terminator);
+
+                    for (pc, &word) in spec.pcs().zip(&spec.instrs) {
+                        let instruction = disasm::decode_gekko(word)
+                            .map_or_else(|| "<undecoded>".to_owned(), |instruction| instruction.to_string());
+                        let _ = writeln!(text, "{pc:08X} {word:08X} {instruction}");
+                    }
+
+                    text.push('\n');
+                }
+
+                match instance.jit.listing(mmio, *location) {
+                    Ok(listing) => {
+                        let _ = writeln!(text, "-- gir\n{}\n", listing.gir);
+                        let _ = writeln!(text, "-- mir\n{}\n", listing.mir);
+                        let _ = writeln!(
+                            text,
+                            "-- host ({} bytes)\n{}\n",
+                            listing.code.len(),
+                            crate::jit_backend::disassemble_at(&listing.code, address)
+                        );
+                    }
+                    Err(error) => {
+                        let _ = writeln!(text, "listing failed {error}\n");
+                    }
+                }
+            }
+
+            let path = directory.join(format!("{rank:03}-{:08X}.txt", root.pc));
+            crate::profile::write_file_atomic(&path, |file| std::io::Write::write_all(file, text.as_bytes()))?;
+        }
+
+        let _ = writeln!(
+            index_text,
+            "total ppc_instructions={guest_total} host_bytes={host_total} host_bytes_per_ppc={:.1}",
+            host_total as f64 / guest_total.max(1) as f64
+        );
+
+        self.listing_baseline = counts;
+
+        crate::profile::write_file_atomic(&directory.join("index.txt"), |file| {
+            std::io::Write::write_all(file, index_text.as_bytes())
         })
     }
 

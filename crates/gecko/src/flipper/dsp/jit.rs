@@ -1,9 +1,9 @@
 mod frontend;
 
+use crate::jit_backend::{Config, Jit};
 use jit_gir::GuestMem;
 use jit_rt::DataMemory;
 use rustc_hash::FxHashMap;
-use x64::{Config, Jit};
 
 use crate::jit::cache::{self, CachedBlockDsp};
 use crate::system::{System, SystemId};
