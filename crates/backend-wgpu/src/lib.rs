@@ -111,6 +111,8 @@ impl RendererStats {
     }
 }
 
+const UPLOAD_BELT_CHUNK_BYTES: u64 = 4 << 20;
+
 pub(crate) const LOAD_TEXTURE_USAGE: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING
     .union(wgpu::TextureUsages::STORAGE_BINDING)
     .union(wgpu::TextureUsages::COPY_DST)
@@ -402,12 +404,7 @@ pub struct GxRenderer {
     /// Persistent encoder accumulating GPU commands across operations within
     /// a frame.
     pub(crate) current_encoder: Option<wgpu::CommandEncoder>,
-    pub(crate) draw_bufs_write_pending: bool,
-    pub(crate) xfb_copy_uniform_write_pending: bool,
-    pub(crate) efb_color_readback_uniform_write_pending: bool,
-    pub(crate) efb_clear_uniform_write_pending: bool,
-    pub(crate) efb_depth_resolve_uniform_write_pending: bool,
-    pub(crate) efb_depth_cache_uniform_write_pending: bool,
+    pub(crate) upload_belt: wgpu::util::StagingBelt,
     pub(crate) efb_readback_staging_pool: FxHashMap<u64, Vec<wgpu::Buffer>>,
     pub(crate) pending_writebacks: Vec<PendingWriteback>,
 }
@@ -1063,12 +1060,7 @@ impl GxRenderer {
             texture_staging_capacity: initial_texture_staging_capacity,
             texture_staging_scratch: Vec::with_capacity(initial_texture_staging_capacity as usize / 4),
             current_encoder: None,
-            draw_bufs_write_pending: false,
-            xfb_copy_uniform_write_pending: false,
-            efb_color_readback_uniform_write_pending: false,
-            efb_clear_uniform_write_pending: false,
-            efb_depth_resolve_uniform_write_pending: false,
-            efb_depth_cache_uniform_write_pending: false,
+            upload_belt: wgpu::util::StagingBelt::new(device.clone(), UPLOAD_BELT_CHUNK_BYTES),
 
             efb_readback_staging_pool: FxHashMap::default(),
             pending_writebacks: Vec::new(),
@@ -1090,17 +1082,16 @@ impl GxRenderer {
     }
 
     pub fn debug_flush(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        self.flush_pending_draws(device, queue);
+        self.flush_pending_draws(device);
         let _ = self.submit_pending(queue);
     }
 
     pub fn reset_efb(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        self.flush_pending_draws(device, queue);
+        self.flush_pending_draws(device);
         let _ = self.submit_pending(queue);
 
         self.clear_efb_region(
             device,
-            queue,
             0,
             0,
             EFB_WIDTH,
@@ -1161,6 +1152,7 @@ impl GxRenderer {
         #[cfg(feature = "gx-stats")]
         let submit_started = std::time::Instant::now();
 
+        self.upload_belt.finish();
         let submission_index = queue.submit(self.pending_command_buffers.drain(..));
 
         #[cfg(feature = "gx-stats")]
@@ -1174,12 +1166,7 @@ impl GxRenderer {
                 .fetch_add(submit_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
 
-        self.draw_bufs_write_pending = false;
-        self.xfb_copy_uniform_write_pending = false;
-        self.efb_color_readback_uniform_write_pending = false;
-        self.efb_clear_uniform_write_pending = false;
-        self.efb_depth_resolve_uniform_write_pending = false;
-        self.efb_depth_cache_uniform_write_pending = false;
+        self.upload_belt.recall();
 
         Some(submission_index)
     }
@@ -1201,7 +1188,6 @@ impl GxRenderer {
     pub(crate) fn clear_efb_region(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         x: u32,
         y: u32,
         w: u32,
@@ -1212,23 +1198,20 @@ impl GxRenderer {
         alpha_update: bool,
         z_update: bool,
     ) {
-        if self.efb_clear_uniform_write_pending {
-            let _ = self.submit_pending(queue);
-        }
-
+        let scaled = [EFB_WIDTH, EFB_HEIGHT, x, y, w, h].map(|v| self.scaled(v));
         let mut encoder = self.take_or_create_encoder(device);
-        let did_clear = self.efb_clear.clear_region_masked(
-            queue,
+        self.efb_clear.clear_region_masked(
+            &mut self.upload_belt,
             &mut encoder,
             &self.efb_msaa_view,
             &self.efb_view,
             &self.efb_depth_view,
-            self.scaled(EFB_WIDTH),
-            self.scaled(EFB_HEIGHT),
-            self.scaled(x),
-            self.scaled(y),
-            self.scaled(w),
-            self.scaled(h),
+            scaled[0],
+            scaled[1],
+            scaled[2],
+            scaled[3],
+            scaled[4],
+            scaled[5],
             color,
             depth,
             color_update,
@@ -1236,9 +1219,6 @@ impl GxRenderer {
             z_update,
         );
         self.current_encoder = Some(encoder);
-        if did_clear {
-            self.efb_clear_uniform_write_pending = true;
-        }
     }
 
     pub fn save_shader_cache(&self) -> std::io::Result<usize> {
@@ -1454,4 +1434,24 @@ fn prewarm_shader_variants(device: &wgpu::Device, keys: &[ShaderKey]) -> Vec<(Sh
     );
 
     modules
+}
+
+pub(crate) fn stage_buffer_write(
+    belt: &mut wgpu::util::StagingBelt,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::Buffer,
+    offset: u64,
+    bytes: &[u8],
+) {
+    let padded = (bytes.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+    let Some(size) = wgpu::BufferSize::new(padded) else {
+        return;
+    };
+
+    let mut view = belt.write_buffer(encoder, target, offset, size);
+    view.slice(..bytes.len()).copy_from_slice(bytes);
+    let tail = padded as usize - bytes.len();
+    if tail != 0 {
+        view.slice(bytes.len()..).copy_from_slice(&[0; 4][..tail]);
+    }
 }

@@ -20,7 +20,7 @@ pub type FrameReadyCallback = Box<dyn Fn(Instant) + Send + Sync>;
 // Keep only a few GX batches in flight. This used to count individual actions,
 // so leaving it at 4096 after batching would allow thousands of whole frames to
 // accumulate behind the render worker.
-const WORK_QUEUE_LIMIT: usize = 8;
+const WORK_QUEUE_LIMIT: usize = 64;
 
 /// Holds the XFB output texture that the render worker updates and the
 /// windowing thread reads for blitting and screenshots.
@@ -179,10 +179,6 @@ impl RenderWorker {
 
     fn exec_action(&mut self, action: GxAction) {
         self.gx.process_action(&self.device, &self.queue, &action);
-
-        if matches!(&action, GxAction::CopyEfbToTexture { .. }) {
-            let _ = self.gx.submit_pending(&self.queue);
-        }
 
         match action {
             GxAction::PresentXfb { .. } | GxAction::PresentRawXfb { .. } => {

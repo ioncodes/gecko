@@ -136,7 +136,7 @@ impl EfbDepthPackPipelines {
 }
 
 impl GxRenderer {
-    pub(crate) fn upload_buffers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame_uniform_bytes: &[u8]) {
+    pub(crate) fn upload_buffers(&mut self, device: &wgpu::Device, frame_uniform_bytes: &[u8]) {
         let num_draws = self.scratch_draws.len();
         self.ensure_draw_capacity(num_draws);
 
@@ -146,7 +146,8 @@ impl GxRenderer {
             .scratch_draws
             .iter()
             .map(|d| u64::from(d.vertex_count) * u64::from(d.packed_vertex_stride))
-            .sum();
+            .sum::<u64>()
+            .next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
         let frame_used = frame_uniform_bytes.len() as u64;
         let draw_used = self.scratch_uniform_bytes.len() as u64;
         let index_used = (self.scratch_indices.len() * std::mem::size_of::<u32>()) as u64;
@@ -177,8 +178,22 @@ impl GxRenderer {
         }
 
         let layout = self.draw_buffer_layout;
-        queue.write_buffer(&self.draw_buffer, layout.frame_offset, frame_uniform_bytes);
-        queue.write_buffer(&self.draw_buffer, layout.draw_offset, &self.scratch_uniform_bytes);
+        let mut encoder = self.take_or_create_encoder(device);
+        let belt = &mut self.upload_belt;
+        crate::stage_buffer_write(
+            belt,
+            &mut encoder,
+            &self.draw_buffer,
+            layout.frame_offset,
+            frame_uniform_bytes,
+        );
+        crate::stage_buffer_write(
+            belt,
+            &mut encoder,
+            &self.draw_buffer,
+            layout.draw_offset,
+            &self.scratch_uniform_bytes,
+        );
 
         self.scratch_vertex_bytes.resize(vertex_used as usize, 0);
         for draw in &self.scratch_draws {
@@ -192,19 +207,26 @@ impl GxRenderer {
                 cursor += stride;
             }
         }
-        queue.write_buffer(&self.draw_buffer, layout.vertex_offset, &self.scratch_vertex_bytes);
-
-        queue.write_buffer(
+        crate::stage_buffer_write(
+            belt,
+            &mut encoder,
+            &self.draw_buffer,
+            layout.vertex_offset,
+            &self.scratch_vertex_bytes,
+        );
+        crate::stage_buffer_write(
+            belt,
+            &mut encoder,
             &self.draw_buffer,
             layout.index_offset,
             bytemuck::cast_slice(&self.scratch_indices),
         );
+        self.current_encoder = Some(encoder);
     }
 
     pub(crate) fn execute_copy_xfb(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         filter: CopyFilter,
         id: u32,
         src_x: u32,
@@ -242,10 +264,6 @@ impl GxRenderer {
         let scaled_dst_h = self.scaled(dst_h);
 
         let needs_shader_copy = !filter.is_identity() || dst_h != height || (gamma - 1.0).abs() > f32::EPSILON;
-        if needs_shader_copy && self.xfb_copy_uniform_write_pending {
-            let _ = self.submit_pending(queue);
-        }
-
         let uniforms = XfbCopyUniforms {
             gamma,
             ..self.copy_uniforms(
@@ -311,7 +329,13 @@ impl GxRenderer {
         encoder.push_debug_group(&group_label);
         if needs_shader_copy {
             encoder.insert_debug_marker("CopyXfb path: shader copy for filter/scale/gamma");
-            queue.write_buffer(&self.xfb_copy_uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+            crate::stage_buffer_write(
+                &mut self.upload_belt,
+                &mut encoder,
+                &self.xfb_copy_uniform_buffer,
+                0,
+                bytemuck::bytes_of(&uniforms),
+            );
 
             {
                 let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -370,15 +394,11 @@ impl GxRenderer {
         encoder.pop_debug_group();
 
         self.current_encoder = Some(encoder);
-        if needs_shader_copy {
-            self.xfb_copy_uniform_write_pending = true;
-        }
 
         // Region-scoped EFB clear after copy (if requested).
         if clear {
             self.clear_efb_region(
                 device,
-                queue,
                 src_x,
                 src_y,
                 src_w,
@@ -396,7 +416,6 @@ impl GxRenderer {
     fn cache_efb_copy(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         filter: CopyFilter,
         dest_addr: Address,
         src_x: u32,
@@ -422,14 +441,6 @@ impl GxRenderer {
         let scaled_dst_h = self.scaled(dst_h);
         let (tex, view) = self.acquire_efb_copy_target(device, dest_addr, scaled_dst_w, scaled_dst_h, copy_format);
 
-        let write_pending = match source {
-            EfbCopySource::Color { .. } => self.xfb_copy_uniform_write_pending,
-            EfbCopySource::Depth => self.efb_depth_cache_uniform_write_pending,
-        };
-        if write_pending {
-            let _ = self.submit_pending(queue);
-        }
-
         let (mode, force_opaque) = match source {
             EfbCopySource::Color { alpha_supported, .. } if half => (CopySampleMode::Half, !alpha_supported),
             EfbCopySource::Color { alpha_supported, .. } => (CopySampleMode::Direct, !alpha_supported),
@@ -446,11 +457,18 @@ impl GxRenderer {
             )
         };
 
+        let mut encoder = self.take_or_create_encoder(device);
         let uniform_buffer = match source {
             EfbCopySource::Color { .. } => &self.xfb_copy_uniform_buffer,
             EfbCopySource::Depth => &self.efb_depth_cache_uniform_buffer,
         };
-        queue.write_buffer(uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+        crate::stage_buffer_write(
+            &mut self.upload_belt,
+            &mut encoder,
+            uniform_buffer,
+            0,
+            bytemuck::bytes_of(&uniforms),
+        );
 
         let kind = match source {
             EfbCopySource::Color { .. } => "CopyEfbToTexture",
@@ -459,7 +477,6 @@ impl GxRenderer {
         let group_label = format!(
             "{kind} addr={dest_addr:#010x} src=({src_x},{src_y} {width}x{height}) dst={dst_w}x{dst_h} fmt={copy_format:?}"
         );
-        let mut encoder = self.take_or_create_encoder(device);
         encoder.push_debug_group(&group_label);
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -495,10 +512,6 @@ impl GxRenderer {
         }
         encoder.pop_debug_group();
         self.current_encoder = Some(encoder);
-        match source {
-            EfbCopySource::Color { .. } => self.xfb_copy_uniform_write_pending = true,
-            EfbCopySource::Depth => self.efb_depth_cache_uniform_write_pending = true,
-        }
 
         self.efb_copy_cache.insert(
             dest_addr,
@@ -741,7 +754,6 @@ impl GxRenderer {
     pub(crate) fn execute_copy_efb_to_texture(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         filter: CopyFilter,
         dest_addr: Address,
         src_x: u32,
@@ -799,7 +811,6 @@ impl GxRenderer {
         if depth_copy {
             self.execute_depth_writeback(
                 device,
-                queue,
                 filter,
                 dest_addr,
                 src_x,
@@ -826,7 +837,6 @@ impl GxRenderer {
 
             self.cache_efb_copy(
                 device,
-                queue,
                 filter,
                 dest_addr,
                 src_x,
@@ -853,10 +863,6 @@ impl GxRenderer {
 
         let shader_readback = self.efb_scale > 1 || mipmap || !filter.is_identity();
         if shader_readback {
-            if self.efb_color_readback_uniform_write_pending {
-                let _ = self.submit_pending(queue);
-            }
-
             Self::ensure_writeback_target(
                 device,
                 &mut self.efb_color_readback_target,
@@ -879,11 +885,15 @@ impl GxRenderer {
                 mode,
             );
 
-            queue.write_buffer(
+            let mut encoder = self.take_or_create_encoder(device);
+            crate::stage_buffer_write(
+                &mut self.upload_belt,
+                &mut encoder,
                 &self.efb_color_readback_uniform_buffer,
                 0,
                 bytemuck::bytes_of(&uniforms),
             );
+            self.current_encoder = Some(encoder);
         }
 
         let mut encoder = self.take_or_create_encoder(device);
@@ -964,10 +974,6 @@ impl GxRenderer {
         encoder.pop_debug_group();
         self.current_encoder = Some(encoder);
 
-        if shader_readback {
-            self.efb_color_readback_uniform_write_pending = true;
-        }
-
         let swap_bgra = matches!(
             self.surface_format,
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
@@ -988,7 +994,6 @@ impl GxRenderer {
 
         self.cache_efb_copy(
             device,
-            queue,
             filter,
             dest_addr,
             src_x,
@@ -1008,7 +1013,6 @@ impl GxRenderer {
     fn execute_depth_writeback(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         filter: CopyFilter,
         dest_addr: Address,
         src_x: u32,
@@ -1024,13 +1028,8 @@ impl GxRenderer {
         let encode_h = (height / divisor).max(1);
         self.discard_superseded_writebacks(dest_addr, encode_w, encode_h, copy_format_enum, stride);
 
-        let (staging, staging_capacity, bytes_per_row) = self.encode_depth_readback(
-            device,
-            queue,
-            filter,
-            [src_x, src_y, width, height],
-            [encode_w, encode_h],
-        );
+        let (staging, staging_capacity, bytes_per_row) =
+            self.encode_depth_readback(device, filter, [src_x, src_y, width, height], [encode_w, encode_h]);
         let staging_size = bytes_per_row * encode_h as u64;
 
         self.pending_writebacks.push(PendingWriteback {
@@ -1092,7 +1091,6 @@ impl GxRenderer {
     fn encode_depth_readback(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         filter: CopyFilter,
         [src_x, src_y, width, height]: [u32; 4],
         [encode_w, encode_h]: [u32; 2],
@@ -1106,10 +1104,6 @@ impl GxRenderer {
             "efb_depth_writeback_target",
         );
 
-        if self.efb_depth_resolve_uniform_write_pending {
-            let _ = self.submit_pending(queue);
-        }
-
         let uniforms = self.copy_uniforms(
             [src_x, src_y, width, height],
             [encode_w, encode_h],
@@ -1117,14 +1111,18 @@ impl GxRenderer {
             CopySampleMode::Direct,
         );
 
-        queue.write_buffer(&self.efb_depth_resolve_uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
-        self.efb_depth_resolve_uniform_write_pending = true;
-
         let bytes_per_row = align_up(encode_w as u64 * 4, 256);
         let staging_size = bytes_per_row * encode_h as u64;
         let (staging, staging_capacity) = self.acquire_readback_staging(device, staging_size);
 
         let mut encoder = self.take_or_create_encoder(device);
+        crate::stage_buffer_write(
+            &mut self.upload_belt,
+            &mut encoder,
+            &self.efb_depth_resolve_uniform_buffer,
+            0,
+            bytemuck::bytes_of(&uniforms),
+        );
         let (writeback_tex, writeback_view) = self.efb_depth_writeback_target.as_ref().unwrap();
         encoder.push_debug_group(&format!(
             "EfbDepth src=({src_x},{src_y} {width}x{height}) dst={encode_w}x{encode_h}"
@@ -1196,10 +1194,10 @@ impl GxRenderer {
     fn read_efb_depth(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, rect: [u32; 4]) -> Option<Vec<u32>> {
         let [_, _, width, height] = rect;
 
-        self.flush_pending_draws(device, queue);
+        self.flush_pending_draws(device);
 
         let (staging, capacity, stride) =
-            self.encode_depth_readback(device, queue, CopyFilter::IDENTITY, rect, [width, height]);
+            self.encode_depth_readback(device, CopyFilter::IDENTITY, rect, [width, height]);
 
         let submission_index = self.submit_pending(queue);
         let size = stride * height as u64;
