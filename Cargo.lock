@@ -282,6 +282,7 @@ name = "arm64"
 version = "0.1.0"
 dependencies = [
  "dynasmrt",
+ "jit-backend",
  "jit-gir",
  "jit-mir",
  "jit-rt",
@@ -2429,7 +2430,6 @@ name = "gecko"
 version = "0.1.0"
 dependencies = [
  "aes",
- "arm64",
  "backtrace",
  "bytemuck",
  "cbc",
@@ -2449,6 +2449,7 @@ dependencies = [
  "image 0.1.0",
  "jit-gir",
  "jit-rt",
+ "jitastic",
  "libc",
  "memfs",
  "mio",
@@ -2465,7 +2466,6 @@ dependencies = [
  "twox-hash",
  "wasm",
  "windows-sys 0.61.2",
- "x64",
  "zerocopy",
  "zstd",
 ]
@@ -3561,6 +3561,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
+name = "jit-backend"
+version = "0.1.0"
+dependencies = [
+ "jit-gir",
+ "jit-mir",
+ "jit-rt",
+]
+
+[[package]]
 name = "jit-gir"
 version = "0.1.0"
 
@@ -3574,6 +3583,16 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "jitastic"
+version = "0.1.0"
+dependencies = [
+ "arm64",
+ "jit-gir",
+ "jit-rt",
+ "x64",
 ]
 
 [[package]]
@@ -8927,6 +8946,7 @@ name = "x64"
 version = "0.1.0"
 dependencies = [
  "iced-x86",
+ "jit-backend",
  "jit-gir",
  "jit-mir",
  "jit-rt",
