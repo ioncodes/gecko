@@ -72,14 +72,34 @@
             opacity: 0;
             cursor: pointer;
         }
+
+        [x-cloak] {
+            display: none !important;
+        }
+
+        .overlay {
+            position: fixed;
+            z-index: 10;
+        }
+
+        .pause {
+            inset: 0;
+            background: rgb(0 0 0 / 60%);
+        }
+
+        .toast-message {
+            top: 8px;
+            left: 8px;
+            background: rgb(20 20 20 / 70%);
+        }
     </style>
 </head>
 
-<body>
+<body x-data="gecko">
     <!-- shoutout to hazel, vxpm, geo, pdawg, lycoder and everyone else :> -->
 
     <main class="container py-5 min-vh-100 d-flex flex-column justify-content-center" style="max-width: 520px"
-        x-data="gecko" x-show.important="!running">
+        x-show.important="!running">
         <header class="text-center mb-4">
             <h1 class="fw-bold mb-1">Gecko</h1>
             <p class="text-body-secondary mb-0">The GameCube and Wii LLE and HLE emulator!</p>
@@ -228,6 +248,18 @@
                                 <td></td>
                                 <td>Pointer, A, B</td>
                             </tr>
+                            <tr>
+                                <td><kbd>Esc</kbd></td>
+                                <td colspan="2">Pause menu</td>
+                            </tr>
+                            <tr>
+                                <td><kbd>F5</kbd> <kbd>F7</kbd></td>
+                                <td colspan="2">Save state, load state</td>
+                            </tr>
+                            <tr>
+                                <td><kbd>Tab</kbd></td>
+                                <td colspan="2">Toggle uncapped speed</td>
+                            </tr>
                         </tbody>
                     </table>
                 </details>
@@ -243,9 +275,48 @@
         </footer>
     </main>
 
+    <div class="overlay pause d-flex align-items-center justify-content-center p-3" x-show.important="paused" x-cloak>
+        <div class="card w-100" style="max-width: 360px">
+            <div class="card-body vstack gap-2 p-4">
+                <h2 class="h5 fw-bold mb-1">Paused</h2>
+
+                <button type="button" class="btn btn-success" id="resume" @click="setPaused(false)">Resume</button>
+
+                <div class="btn-group" role="group">
+                    <button type="button" class="btn btn-outline-secondary" :disabled="!savestates"
+                        @click="saveState()">Save state</button>
+                    <button type="button" class="btn btn-outline-secondary" :disabled="!savestates || !stateSaved"
+                        @click="loadState()">Load state</button>
+                </div>
+                <div class="btn-group" role="group">
+                    <button type="button" class="btn btn-outline-secondary" :disabled="!savestates"
+                        @click="exportState()">Export</button>
+                    <label class="btn btn-outline-secondary" :class="{ disabled: !savestates }">
+                        Import
+                        <input type="file" class="d-none" accept=".gkst"
+                            @change="importState($event.target.files[0]); $event.target.value = ''">
+                    </label>
+                </div>
+                <div class="form-text mt-0" x-text="stateInfo"></div>
+
+                <button type="button" class="btn btn-outline-secondary" @click="toggleFullscreen()">Fullscreen</button>
+                <button type="button" class="btn btn-outline-danger" @click="quit()">Quit</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="overlay toast-message rounded px-2 py-1 small font-monospace" x-show="toast" x-text="toast"
+        x-transition.opacity.duration.300ms x-cloak></div>
+
     <script type="module">
         import Alpine from 'https://cdn.jsdelivr.net/npm/alpinejs@3.17.5/dist/module.esm.min.js';
-        import init, { FileBuffer, start_emulator } from './pkg/gecko_web.js';
+        import init, {
+            FileBuffer,
+            persistent_files,
+            persistent_files_generation,
+            restore_file,
+            start_emulator,
+        } from './pkg/gecko_web.js';
 
         if (typeof GPUDevice !== 'undefined') {
             const createRenderPipeline = GPUDevice.prototype.createRenderPipeline;
@@ -322,8 +393,11 @@
         const RVZ_MAGIC = 0x52565A01;
         const REQUIRED = { gc: ['ipl'], wii: ['boot0', 'otp', 'nand'] };
         const CHUNK_SIZE = 64 * 1024 * 1024;
+        const SAVE_INTERVAL_MS = 2000;
+        const TOAST_MS = 2000;
 
-        const loaded = { rom: null, files: {} };
+        const loaded = { rom: null, files: {}, emulator: null };
+        let toastTimer = null;
 
         const PANIC_HINTS = {
             'invalid NAND SYSCONF': 'The OTP and NAND come from different consoles. Choose the OTP or keys.bin that was dumped together with this NAND.',
@@ -358,15 +432,19 @@
         };
 
         const database = new Promise((resolve, reject) => {
-            const request = indexedDB.open('gecko', 1);
-            request.onupgradeneeded = () => request.result.createObjectStore('files');
+            const request = indexedDB.open('gecko', 2);
+            request.onupgradeneeded = () => {
+                for (const store of ['files', 'saves', 'states']) {
+                    if (!request.result.objectStoreNames.contains(store)) request.result.createObjectStore(store);
+                }
+            };
             request.onsuccess = () => resolve(request.result);
             request.onerror = () => reject(request.error);
         });
 
-        async function transact(mode, action) {
-            const transaction = (await database).transaction('files', mode);
-            const result = action(transaction.objectStore('files'));
+        async function transact(storeName, mode, action) {
+            const transaction = (await database).transaction(storeName, mode);
+            const result = action(transaction.objectStore(storeName));
 
             await new Promise((resolve, reject) => {
                 transaction.oncomplete = resolve;
@@ -376,12 +454,43 @@
             return result;
         }
 
+        const entries = (storeName) => transact(storeName, 'readonly', (store) => [store.getAllKeys(), store.getAll()])
+            .then(([keys, values]) => keys.result.map((key, index) => [key, values.result[index]]))
+            .catch(() => []);
+
         const rememberedFiles = {
-            put: (key, file) => transact('readwrite', (files) => files.put(file, key)).catch(() => {}),
-            delete: (key) => transact('readwrite', (files) => files.delete(key)).catch(() => {}),
-            entries: () => transact('readonly', (files) => [files.getAllKeys(), files.getAll()])
-                .then(([keys, values]) => keys.result.map((key, index) => [key, values.result[index]]))
-                .catch(() => []),
+            put: (key, file) => transact('files', 'readwrite', (files) => files.put(file, key)).catch(() => {}),
+            delete: (key) => transact('files', 'readwrite', (files) => files.delete(key)).catch(() => {}),
+        };
+
+        const saves = {
+            generation: null,
+
+            async restore() {
+                for (const [path, data] of await entries('saves')) restore_file(path, data);
+                this.generation = persistent_files_generation();
+            },
+
+            persist() {
+                if (panic) return;
+
+                const generation = persistent_files_generation();
+                if (generation === this.generation) return;
+
+                this.generation = generation;
+                const files = persistent_files();
+                return transact('saves', 'readwrite', (store) => {
+                    store.clear();
+                    for (const [path, data] of files) store.put(data, path);
+                }).catch((error) => consoleError('Could not persist saves', error));
+            },
+        };
+
+        const states = {
+            get: (gameId) => transact('states', 'readonly', (store) => store.get(gameId))
+                .then((request) => request.result)
+                .catch(() => undefined),
+            put: (gameId, data) => transact('states', 'readwrite', (store) => store.put({ data: new Blob([data]), date: Date.now() }, gameId)),
         };
 
         async function detectSystem(file) {
@@ -400,6 +509,10 @@
         Alpine.data('gecko', () => ({
             running: false,
             starting: false,
+            paused: false,
+            savestates: false,
+            stateSaved: null,
+            toast: null,
             error: null,
             dragging: false,
             rom: null,
@@ -439,7 +552,7 @@
                     this.$watch(key, (value) => settings.set(key, value));
                 }
 
-                for (const [key, file] of await rememberedFiles.entries()) {
+                for (const [key, file] of await entries('files')) {
                     if (key in loaded.files) continue;
 
                     loaded.files[key] = file;
@@ -558,8 +671,9 @@
                 }
 
                 await ready;
+                await saves.restore();
                 this.running = true;
-                start_emulator(
+                loaded.emulator = start_emulator(
                     loaded.rom ?? undefined,
                     this.rom?.name ?? '',
                     this.dolSystem === 'wii',
@@ -573,6 +687,101 @@
                     this.upscale,
                 );
                 loaded.rom = null;
+
+                this.savestates = loaded.emulator.savestates;
+                this.stateSaved = (await states.get(loaded.emulator.game_id))?.date ?? null;
+
+                setInterval(() => saves.persist(), SAVE_INTERVAL_MS);
+                document.addEventListener('visibilitychange', () => {
+                    if (document.visibilityState === 'hidden') saves.persist();
+                });
+                window.addEventListener('keydown', (event) => this.hotkey(event), { capture: true });
+            },
+
+            hotkey(event) {
+                const action = { Escape: () => this.setPaused(!this.paused), F5: () => this.saveState(), F7: () => this.loadState() }[event.key];
+                if (!action || this.error) return;
+
+                event.preventDefault();
+                event.stopPropagation();
+                if (event.repeat) return;
+                if (event.key !== 'Escape' && !this.savestates) return this.notify('Savestates are not available with Starlet LLE');
+                action();
+            },
+
+            setPaused(paused) {
+                this.paused = paused;
+                loaded.emulator.set_paused(paused);
+
+                if (paused) {
+                    this.$nextTick(() => document.getElementById('resume').focus());
+                } else {
+                    document.querySelector('canvas')?.focus();
+                }
+            },
+
+            get stateInfo() {
+                if (!this.savestates) return 'Savestates are not available with Starlet LLE.';
+                if (!this.stateSaved) return 'No state saved for this game yet.';
+                return `Saved ${new Date(this.stateSaved).toLocaleString()}`;
+            },
+
+            notify(message) {
+                this.toast = message;
+                clearTimeout(toastTimer);
+                toastTimer = setTimeout(() => { this.toast = null; }, TOAST_MS);
+            },
+
+            async saveState() {
+                try {
+                    const data = await loaded.emulator.save_state();
+                    await states.put(loaded.emulator.game_id, data);
+                    this.stateSaved = Date.now();
+                    this.notify('State saved');
+                } catch (error) {
+                    this.notify(`Could not save state: ${error}`);
+                }
+            },
+
+            async loadState(data) {
+                data ??= await (await states.get(loaded.emulator.game_id))?.data.arrayBuffer();
+                if (!data) return this.notify('No state saved for this game');
+
+                try {
+                    await loaded.emulator.load_state(new Uint8Array(data));
+                    this.notify('State loaded');
+                    if (this.paused) this.setPaused(false);
+                } catch (error) {
+                    this.notify(`Could not load state: ${error}`);
+                }
+            },
+
+            async exportState() {
+                try {
+                    const data = await loaded.emulator.save_state();
+                    const link = document.createElement('a');
+                    link.href = URL.createObjectURL(new Blob([data]));
+                    link.download = `${loaded.emulator.game_id}.gkst`;
+                    link.click();
+                    URL.revokeObjectURL(link.href);
+                } catch (error) {
+                    this.notify(`Could not export state: ${error}`);
+                }
+            },
+
+            async importState(file) {
+                if (!file) return;
+                await this.loadState(await file.arrayBuffer());
+            },
+
+            toggleFullscreen() {
+                if (document.fullscreenElement) document.exitFullscreen();
+                else document.documentElement.requestFullscreen();
+            },
+
+            async quit() {
+                await saves.persist();
+                location.reload();
             },
         }));
 

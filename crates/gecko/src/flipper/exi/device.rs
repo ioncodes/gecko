@@ -62,7 +62,7 @@ impl ExiDevice for ExiDummy {
 /// Load a fixed-size backing file into `dst`, leaving `dst` untouched (its
 /// default contents) if the file is missing or the wrong size.
 pub fn load_backing(path: &std::path::Path, dst: &mut [u8], label: &str) {
-    match std::fs::read(path) {
+    match crate::vfs::read(path) {
         Ok(bytes) if bytes.len() == dst.len() => {
             dst.copy_from_slice(&bytes);
             tracing::info!(path = %path.display(), label, "loaded backing file");
@@ -82,10 +82,10 @@ pub fn persist_backing(path: &std::path::Path, data: &[u8], label: &str) {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = crate::vfs::create_dir_all(parent);
     }
 
-    if let Err(error) = std::fs::write(path, data) {
+    if let Err(error) = crate::vfs::write(path, data) {
         tracing::warn!(path = %path.display(), label, %error, "failed to persist backing file");
     }
 }

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 enum Node {
@@ -10,6 +11,11 @@ enum Node {
 }
 
 static NODES: Mutex<BTreeMap<PathBuf, Node>> = Mutex::new(BTreeMap::new());
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
+}
 
 fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -82,6 +88,7 @@ pub fn create_dir(path: impl AsRef<Path>) -> io::Result<()> {
     }
 
     nodes.insert(path, Node::Dir);
+    GENERATION.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
 
@@ -98,6 +105,7 @@ pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
             Some(Node::File(_)) => return Err(ErrorKind::NotADirectory.into()),
             None => {
                 nodes.insert(ancestor.to_path_buf(), Node::Dir);
+                GENERATION.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -126,6 +134,7 @@ pub fn write(path: impl AsRef<Path>, contents: impl Into<Vec<u8>>) -> io::Result
         }
     }
 
+    GENERATION.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
 
@@ -136,6 +145,7 @@ pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
     match nodes.get(&path) {
         Some(Node::File(_)) => {
             nodes.remove(&path);
+            GENERATION.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
         Some(Node::Dir) => Err(ErrorKind::IsADirectory.into()),
@@ -153,6 +163,7 @@ pub fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
         }
         Some(Node::Dir) => {
             nodes.remove(&path);
+            GENERATION.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
         Some(Node::File(_)) => Err(ErrorKind::NotADirectory.into()),
@@ -178,6 +189,7 @@ pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         nodes.insert(to.join(key.strip_prefix(&from).unwrap()), node);
     }
 
+    GENERATION.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
 
@@ -253,6 +265,7 @@ impl OpenOptions {
             None => {
                 let data = Arc::new(Mutex::new(Vec::new()));
                 nodes.insert(path, Node::File(data.clone()));
+                GENERATION.fetch_add(1, Ordering::Relaxed);
                 data
             }
         };
@@ -311,6 +324,7 @@ impl Write for File {
         }
         data[start..end].copy_from_slice(buf);
         self.position = end as u64;
+        GENERATION.fetch_add(1, Ordering::Relaxed);
         Ok(buf.len())
     }
 

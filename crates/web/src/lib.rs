@@ -13,12 +13,12 @@ use gecko::flipper::vi::regs::RefreshRate;
 use gecko::hollywood::starlet::hle::usb;
 use gecko::host::{DrawVertex, GxAction, RenderSink};
 use gecko::sdcard::SdCard;
-use gecko::{ConsoleFiles, GameCube, HostInput, System, SystemId, WII, Wii};
+use gecko::{ConsoleFiles, GC, GameCube, HostInput, System, SystemId, WII, Wii};
 use image::{ChunkedData, Dol};
 use wasm_bindgen::prelude::*;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
 use winit::window::{Window, WindowId};
@@ -30,6 +30,10 @@ mod debug_ui;
 const MAX_LAG_MS: f64 = 100.0;
 const AUDIO_LATENCY_SECONDS: f64 = 0.05;
 const AUDIO_MAX_AHEAD_SECONDS: f64 = 0.2;
+
+const INTERNAL_DIRECTORY: &str = "internal";
+const SRAM_FILE: &str = "internal/sram.bin";
+const MEMCARD_A_FILE: &str = "internal/memcard_a.raw";
 
 const BLIT_SHADER: &str = "
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
@@ -74,6 +78,7 @@ struct ActionMessage {
 struct WebSinkShared {
     messages: Vec<ActionMessage>,
     epoch: u64,
+    reset_efb: bool,
 }
 
 type WebSinkQueue = Arc<Mutex<WebSinkShared>>;
@@ -126,6 +131,10 @@ impl RenderSink for WebSink {
         }
         drop(s);
         &mut self.scratch
+    }
+
+    fn reset_efb(&mut self) {
+        self.shared.lock().unwrap().reset_efb = true;
     }
 }
 
@@ -405,11 +414,15 @@ impl State {
         }
 
         // Drain queued action messages.
-        let messages: Vec<ActionMessage> = {
+        let (messages, reset_efb) = {
             let mut s = action_queue.lock().unwrap();
             s.epoch = s.epoch.wrapping_add(1);
-            std::mem::take(&mut s.messages)
+            (std::mem::take(&mut s.messages), std::mem::take(&mut s.reset_efb))
         };
+        if reset_efb {
+            self.gx_renderer.reset_efb(&self.device, &self.queue);
+        }
+
         // Start the frame with an empty external scratch; each message
         // contributes its vertex delta to it before its action runs, and
         // actions that flush the renderer's scratch truncate the external
@@ -581,6 +594,26 @@ impl State {
 // shared between async wgpu init and the winit event loop
 type SharedState = Rc<RefCell<Option<State>>>;
 
+struct PendingPromise {
+    resolve: js_sys::Function,
+    reject: js_sys::Function,
+}
+
+impl PendingPromise {
+    fn settle(self, result: Result<JsValue, gecko::savestate::StateError>) {
+        let _ = match result {
+            Ok(value) => self.resolve.call1(&JsValue::NULL, &value),
+            Err(err) => self.reject.call1(&JsValue::NULL, &err.to_string().into()),
+        };
+    }
+}
+
+enum Command {
+    SaveState(PendingPromise),
+    LoadState(Vec<u8>, PendingPromise),
+    SetPaused(bool),
+}
+
 struct App<const S: SystemId> {
     emulator: System<S>,
     input: HostInput,
@@ -589,13 +622,14 @@ struct App<const S: SystemId> {
     state: SharedState,
     audio: Option<AudioOutput>,
     efb_scale: u32,
+    paused: bool,
     #[cfg(feature = "debug")]
     debug_state: debug_ui::DebugState,
     #[cfg(feature = "debug")]
     freecam_input_blocked: bool,
 }
 
-impl<const S: SystemId> ApplicationHandler for App<S> {
+impl<const S: SystemId> ApplicationHandler<Command> for App<S> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -739,7 +773,42 @@ impl<const S: SystemId> ApplicationHandler for App<S> {
         }
     }
 
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, command: Command) {
+        match command {
+            Command::SaveState(promise) => {
+                let result = self.emulator.save_state();
+                promise.settle(result.map(|data| js_sys::Uint8Array::from(data.as_slice()).into()));
+            }
+            Command::LoadState(data, promise) => {
+                let result = self.emulator.load_state(&data);
+                self.emulator.apply_host_input(&self.input);
+                promise.settle(result.map(|()| JsValue::UNDEFINED));
+            }
+            Command::SetPaused(paused) => {
+                self.paused = paused;
+
+                if let Some(audio) = &self.audio {
+                    let _ = if paused {
+                        audio.context.suspend()
+                    } else {
+                        audio.context.resume()
+                    };
+                }
+
+                if let Some(state) = self.state.borrow_mut().as_mut() {
+                    state.last_frame_ms = now_ms();
+                    state.lag_ms = 0.0;
+                }
+            }
+        }
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.paused {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+
         let mut state = self.state.borrow_mut();
         let Some(state) = state.as_mut() else {
             return;
@@ -792,6 +861,85 @@ impl FileBuffer {
 }
 
 #[wasm_bindgen]
+pub struct Emulator {
+    proxy: EventLoopProxy<Command>,
+    game_id: String,
+    savestates: bool,
+}
+
+#[wasm_bindgen]
+impl Emulator {
+    #[wasm_bindgen(getter)]
+    pub fn game_id(&self) -> String {
+        self.game_id.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn savestates(&self) -> bool {
+        self.savestates
+    }
+
+    pub fn save_state(&self) -> js_sys::Promise {
+        js_sys::Promise::new(&mut |resolve, reject| {
+            let promise = PendingPromise { resolve, reject };
+            let _ = self.proxy.send_event(Command::SaveState(promise));
+        })
+    }
+
+    pub fn load_state(&self, data: Vec<u8>) -> js_sys::Promise {
+        let mut data = Some(data);
+        js_sys::Promise::new(&mut |resolve, reject| {
+            let data = data.take().unwrap();
+            let promise = PendingPromise { resolve, reject };
+            let _ = self.proxy.send_event(Command::LoadState(data, promise));
+        })
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        let _ = self.proxy.send_event(Command::SetPaused(paused));
+    }
+}
+
+#[wasm_bindgen]
+pub fn restore_file(path: String, data: Vec<u8>) {
+    let path = Path::new(&path);
+    if let Some(parent) = path.parent() {
+        gecko::vfs::create_dir_all(parent).unwrap();
+    }
+
+    gecko::vfs::write(path, data).unwrap();
+}
+
+#[wasm_bindgen]
+pub fn persistent_files_generation() -> f64 {
+    gecko::vfs::generation() as f64
+}
+
+#[wasm_bindgen]
+pub fn persistent_files() -> js_sys::Array {
+    let files = js_sys::Array::new();
+    for directory in [Path::new(INTERNAL_DIRECTORY), gecko::paths::fs_root().as_path()] {
+        collect_files(directory, &files);
+    }
+    files
+}
+
+fn collect_files(directory: &Path, files: &js_sys::Array) {
+    let Ok(entries) = gecko::vfs::read_dir(directory) else {
+        return;
+    };
+
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if gecko::vfs::metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
+            collect_files(&path, files);
+        } else if let Ok(data) = gecko::vfs::read(&path) {
+            let path = JsValue::from(path.to_string_lossy().as_ref());
+            files.push(&js_sys::Array::of2(&path, &js_sys::Uint8Array::from(data.as_slice())));
+        }
+    }
+}
+
+#[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
 pub fn start_emulator(
     rom: Option<FileBuffer>,
@@ -805,58 +953,57 @@ pub fn start_emulator(
     seeprom: Option<Vec<u8>>,
     nand: Option<Vec<u8>>,
     upscale: u32,
-) {
+) -> Emulator {
     console_error_panic_hook::set_once();
 
     let Some(rom) = rom else {
         if boot0.is_some() && otp.is_some() && nand.is_some() {
             let console = console_files(boot0, otp, seeprom, nand);
-            return spawn_app(Wii::boot_system_menu(&console, SdCard::default()), dsp_irom, upscale);
+            let emulator = Wii::boot_system_menu(&console, SdCard::default());
+            return spawn_app(emulator, "SystemMenu".into(), dsp_irom, upscale);
         }
 
         let ipl = ipl.expect("booting without a game requires an IPL or Wii console files");
-        return spawn_app(GameCube::with_ipl(&ipl, false), dsp_irom, upscale);
+        return spawn_app(GameCube::with_ipl(&ipl, false), "ipl".into(), dsp_irom, upscale);
     };
 
     let rom_data = ChunkedData::from_chunks(rom.0);
     let name = filename.to_lowercase();
     if name.ends_with(".bin") || name.ends_with(".ipl") {
-        return spawn_app(GameCube::with_ipl(&rom_data.into_vec(), false), dsp_irom, upscale);
+        let emulator = GameCube::with_ipl(&rom_data.into_vec(), false);
+        return spawn_app(emulator, "ipl".into(), dsp_irom, upscale);
     }
 
     if name.ends_with(".dol") {
-        let dol = Dol::parse(rom_data.into_vec());
+        let data = rom_data.into_vec();
+        let game_id = gecko::jit::cache::dol_cache_id(&data);
+        let dol = Dol::parse(data);
         return match (wii_dol, lle) {
             (true, true) => {
                 let console = console_files(boot0, otp, seeprom, nand);
-                spawn_app(
-                    Wii::with_image_and_starlet_lle(&dol, Some(&console), SdCard::default()),
-                    dsp_irom,
-                    upscale,
-                )
+                let emulator = Wii::with_image_and_starlet_lle(&dol, Some(&console), SdCard::default());
+                spawn_app(emulator, game_id, dsp_irom, upscale)
             }
-            (true, false) => spawn_app(Wii::with_image(&dol), dsp_irom, upscale),
-            (false, _) => spawn_app(GameCube::with_image(&dol), dsp_irom, upscale),
+            (true, false) => spawn_app(Wii::with_image(&dol), game_id, dsp_irom, upscale),
+            (false, _) => spawn_app(GameCube::with_image(&dol), game_id, dsp_irom, upscale),
         };
     }
 
     let dvd = image::load_dvd(rom_data);
+    let game_id = dvd.header().game_id();
     match (dvd.header().is_wii(), lle) {
         (true, true) => {
             let console = console_files(boot0, otp, seeprom, nand);
-            spawn_app(
-                Wii::apploader_hle(dvd).starlet_lle(Some(console)).build(),
-                dsp_irom,
-                upscale,
-            );
+            let emulator = Wii::apploader_hle(dvd).starlet_lle(Some(console)).build();
+            spawn_app(emulator, game_id, dsp_irom, upscale)
         }
-        (true, false) => spawn_app(Wii::apploader_hle(dvd).build(), dsp_irom, upscale),
+        (true, false) => spawn_app(Wii::apploader_hle(dvd).build(), game_id, dsp_irom, upscale),
         (false, true) => {
             let mut emulator = GameCube::with_ipl(&ipl.expect("GameCube LLE requires an IPL"), false);
             emulator.insert_dvd(dvd);
-            spawn_app(emulator, dsp_irom, upscale);
+            spawn_app(emulator, game_id, dsp_irom, upscale)
         }
-        (false, false) => spawn_app(GameCube::with_ipl_hle(dvd), dsp_irom, upscale),
+        (false, false) => spawn_app(GameCube::with_ipl_hle(dvd), game_id, dsp_irom, upscale),
     }
 }
 
@@ -884,9 +1031,19 @@ fn console_files(
     }
 }
 
-fn spawn_app<const S: SystemId>(mut emulator: System<S>, dsp_irom: Option<Vec<u8>>, efb_scale: u32) {
+fn spawn_app<const S: SystemId>(
+    mut emulator: System<S>,
+    game_id: String,
+    dsp_irom: Option<Vec<u8>>,
+    efb_scale: u32,
+) -> Emulator {
     if let Some(irom) = dsp_irom {
         emulator.dsp.load_irom(&irom);
+    }
+
+    if S == GC {
+        emulator.set_sram_path(SRAM_FILE.into());
+        emulator.insert_memory_card(0, Some(MEMCARD_A_FILE.into()), 256);
     }
 
     let input = HostInput::neutral_for(S);
@@ -906,6 +1063,7 @@ fn spawn_app<const S: SystemId>(mut emulator: System<S>, dsp_irom: Option<Vec<u8
     let action_queue: WebSinkQueue = Arc::new(Mutex::new(WebSinkShared {
         messages: Vec::new(),
         epoch: 0,
+        reset_efb: false,
     }));
     emulator.render_sink = Box::new(WebSink {
         shared: action_queue.clone(),
@@ -914,7 +1072,13 @@ fn spawn_app<const S: SystemId>(mut emulator: System<S>, dsp_irom: Option<Vec<u8
         last_epoch: 0,
     });
 
-    let event_loop = EventLoop::new().unwrap();
+    let event_loop = EventLoop::with_user_event().build().unwrap();
+    let handle = Emulator {
+        proxy: event_loop.create_proxy(),
+        game_id,
+        savestates: emulator.supports_savestates(),
+    };
+
     let app = App {
         emulator,
         input,
@@ -923,6 +1087,7 @@ fn spawn_app<const S: SystemId>(mut emulator: System<S>, dsp_irom: Option<Vec<u8
         state: Rc::new(RefCell::new(None)),
         audio,
         efb_scale,
+        paused: false,
         #[cfg(feature = "debug")]
         debug_state: debug_ui::DebugState::default(),
         #[cfg(feature = "debug")]
@@ -930,6 +1095,7 @@ fn spawn_app<const S: SystemId>(mut emulator: System<S>, dsp_irom: Option<Vec<u8
     };
 
     event_loop.spawn_app(app);
+    handle
 }
 
 fn set_bits<T: Copy + BitOrAssign + BitAndAssign + Not<Output = T>>(bits: &mut T, mask: T, on: bool) {

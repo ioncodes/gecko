@@ -3947,6 +3947,7 @@ dependencies = [
  "gecko",
  "getrandom",
  "image 0.1.0",
+ "js-sys",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

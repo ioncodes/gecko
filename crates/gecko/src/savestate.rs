@@ -241,6 +241,10 @@ pub fn unpack(system: SystemId, data: &[u8]) -> Result<Vec<u8>, StateError> {
 }
 
 impl<const SYSTEM: SystemId> System<SYSTEM> {
+    pub fn supports_savestates(&self) -> bool {
+        !self.starlet.is_lle()
+    }
+
     pub fn save_state(&mut self) -> Result<Vec<u8>, StateError> {
         self.flush_deferred_efb_writebacks();
 
@@ -332,6 +336,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         self.render_sink.exec(crate::host::GxAction::InvalidateStateCaches);
         self.render_sink.reset_efb();
+        self.gx.resend_render_state(self.render_sink.as_mut());
         self.audio_sink.set_sample_rate(self.ai.control.aid_sample_rate_hz());
 
         Ok(())
