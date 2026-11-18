@@ -281,7 +281,6 @@ dependencies = [
 name = "arm64"
 version = "0.1.0"
 dependencies = [
- "dynasm",
  "dynasmrt",
  "jit-gir",
  "jit-mir",
