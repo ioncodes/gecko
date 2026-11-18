@@ -24,3 +24,5 @@ internal/
 texturepacks/
 pocs/
 *.pcap
+/crates/web/pkg/
+/crates/web/pkg-dbg/

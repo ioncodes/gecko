@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use crate::mmio::Memory;
-#[cfg(feature = "jit")]
+#[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
 use crate::mmio::fastmem::AddressSpace;
 
 const BANK_A_SIZE: usize = 0x1_0000;
@@ -120,7 +120,7 @@ impl InternalMemory {
         }
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
     pub(super) fn map_fastmem(&self, space: &mut AddressSpace, mapping: Mapping) -> std::io::Result<()> {
         for window in [LOW_WINDOW_BASE, HIGH_WINDOW_BASE] {
             for half in [0, BANK_A_SIZE as u32] {

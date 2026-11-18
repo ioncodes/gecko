@@ -7,6 +7,7 @@ use jit_gir::{CodeDependency, GuestMem};
 use jit_rt::{DataMemory, Direct, Fastmem, MemoryAccess, MemoryAccessCallbacks, PageTable};
 use rustc_hash::FxHashMap;
 
+#[cfg(not(target_family = "wasm"))]
 use crate::mmio::fastmem::RESERVATION_BYTES;
 use crate::mmio::{CODE_LINE_BYTES, FASTMEM_PAGE_SHIFT, Mmio};
 use crate::system::{System, SystemId};
@@ -125,8 +126,14 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
         let (access, memory) = if base == 0 {
             (MemoryAccess::Callbacks, DataMemory::Callbacks(callbacks))
         } else {
+            #[cfg(not(target_family = "wasm"))]
+            let direct = unsafe { Direct::from_raw_parts(base as *mut u8, RESERVATION_BYTES) };
+
+            #[cfg(target_family = "wasm")]
+            let direct = unsafe { Direct::from_raw_parts(ptr::null_mut(), 0) };
+
             let fastmem = Fastmem {
-                direct: unsafe { Direct::from_raw_parts(base as *mut u8, RESERVATION_BYTES) },
+                direct,
                 callbacks,
                 page_table: Some(PageTable {
                     base: mmio.fastmem_lut_ptr as *const usize,
@@ -145,6 +152,11 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
             dispatch_shift: 2,
             arena_capacity: ARENA_CAPACITY,
             fault_patch_threshold: FAULT_PATCH_THRESHOLD,
+            #[cfg(target_family = "wasm")]
+            store_page_table: Some(PageTable {
+                base: base as *const usize,
+                shift: crate::mmio::fastmem::STORE_PAGE_SHIFT,
+            }),
             ..Config::default()
         };
 
@@ -245,6 +257,7 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
         instance.jit.frontend().refresh_gqr_ids(&mut system.gekko);
 
         let mut location = CodeLocation::at(system.gekko.pc);
+        #[cfg(not(target_family = "wasm"))]
         let _active = crate::mmio::fastmem::fault::enter(&instance.jit);
 
         while let Some(missing) = instance

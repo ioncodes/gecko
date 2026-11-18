@@ -5,6 +5,7 @@ members = [
     "crates/disasm",
     "crates/gecko",
     "crates/image",
+    "crates/memfs",
     "crates/tinyapp",
     "crates/app",
     "crates/backend-wgpu",

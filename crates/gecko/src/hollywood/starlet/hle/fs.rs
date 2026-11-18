@@ -2,6 +2,7 @@ pub mod host;
 pub mod nand;
 
 use crate::hollywood::starlet::hle::{DeviceContext, IosDevice};
+use crate::vfs;
 use std::path::{Path, PathBuf};
 
 pub const IOCTL_GET_STATS: u32 = 0x2;
@@ -118,7 +119,7 @@ impl FileSystem {
         }
 
         let host_path = host::nand_to_host(&self.host_root, &path);
-        if !host_path.exists() {
+        if vfs::metadata(&host_path).is_err() {
             return FS_ENOENT;
         }
 
@@ -158,7 +159,7 @@ impl FileSystem {
         };
 
         let host_path = host::nand_to_host(&self.host_root, &path);
-        let metadata = match std::fs::metadata(&host_path) {
+        let metadata = match vfs::metadata(&host_path) {
             Ok(metadata) => metadata,
             Err(err) => {
                 tracing::warn!(
@@ -258,7 +259,7 @@ impl FileSystem {
         };
 
         let host_path = host::nand_to_host(&self.host_root, &path);
-        if let Err(err) = std::fs::metadata(&host_path) {
+        if let Err(err) = vfs::metadata(&host_path) {
             tracing::warn!(
                 %path,
                 host_path = format!("{}", host_path.display()),
@@ -378,8 +379,8 @@ impl FileSystem {
         };
 
         let host_path = host::nand_to_host(&self.host_root, &path);
-        if std::fs::remove_file(&host_path)
-            .or_else(|_| std::fs::remove_dir(&host_path))
+        if vfs::remove_file(&host_path)
+            .or_else(|_| vfs::remove_dir(&host_path))
             .is_ok()
         {
             tracing::debug!(
@@ -420,7 +421,7 @@ impl FileSystem {
         let src_host_path = host::nand_to_host(&self.host_root, &src_path);
         let dst_host_path = host::nand_to_host(&self.host_root, &dst_path);
 
-        if !src_host_path.exists() {
+        if vfs::metadata(&src_host_path).is_err() {
             tracing::warn!(
                 src = %src_path,
                 src_host_path = format!("{}", src_host_path.display()),
@@ -430,7 +431,7 @@ impl FileSystem {
         }
 
         let mut replaced_existing = false;
-        if dst_host_path.exists() {
+        if vfs::metadata(&dst_host_path).is_ok() {
             if self::same_host_path(&src_host_path, &dst_host_path) {
                 tracing::debug!(
                     src = %src_path,
@@ -455,7 +456,7 @@ impl FileSystem {
             replaced_existing = true;
         }
 
-        match std::fs::rename(&src_host_path, &dst_host_path) {
+        match vfs::rename(&src_host_path, &dst_host_path) {
             Ok(()) => {
                 tracing::debug!(
                     src = %src_path,
@@ -493,7 +494,7 @@ impl FileSystem {
         };
 
         let host_path = host::nand_to_host(&self.host_root, &path);
-        match std::fs::create_dir(&host_path) {
+        match vfs::create_dir(&host_path) {
             Ok(()) => {
                 tracing::debug!(
                     %path,
@@ -530,11 +531,7 @@ impl FileSystem {
         };
 
         let host_path = host::nand_to_host(&self.host_root, &path);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&host_path)
-        {
+        match vfs::OpenOptions::new().write(true).create_new(true).open(&host_path) {
             Ok(_) => {
                 tracing::debug!(
                     %path,
@@ -561,7 +558,7 @@ impl FileSystem {
 }
 
 fn read_dir_names(path: &Path) -> std::io::Result<Vec<String>> {
-    let mut entries = std::fs::read_dir(path)?
+    let mut entries = vfs::read_dir(path)?
         .map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
         .collect::<std::io::Result<Vec<_>>>()?;
     entries.sort();
@@ -606,7 +603,7 @@ fn write_attr(ctx: &mut DeviceContext<'_>, out_ptr: u32, path: &str) {
 }
 
 fn path_usage(path: &Path) -> std::io::Result<(u64, u64)> {
-    let metadata = std::fs::metadata(path)?;
+    let metadata = vfs::metadata(path)?;
     let mut used_clusters = if metadata.is_file() {
         file_clusters(metadata.len())
     } else {
@@ -615,7 +612,7 @@ fn path_usage(path: &Path) -> std::io::Result<(u64, u64)> {
     let mut used_inodes = 1u64;
 
     if metadata.is_dir() {
-        for entry in std::fs::read_dir(path)? {
+        for entry in vfs::read_dir(path)? {
             let (child_clusters, child_inodes) = self::path_usage(&entry?.path())?;
             used_clusters = used_clusters.saturating_add(child_clusters);
             used_inodes = used_inodes.saturating_add(child_inodes);
@@ -627,11 +624,11 @@ fn path_usage(path: &Path) -> std::io::Result<(u64, u64)> {
 
 #[inline(always)]
 fn remove_host_path(path: &Path) -> std::io::Result<()> {
-    let metadata = std::fs::metadata(path)?;
+    let metadata = vfs::metadata(path)?;
     if metadata.is_dir() {
-        std::fs::remove_dir(path)
+        vfs::remove_dir(path)
     } else {
-        std::fs::remove_file(path)
+        vfs::remove_file(path)
     }
 }
 
@@ -641,7 +638,7 @@ fn same_host_path(a: &Path, b: &Path) -> bool {
         return true;
     }
 
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+    match (vfs::canonicalize(a), vfs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     }

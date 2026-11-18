@@ -6,7 +6,11 @@ pub(crate) mod instruction_cache;
 pub mod macros;
 pub mod traits;
 
-#[cfg(feature = "jit")]
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+pub(crate) mod fastmem;
+
+#[cfg(all(feature = "jit", target_family = "wasm"))]
+#[path = "mmio/fastmem/wasm.rs"]
 pub(crate) mod fastmem;
 
 #[cfg(feature = "jit")]
@@ -235,7 +239,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         (ram, mem2, lcache, mapping)
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
     pub(crate) fn starlet_fastmem(
         &self,
         map_sram: impl FnOnce(&mut fastmem::AddressSpace) -> std::io::Result<()>,

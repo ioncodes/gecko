@@ -1,3 +1,4 @@
+use crate::vfs;
 use std::path::Path;
 
 const BASE_DIRS: [&str; 9] = [
@@ -14,7 +15,7 @@ const WC24_DIR: &str = "shared2/wc24";
 pub fn ensure_skeleton(root: &Path) {
     for dir in BASE_DIRS {
         let path = root.join(dir);
-        if let Err(err) = std::fs::create_dir_all(&path) {
+        if let Err(err) = vfs::create_dir_all(&path) {
             tracing::warn!(path = %path.display(), %err, "NAND: create dir failed");
         }
     }
@@ -24,7 +25,7 @@ pub fn sync_setting_txt(root: &Path, game_code: [u8; 4]) {
     let path = root.join(SETTING_TXT_PATH);
     let setting = RegionSetting::from_game_code(game_code);
 
-    if let Ok(existing) = std::fs::read(&path) {
+    if let Ok(existing) = vfs::read(&path) {
         match self::decode_area(&existing) {
             Some(area) if area == setting.area => return,
             Some(area) => tracing::info!(
@@ -63,7 +64,7 @@ pub fn ensure_title_dirs(root: &Path, title_id: u64) {
 
     for sub in ["content", "data"] {
         let path = title_dir.join(sub);
-        if let Err(err) = std::fs::create_dir_all(&path) {
+        if let Err(err) = vfs::create_dir_all(&path) {
             tracing::warn!(path = %path.display(), %err, "NAND: create title dir failed");
         }
     }
@@ -74,12 +75,12 @@ pub fn ensure_wc24_files(root: &Path) {
     let cfg = root.join(WC24_CONFIG_PATH);
     let cbk = cfg.with_extension("cbk");
 
-    if !cfg.exists() || !cbk.exists() {
-        let msg = std::fs::read(&cfg)
-            .or_else(|_| std::fs::read(&cbk))
+    if vfs::metadata(&cfg).is_err() || vfs::metadata(&cbk).is_err() {
+        let msg = vfs::read(&cfg)
+            .or_else(|_| vfs::read(&cbk))
             .unwrap_or_else(|_| self::wc24_msg_cfg());
         for path in [&cfg, &cbk] {
-            if !path.exists() {
+            if vfs::metadata(path).is_err() {
                 self::write_new(path, &msg);
             }
         }
@@ -104,7 +105,7 @@ pub fn ensure_wc24_files(root: &Path) {
 
     for (name, build) in files {
         let path = dir.join(name);
-        if !path.exists() {
+        if vfs::metadata(&path).is_err() {
             self::write_new(&path, &build());
         }
     }
@@ -203,13 +204,13 @@ fn wc24_mbx(size: usize) -> Vec<u8> {
 
 pub fn write_new(path: &Path, data: &[u8]) {
     if let Some(parent) = path.parent() {
-        if let Err(err) = std::fs::create_dir_all(parent) {
+        if let Err(err) = vfs::create_dir_all(parent) {
             tracing::warn!(path = %parent.display(), %err, "NAND: create parent failed");
             return;
         }
     }
 
-    match std::fs::write(path, data) {
+    match vfs::write(path, data) {
         Ok(()) => tracing::info!(path = %path.display(), "NAND: generated default"),
         Err(err) => tracing::warn!(path = %path.display(), %err, "NAND: write failed"),
     }

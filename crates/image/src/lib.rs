@@ -1,5 +1,6 @@
 #[cfg(feature = "banner")]
 pub mod banner;
+pub mod chunked;
 pub mod dol;
 pub mod dvd;
 pub mod ipl;
@@ -15,6 +16,7 @@ pub mod idb;
 pub mod loader;
 pub mod symbols;
 
+pub use chunked::ChunkedData;
 pub use dol::Dol;
 pub use iso::Iso;
 #[cfg(feature = "rvz")]
@@ -132,9 +134,10 @@ impl<T: Dvd + ?Sized> Dvd for Box<T> {
     }
 }
 
-pub fn load_dvd(data: Vec<u8>) -> Box<dyn Dvd> {
+pub fn load_dvd(data: impl Into<ChunkedData>) -> Box<dyn Dvd> {
+    let data = data.into();
     let data = if data.starts_with(b"PK\x03\x04") {
-        self::extract_from_zip(data)
+        ChunkedData::from(self::extract_from_zip(data.into_vec()))
     } else {
         data
     };

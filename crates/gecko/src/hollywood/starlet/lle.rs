@@ -20,10 +20,10 @@ use crate::hollywood::starlet::hle::usb::SensorBarPosition;
 use crate::mmio::Mmio;
 use crate::sdcard::SdCard;
 use crate::system::SystemId;
+use crate::vfs::OpenOptions;
 use bus::{Bus, Hardware};
 pub(crate) use regs::EXI_BOOT_SIZE;
 use std::fmt;
-use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 
 const OTP_SIZE: usize = 128;
@@ -114,7 +114,7 @@ impl ConsoleFiles {
 }
 
 fn read(path: &Path) -> Vec<u8> {
-    std::fs::read(path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
+    crate::vfs::read(path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
 }
 
 fn read_exact<const N: usize>(path: &Path) -> [u8; N] {

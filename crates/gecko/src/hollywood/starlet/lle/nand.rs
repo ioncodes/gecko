@@ -4,8 +4,8 @@ use super::bus::Memory;
 use super::regs::{NAND_ADDR0, NAND_ADDR1, NAND_CONFIG, NAND_CTRL, NAND_DATABUF, NAND_ECCBUF, NandCtrl};
 use super::scheduler::{Event, STEPS_PER_MICROSECOND, Scheduler};
 use crate::system::SystemId;
+use crate::vfs::File;
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
 const PAGE_SIZE: usize = 0x800;

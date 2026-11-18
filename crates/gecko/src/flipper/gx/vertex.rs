@@ -4,12 +4,18 @@ use super::regs::{self, *};
 use super::{GraphicsProcessor, draw};
 use crate::host::{DrawSegment, DrawState, DrawVertex, RenderSink};
 use crate::mmio::{Mmio, RamView};
-#[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(
+    feature = "jit",
+    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+))]
 use crate::system::ExecutionMode;
 use crate::system::SystemId;
 use std::io::{Cursor, Read};
 
-#[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(
+    feature = "jit",
+    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+))]
 use super::jit;
 
 #[derive(Clone, Copy)]
@@ -933,7 +939,10 @@ fn dispatch_decode<const SYSTEM: SystemId>(
     gp: &mut GraphicsProcessor,
     mmio: &mut Mmio<SYSTEM>,
     #[cfg_attr(
-        not(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64"))),
+        not(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        )),
         allow(unused_variables)
     )]
     cmd: u8,
@@ -941,7 +950,10 @@ fn dispatch_decode<const SYSTEM: SystemId>(
     vertex_count: usize,
     verts: &mut Vec<DrawVertex>,
 ) {
-    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     if gp.execution_mode == ExecutionMode::Jit {
         let vat_index = (cmd & 0b111) as usize;
         let key = jit::VtxKey::from_cp_regs(&gp.cp_regs, vat_index);

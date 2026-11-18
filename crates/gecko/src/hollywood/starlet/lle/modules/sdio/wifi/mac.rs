@@ -132,6 +132,7 @@ pub(super) struct Mac {
 
 impl Mac {
     pub(super) fn poll_network(&mut self, scheduler: &mut Scheduler) {
+        #[cfg(not(target_family = "wasm"))]
         if self.access_point.associated() && self.listening() && self.receive.idle() {
             for frame in self.access_point.poll_network() {
                 self.queue_receive(&frame);

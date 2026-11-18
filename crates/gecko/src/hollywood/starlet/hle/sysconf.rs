@@ -1,6 +1,7 @@
 use crate::hollywood::starlet::hle::fs::nand;
 use crate::hollywood::starlet::hle::usb::SensorBarPosition;
 use crate::hollywood::starlet::hle::{IPC_EINVAL, IosDevice};
+use crate::vfs;
 use std::path::Path;
 
 const SYSCONF_SIZE: usize = 0x4000;
@@ -43,7 +44,7 @@ impl SysConf {
 
     fn with_blob(host_fs_root: &Path, blob: Vec<u8>) -> Self {
         let path = host_fs_root.join("shared2/sys/SYSCONF");
-        if !path.exists() {
+        if vfs::metadata(&path).is_err() {
             nand::write_new(&path, &blob);
         }
 

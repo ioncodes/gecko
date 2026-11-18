@@ -1,5 +1,5 @@
 use super::device::PacketDevice;
-use super::{Frame, SERVER_ADDRESS, build_udp_packet, hle};
+use super::{DNS_PORT, Frame, SERVER_ADDRESS, UPSTREAM_DNS, build_udp_packet, hle};
 use mio::net::TcpStream;
 use mio::{Events, Interest, Poll, Token};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
@@ -17,18 +17,7 @@ use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant};
 
-const DNS_PORT: u16 = 53;
 const GATEWAY_DNS: SocketAddrV4 = SocketAddrV4::new(SERVER_ADDRESS, DNS_PORT);
-const PUBLIC_DNS: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
-const WIIMMFI_DNS: Ipv4Addr = Ipv4Addr::new(95, 217, 77, 181);
-const UPSTREAM_DNS: SocketAddrV4 = SocketAddrV4::new(
-    if cfg!(feature = "wiimmfi") {
-        WIIMMFI_DNS
-    } else {
-        PUBLIC_DNS
-    },
-    DNS_PORT,
-);
 const MAX_FLOWS: usize = 128;
 const TCP_BUFFER_SIZE: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -70,16 +59,6 @@ impl UdpSession {
             socket,
             last_activity: Instant::now(),
         })
-    }
-}
-
-pub(super) fn host_address() -> io::Result<Ipv4Addr> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-    socket.connect(UPSTREAM_DNS)?;
-
-    match socket.local_addr()? {
-        SocketAddr::V4(address) if !address.ip().is_unspecified() => Ok(*address.ip()),
-        address => Err(io::Error::other(format!("unexpected host address {address}"))),
     }
 }
 

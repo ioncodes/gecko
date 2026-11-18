@@ -5,7 +5,10 @@ pub mod core;
 #[allow(dead_code, unused_variables, non_upper_case_globals, clippy::all)]
 pub mod instruction;
 pub mod interpreter;
-#[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(
+    feature = "jit",
+    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+))]
 pub mod jit;
 pub mod regs;
 mod wait;
@@ -46,7 +49,10 @@ impl<const SYSTEM: SystemId> Lut<SYSTEM> {
 
 use crate::flipper::dsp::instruction::Instruction;
 use crate::mmio::Mmio;
-#[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(
+    feature = "jit",
+    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+))]
 use crate::system::ExecutionMode;
 use crate::system::{System, SystemId};
 
@@ -94,10 +100,16 @@ pub struct Dsp {
 
     pub accelerator: accelerator::Accelerator,
 
-    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     pub jit_remaining: i32,
 
-    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     pub jit_stale: bool,
 
     wait_table: Box<[WaitCondition]>,
@@ -169,9 +181,15 @@ impl Dsp {
             dma_ram_addr_lo: 0,
             accelerator: accelerator::Accelerator::new(),
 
-            #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
             jit_remaining: 0,
-            #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
             jit_stale: true,
             wait_table: vec![WaitCondition::None; 0x10000].into_boxed_slice(),
             scheduler_suspended: false,
@@ -258,7 +276,10 @@ impl Dsp {
             };
         }
 
-        #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
         {
             self.jit_stale = true;
         }
@@ -445,7 +466,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     pub fn execute_dsp_batch(&mut self) {
         #[cfg(feature = "frame-timings")]
         let _timer = crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::DspRun);
-        #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
         if self.execution_mode == ExecutionMode::Jit {
             self.execute_dsp_batch_jit();
             return;
@@ -456,7 +480,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     pub fn drain_dsp_synchronous(&mut self, max_steps: u32) {
         #[cfg(feature = "frame-timings")]
         let _timer = crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::DspRun);
-        #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
         if self.execution_mode == ExecutionMode::Jit {
             self.drain_dsp_synchronous_jit(max_steps);
             return;
@@ -464,7 +491,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         self.drain_dsp_synchronous_interp(max_steps);
     }
 
-    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     fn dsp_jit_step(&mut self, jit: &mut jit::DspJit<SYSTEM>, budget: u64) -> u64 {
         let consumed = jit.run(self, budget.min(i32::MAX as u64) as i32);
 
@@ -474,7 +504,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         consumed
     }
 
-    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     #[cfg_attr(feature = "hotpath", hotpath::measure(label = "dsp_batch"))]
     fn execute_dsp_batch_jit(&mut self) {
         #[cfg(feature = "jit-stats")]
@@ -524,7 +557,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         self::refresh_interrupts(self);
     }
 
-    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     #[cfg_attr(feature = "hotpath", hotpath::measure(label = "dsp_drain"))]
     fn drain_dsp_synchronous_jit(&mut self, max_steps: u32) {
         #[cfg(feature = "jit-stats")]

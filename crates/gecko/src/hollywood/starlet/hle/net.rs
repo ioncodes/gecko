@@ -1,5 +1,6 @@
 use super::fs::nand;
 use super::{DeviceContext, IPC_EINVAL, IosDevice};
+use crate::vfs;
 use std::path::{Path, PathBuf};
 
 const IOCTL_SUSPEND_SCHEDULER: u32 = 0x01;
@@ -34,7 +35,7 @@ impl IosDevice for Wc24 {
                 ctx.mmio.phys_slice_mut(out, 32).fill(0);
             }
             IOCTL_REQUEST_GENERATED_USER_ID => {
-                let Ok(config) = std::fs::read(&self.config) else {
+                let Ok(config) = vfs::read(&self.config) else {
                     return IPC_EINVAL;
                 };
                 if config.len() < 24 {

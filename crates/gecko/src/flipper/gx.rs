@@ -4,7 +4,10 @@ pub mod depth;
 mod diagnostics;
 pub mod draw;
 pub mod fifo;
-#[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(
+    feature = "jit",
+    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+))]
 pub mod jit;
 pub mod math;
 pub mod recorder;
@@ -109,13 +112,25 @@ pub struct GraphicsProcessor {
     pub xfb_fields_since_emit: u32,
     pub xfb_last_emit_gen: u64,
 
-    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     pub jit_vtx: jit::VertexJit,
-    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     pub jit_vtx_arrays: jit::ResolvedArrays,
-    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     pub jit_vtx_arrays_key: Option<jit::VtxKey>,
-    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     pub jit_vtx_arrays_ok: bool,
     #[cfg(feature = "vtx-jit-validate")]
     pub jit_vtx_validator: jit::validate::VertexJitValidator,
@@ -275,13 +290,25 @@ impl GraphicsProcessor {
             xfb_flip_interval: 1,
             xfb_fields_since_emit: 0,
             xfb_last_emit_gen: 0,
-            #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
             jit_vtx: jit::VertexJit::new(),
-            #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
             jit_vtx_arrays: jit::ResolvedArrays::default(),
-            #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
             jit_vtx_arrays_key: None,
-            #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
             jit_vtx_arrays_ok: false,
             #[cfg(feature = "vtx-jit-validate")]
             jit_vtx_validator: jit::validate::VertexJitValidator::new(),
@@ -768,7 +795,10 @@ impl GraphicsProcessor {
         self.skip_filter_entries.clear();
         self.draw_segments_scratch.clear();
         self.texture_hashes.clear();
-        #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
         {
             self.jit_vtx_arrays_key = None;
             self.jit_vtx_arrays_ok = false;

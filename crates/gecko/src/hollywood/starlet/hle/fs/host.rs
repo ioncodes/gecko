@@ -1,5 +1,5 @@
 use crate::hollywood::starlet::hle::{DeviceContext, IPC_EINVAL, IosDevice};
-use std::fs::{File, OpenOptions};
+use crate::vfs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -18,7 +18,7 @@ pub struct HostBackedFile {
 impl HostBackedFile {
     pub fn try_open(host_root: &Path, nand_path: &str, mode: u32) -> Option<Self> {
         let host_path = self::nand_to_host(host_root, nand_path);
-        if !host_path.is_file() {
+        if !vfs::metadata(&host_path).is_ok_and(|metadata| metadata.is_file()) {
             return None;
         }
 

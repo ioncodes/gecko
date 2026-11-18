@@ -3,7 +3,7 @@
 rustflags = [
   "-C", "link-args=-z stack-size=33554432",     # 32 MiB
   "-C", "link-args=--initial-memory=134217728", # 128 MiB
-  "-C", "link-args=--max-memory=536870912",     # 512 MiB
+  "-C", "link-args=--max-memory=4294967296",    # 4 GiB
   "-C", "overflow-checks=false",
   "-C", "target-feature=+bulk-memory",
   "-C", "target-feature=+multivalue",

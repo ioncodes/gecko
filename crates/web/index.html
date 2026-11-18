@@ -1,112 +1,75 @@
 <!DOCTYPE html>
-<html>
+<html lang="en" data-bs-theme="dark">
 
 <head>
     <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Gecko</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js"></script>
     <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
+        [data-bs-theme="dark"] {
+            --bs-body-bg: #0e1012;
+            --bs-tertiary-bg: #1d2125;
+            --bs-border-color: #2a2f34;
         }
 
-        body {
-            background: #111;
-            color: #ccc;
-            font-family: system-ui, sans-serif;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            height: 100vh;
+        .card {
+            --bs-card-bg: #171a1d;
+        }
+
+        body:has(canvas) {
             overflow: hidden;
-        }
-
-        #setup {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            gap: 16px;
-        }
-
-        #setup h2 {
-            margin-bottom: 4px;
-        }
-
-        .file-row {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-
-        .file-row .file-label {
-            width: 100px;
-            text-align: right;
-            color: #aaa;
-            font-size: 14px;
-        }
-
-        .file-picker {
-            position: relative;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            overflow: hidden;
-            flex: 0 0 auto;
-            width: auto;
-            white-space: nowrap;
-            line-height: 1.2;
-            text-align: center;
-        }
-
-        .file-row .name {
-            color: #8f8;
-            font-size: 14px;
-            min-width: 120px;
-        }
-
-        .file-picker,
-        #start {
-            background: #333;
-            color: #ccc;
-            border: 1px solid #555;
-            border-radius: 6px;
-            padding: 6px 12px;
-            cursor: pointer;
-            font-size: 14px;
-        }
-
-        .file-picker:hover,
-        #start:hover {
-            background: #444;
-            border-color: #8f8;
-        }
-
-        #start {
-            margin-top: 8px;
-            padding: 10px 32px;
-            font-size: 16px;
-            align-self: stretch;
-            text-align: center;
-        }
-
-        #start:disabled {
-            opacity: 0.4;
-            cursor: not-allowed;
         }
 
         canvas {
+            position: fixed;
+            inset: 0;
             width: 100vw;
             height: 100vh;
         }
 
-        .file-picker input[type="file"] {
+        .input-group .btn {
+            --bs-btn-border-color: var(--bs-border-color);
+        }
+
+        .btn-group .btn {
+            --bs-btn-border-color: var(--bs-border-color);
+            --bs-btn-active-bg: var(--bs-success);
+            --bs-btn-active-border-color: var(--bs-success);
+            --bs-btn-active-color: #fff;
+        }
+
+        .controls {
+            --bs-table-bg: transparent;
+        }
+
+        .controls th {
+            color: var(--bs-secondary-color);
+            font-weight: 500;
+        }
+
+        kbd {
+            background: var(--bs-tertiary-bg);
+            border: 1px solid var(--bs-border-color);
+            color: var(--bs-body-color);
+        }
+
+        .drop {
+            border-style: dashed !important;
+            cursor: pointer;
+        }
+
+        .drop:hover,
+        .drop.over {
+            border-color: var(--bs-success) !important;
+        }
+
+        .drop input {
             position: absolute;
             inset: 0;
             opacity: 0;
-            width: 100%;
-            height: 100%;
             cursor: pointer;
         }
     </style>
@@ -115,78 +78,509 @@
 <body>
     <!-- shoutout to hazel, vxpm, geo, pdawg, lycoder and everyone else :> -->
 
-    <div id="setup">
-        <div class="file-row">
-            <label class="file-label">IPL / DOL:</label>
-            <label class="file-picker">
-                <span>Choose file</span>
-                <input type="file" id="input-rom" accept=".dol,.bin">
-            </label>
-            <span class="name" id="rom-name">none</span>
+    <main class="container py-5 min-vh-100 d-flex flex-column justify-content-center" style="max-width: 520px"
+        x-data="gecko" x-show.important="!running">
+        <header class="text-center mb-4">
+            <h1 class="fw-bold mb-1">Gecko</h1>
+            <p class="text-body-secondary mb-0">The GameCube and Wii LLE and HLE emulator!</p>
+        </header>
+
+        <div class="alert alert-danger" role="alert" x-show="error">
+            <div class="fw-semibold" x-text="error?.message"></div>
+            <div class="small" x-show="error?.hint" x-text="error?.hint"></div>
+            <div class="small mt-2">Reload the page to try again.</div>
         </div>
 
-        <div class="file-row">
-            <label class="file-label">DSP IROM (optional):</label>
-            <label class="file-picker">
-                <span>Choose file</span>
-                <input type="file" id="input-dsp" accept=".bin">
-            </label>
-            <span class="name" id="dsp-name">Dolphin's DSP ROM</span>
-        </div>
+        <form class="card" @submit.prevent="start" x-show="!error">
+            <div class="card-body vstack gap-3 p-4">
+                <label class="drop position-relative d-block border border-2 rounded-3 p-4 text-center"
+                    :class="{ over: dragging }" @dragover.prevent="dragging = true" @dragleave="dragging = false"
+                    @drop.prevent="dragging = false; selectRom($event.dataTransfer.files[0])">
+                    <input type="file" id="input-rom" accept=".iso,.gcm,.rvz,.zip,.dol,.bin,.ipl"
+                        @change="selectRom($event.target.files[0])">
+                    <strong class="d-block text-break" :class="{ 'text-success': rom?.ready }"
+                        x-text="rom?.name ?? 'Choose a game'"></strong>
+                    <small class="text-body-secondary" id="rom-info" x-text="romInfo"></small>
+                </label>
 
-        <button id="start" disabled>Start</button>
-    </div>
+                <div x-show="dol">
+                    <div class="form-label">DOL system</div>
+                    <div class="btn-group w-100" role="group">
+                        <input type="radio" class="btn-check" name="system" id="system-gc" value="gc" x-model="dolSystem">
+                        <label class="btn btn-outline-secondary" for="system-gc">GameCube</label>
+                        <input type="radio" class="btn-check" name="system" id="system-wii" value="wii" x-model="dolSystem">
+                        <label class="btn btn-outline-secondary" for="system-wii">Wii</label>
+                    </div>
+                </div>
+
+                <div x-show="!fixedMode">
+                    <div class="form-label">Mode</div>
+                    <div class="btn-group w-100" role="group">
+                        <input type="radio" class="btn-check" name="mode" id="mode-hle" value="hle" x-model="mode">
+                        <label class="btn btn-outline-secondary" for="mode-hle">HLE</label>
+                        <input type="radio" class="btn-check" name="mode" id="mode-lle" value="lle" x-model="mode">
+                        <label class="btn btn-outline-secondary" for="mode-lle">LLE</label>
+                    </div>
+                </div>
+
+                <div>
+                    <div class="form-label">Resolution</div>
+                    <div class="btn-group w-100" role="group">
+                        <input type="radio" class="btn-check" name="upscale" id="upscale-1" value="1" x-model.number="upscale">
+                        <label class="btn btn-outline-secondary" for="upscale-1">1x</label>
+                        <input type="radio" class="btn-check" name="upscale" id="upscale-2" value="2" x-model.number="upscale">
+                        <label class="btn btn-outline-secondary" for="upscale-2">2x</label>
+                        <input type="radio" class="btn-check" name="upscale" id="upscale-3" value="3" x-model.number="upscale">
+                        <label class="btn btn-outline-secondary" for="upscale-3">3x</label>
+                        <input type="radio" class="btn-check" name="upscale" id="upscale-4" value="4" x-model.number="upscale">
+                        <label class="btn btn-outline-secondary" for="upscale-4">4x</label>
+                    </div>
+                </div>
+
+                <template x-for="group in firmwareGroups">
+                    <div class="border rounded-3 p-3 vstack gap-2" x-show="showGroup(group)">
+                        <div class="fw-semibold" x-text="group.label"></div>
+                        <template x-for="file in group.files">
+                            <div>
+                                <label class="form-label small text-body-secondary mb-1" :for="`file-${file.key}`"
+                                    x-text="file.label"></label>
+                                <div class="input-group">
+                                    <input type="file" class="form-control" accept=".bin" :id="`file-${file.key}`"
+                                        :data-file="file.key" @change="pick(file.key, $event.target.files[0])">
+                                    <button type="button" class="btn btn-outline-secondary" aria-label="Clear"
+                                        x-show="files[file.key]" @click="forget(file.key)"><i class="bi bi-x-lg"></i></button>
+                                </div>
+                                <div class="form-text" x-show="files[file.key]?.status"
+                                    x-text="files[file.key]?.status"></div>
+                            </div>
+                        </template>
+                    </div>
+                </template>
+
+                <div>
+                    <label class="form-label" for="file-dsp">
+                        DSP IROM (optional)
+                        <a class="link-success text-decoration-none"
+                            href="https://github.com/dolphin-emu/dolphin/tree/master/docs/DSP/free_dsp_rom"
+                            target="_blank" rel="noopener" data-bs-toggle="tooltip"
+                            data-bs-title="Without a file, Gecko uses the free DSP ROM replacement from the Dolphin project (click to open). A dump from your own console is the most accurate choice."><i class="bi bi-info-circle"></i></a>
+                    </label>
+                    <div class="input-group">
+                        <input type="file" class="form-control" accept=".bin" id="file-dsp" data-file="dsp"
+                            @change="pick('dsp', $event.target.files[0])">
+                        <button type="button" class="btn btn-outline-secondary" aria-label="Clear"
+                            x-show="files.dsp" @click="forget('dsp')"><i class="bi bi-x-lg"></i></button>
+                    </div>
+                    <div class="form-text" x-show="files.dsp?.status" x-text="files.dsp?.status"></div>
+                </div>
+
+                <button type="submit" class="btn btn-success w-100" id="start" :disabled="!canStart || starting"
+                    x-text="starting ? 'Loading...' : firmware ? `Start ${firmware}` : 'Start'"></button>
+
+                <details>
+                    <summary class="text-body-secondary">Controls</summary>
+                    <table class="controls table table-sm table-borderless small mt-2 mb-0">
+                        <thead>
+                            <tr>
+                                <th>Key</th>
+                                <th>GameCube</th>
+                                <th>Wii</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td><kbd>Arrows</kbd></td>
+                                <td>Stick</td>
+                                <td>Nunchuk stick</td>
+                            </tr>
+                            <tr>
+                                <td><kbd>X</kbd> <kbd>Z</kbd></td>
+                                <td>A, B</td>
+                                <td>A, B</td>
+                            </tr>
+                            <tr>
+                                <td><kbd>C</kbd> <kbd>V</kbd></td>
+                                <td>X, Y</td>
+                                <td>1, 2</td>
+                            </tr>
+                            <tr>
+                                <td><kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></td>
+                                <td>L, R, Z</td>
+                                <td>C, Z, shake</td>
+                            </tr>
+                            <tr>
+                                <td><kbd>Enter</kbd></td>
+                                <td>Start</td>
+                                <td>Plus</td>
+                            </tr>
+                            <tr>
+                                <td><kbd>Backspace</kbd> <kbd>H</kbd></td>
+                                <td></td>
+                                <td>Minus, Home</td>
+                            </tr>
+                            <tr>
+                                <td><kbd>I</kbd> <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd></td>
+                                <td>D-pad</td>
+                                <td>D-pad</td>
+                            </tr>
+                            <tr>
+                                <td>Mouse</td>
+                                <td></td>
+                                <td>Pointer, A, B</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </details>
+            </div>
+        </form>
+
+        <footer class="text-center mt-4">
+            <a class="link-body-emphasis link-opacity-75 link-opacity-100-hover text-decoration-none"
+                href="https://github.com/ioncodes/gecko" target="_blank" rel="noopener">
+                <i class="bi bi-github"></i>
+                ioncodes/gecko
+            </a>
+        </footer>
+    </main>
 
     <script type="module">
-        import init, { start_emulator } from './pkg/gecko_web.js';
+        import Alpine from 'https://cdn.jsdelivr.net/npm/alpinejs@3.17.5/dist/module.esm.min.js';
+        import init, { FileBuffer, start_emulator } from './pkg/gecko_web.js';
 
-        async function run() {
-            await init();
+        if (typeof GPUDevice !== 'undefined') {
+            const createRenderPipeline = GPUDevice.prototype.createRenderPipeline;
+            const placeholderShaders = new WeakMap();
+            const placeholders = new WeakMap();
 
-            let romData = null;
-            let romName = '';
-            let dspData = null;
+            const placeholder = (device, descriptor) => {
+                const key = JSON.stringify([
+                    descriptor.fragment.targets.map((target) => target?.format),
+                    descriptor.depthStencil?.format,
+                    descriptor.multisample?.count,
+                    descriptor.primitive?.topology,
+                    descriptor.primitive?.stripIndexFormat,
+                ]);
+                const cache = placeholders.get(descriptor.layout) ?? new Map();
+                placeholders.set(descriptor.layout, cache);
 
-            const inputRom = document.getElementById('input-rom');
-            const inputDsp = document.getElementById('input-dsp');
-            const romNameEl = document.getElementById('rom-name');
-            const dspNameEl = document.getElementById('dsp-name');
-            const startBtn = document.getElementById('start');
+                if (!cache.has(key)) {
+                    if (!placeholderShaders.has(device)) {
+                        placeholderShaders.set(device, device.createShaderModule({
+                            code: '@vertex fn vs() -> @builtin(position) vec4f { return vec4f(2.0, 2.0, 2.0, 1.0); }\n@fragment fn fs() {}',
+                        }));
+                    }
 
-            function readFile(file) {
-                return new Promise((resolve) => {
-                    const reader = new FileReader();
-                    reader.onload = () => resolve(new Uint8Array(reader.result));
-                    reader.readAsArrayBuffer(file);
-                });
+                    const module = placeholderShaders.get(device);
+                    const depthStencil = descriptor.depthStencil && {
+                        format: descriptor.depthStencil.format,
+                        depthWriteEnabled: false,
+                        depthCompare: 'always',
+                    };
+                    cache.set(key, createRenderPipeline.call(device, {
+                        label: 'pending_pipeline',
+                        layout: descriptor.layout,
+                        vertex: { module, entryPoint: 'vs' },
+                        fragment: {
+                            module,
+                            entryPoint: 'fs',
+                            targets: descriptor.fragment.targets.map((target) => target && { format: target.format, writeMask: 0 }),
+                        },
+                        primitive: { topology: descriptor.primitive?.topology, stripIndexFormat: descriptor.primitive?.stripIndexFormat },
+                        depthStencil,
+                        multisample: descriptor.multisample,
+                    }));
+                }
+
+                return cache.get(key);
+            };
+
+            GPUDevice.prototype.createRenderPipeline = function (descriptor) {
+                if (!descriptor.label?.startsWith('gx_pipeline') || !descriptor.fragment || descriptor.layout === 'auto') {
+                    return createRenderPipeline.call(this, descriptor);
+                }
+
+                const pending = { pipeline: null, placeholder: placeholder(this, descriptor) };
+                this.createRenderPipelineAsync(descriptor).then(
+                    (pipeline) => { pending.pipeline = pipeline; },
+                    () => { pending.pipeline = createRenderPipeline.call(this, descriptor); },
+                );
+                return pending;
+            };
+
+            for (const encoder of [GPURenderPassEncoder, GPURenderBundleEncoder]) {
+                const setPipeline = encoder.prototype.setPipeline;
+                encoder.prototype.setPipeline = function (pipeline) {
+                    setPipeline.call(this, pipeline.placeholder ? pipeline.pipeline ?? pipeline.placeholder : pipeline);
+                };
             }
-
-            inputRom.addEventListener('change', async (e) => {
-                if (e.target.files.length > 0) {
-                    const file = e.target.files[0];
-                    romData = await readFile(file);
-                    romName = file.name;
-                    romNameEl.textContent = file.name;
-                    startBtn.disabled = false;
-                }
-            });
-
-            inputDsp.addEventListener('change', async (e) => {
-                if (e.target.files.length > 0) {
-                    const file = e.target.files[0];
-                    dspData = await readFile(file);
-                    dspNameEl.textContent = file.name;
-                }
-            });
-
-            startBtn.addEventListener('click', () => {
-                if (!romData) return;
-                document.getElementById('setup').style.display = 'none';
-                start_emulator(romData, romName, dspData ?? undefined);
-            });
         }
 
-        run();
+        const ready = init();
+
+        const WII_MAGIC = 0x5D1C9EA3;
+        const GC_MAGIC = 0xC2339F3D;
+        const RVZ_MAGIC = 0x52565A01;
+        const REQUIRED = { gc: ['ipl'], wii: ['boot0', 'otp', 'nand'] };
+        const CHUNK_SIZE = 64 * 1024 * 1024;
+
+        const loaded = { rom: null, files: {} };
+
+        const PANIC_HINTS = {
+            'invalid NAND SYSCONF': 'The OTP and NAND come from different consoles. Choose the OTP or keys.bin that was dumped together with this NAND.',
+            'NAND has no filesystem superblock': 'This is not a full NAND dump with ECC data (about 528 MiB).',
+        };
+
+        let panic = null;
+        const consoleError = console.error;
+        console.error = (...args) => {
+            const text = args.join(' ');
+            if (text.includes('panicked at')) {
+                const message = text.split('\n\nStack:')[0].split('\n').slice(1).join('\n').trim();
+                panic = { message, hint: PANIC_HINTS[message] };
+            }
+            consoleError(...args);
+        };
+
+        const settings = {
+            get(key) {
+                try {
+                    return localStorage.getItem(`gecko.${key}`);
+                } catch {
+                    return null;
+                }
+            },
+
+            set(key, value) {
+                try {
+                    localStorage.setItem(`gecko.${key}`, value);
+                } catch {}
+            },
+        };
+
+        const database = new Promise((resolve, reject) => {
+            const request = indexedDB.open('gecko', 1);
+            request.onupgradeneeded = () => request.result.createObjectStore('files');
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+
+        async function transact(mode, action) {
+            const transaction = (await database).transaction('files', mode);
+            const result = action(transaction.objectStore('files'));
+
+            await new Promise((resolve, reject) => {
+                transaction.oncomplete = resolve;
+                transaction.onerror = () => reject(transaction.error);
+                transaction.onabort = () => reject(transaction.error);
+            });
+            return result;
+        }
+
+        const rememberedFiles = {
+            put: (key, file) => transact('readwrite', (files) => files.put(file, key)).catch(() => {}),
+            delete: (key) => transact('readwrite', (files) => files.delete(key)).catch(() => {}),
+            entries: () => transact('readonly', (files) => [files.getAllKeys(), files.getAll()])
+                .then(([keys, values]) => keys.result.map((key, index) => [key, values.result[index]]))
+                .catch(() => []),
+        };
+
+        async function detectSystem(file) {
+            const name = file.name.toLowerCase();
+            if (name.endsWith('.dol')) return null;
+            if (name.endsWith('.bin') || name.endsWith('.ipl')) return 'ipl';
+
+            const view = new DataView(await file.slice(0, 0x50).arrayBuffer());
+            if (view.byteLength < 0x50) return null;
+            if (view.getUint32(0) === RVZ_MAGIC) return { 1: 'gc', 2: 'wii' }[view.getUint32(0x48)] ?? null;
+            if (view.getUint32(0x18) === WII_MAGIC) return 'wii';
+            if (view.getUint32(0x1C) === GC_MAGIC) return 'gc';
+            return null;
+        }
+
+        Alpine.data('gecko', () => ({
+            running: false,
+            starting: false,
+            error: null,
+            dragging: false,
+            rom: null,
+            dolSystem: 'gc',
+            mode: 'hle',
+            upscale: 4,
+            files: {},
+            firmwareGroups: [
+                { system: 'gc', label: 'GameCube', files: [{ key: 'ipl', label: 'IPL' }] },
+                {
+                    system: 'wii',
+                    label: 'Wii',
+                    files: [
+                        { key: 'boot0', label: 'boot0' },
+                        { key: 'otp', label: 'OTP or BootMii keys.bin' },
+                        { key: 'seeprom', label: 'SEEPROM (optional)' },
+                        { key: 'nand', label: 'NAND' },
+                    ],
+                },
+            ],
+
+            async init() {
+                const showPanic = () => {
+                    if (!panic) return;
+
+                    document.querySelector('canvas')?.remove();
+                    this.error = panic;
+                    this.running = false;
+                    this.starting = false;
+                };
+                window.addEventListener('error', showPanic);
+                window.addEventListener('unhandledrejection', showPanic);
+
+                for (const key of ['mode', 'upscale', 'dolSystem']) {
+                    const value = settings.get(key);
+                    if (value !== null) this[key] = key === 'upscale' ? Number(value) : value;
+                    this.$watch(key, (value) => settings.set(key, value));
+                }
+
+                for (const [key, file] of await rememberedFiles.entries()) {
+                    if (key in loaded.files) continue;
+
+                    loaded.files[key] = file;
+                    this.files[key] = { name: file.name };
+                    this.$nextTick(() => {
+                        const transfer = new DataTransfer();
+                        transfer.items.add(file);
+                        document.getElementById(`file-${key}`).files = transfer.files;
+                    });
+                }
+            },
+
+            get dol() {
+                return this.rom?.name.toLowerCase().endsWith('.dol') ?? false;
+            },
+
+            get system() {
+                return this.dol ? this.dolSystem : this.rom?.system ?? null;
+            },
+
+            get fixedMode() {
+                return this.system === 'ipl' || (this.dol && this.system === 'gc');
+            },
+
+            get lle() {
+                return this.mode === 'lle' && !this.fixedMode;
+            },
+
+            get firmware() {
+                if (this.rom || !this.lle) return null;
+                if (REQUIRED.wii.every((key) => this.files[key]?.name)) return 'System Menu';
+                return this.files.ipl?.name ? 'IPL' : null;
+            },
+
+            get canStart() {
+                if (this.firmware) return true;
+                if (!this.rom?.ready || !this.system) return false;
+
+                const needed = this.lle ? REQUIRED[this.system] : [];
+                return needed.every((key) => this.files[key]?.name);
+            },
+
+            get romInfo() {
+                if (!this.rom) return 'or drop an ISO, RVZ, ZIP, DOL or IPL here';
+                if (this.rom.status) return this.rom.status;
+
+                const label = { gc: 'GameCube', wii: 'Wii', ipl: 'GameCube IPL' }[this.system];
+                const size = `${(this.rom.size / (1024 * 1024)).toFixed(1)} MiB`;
+                return label ? `${label} - ${size}` : `Unrecognized image - ${size}`;
+            },
+
+            showGroup(group) {
+                const other = { gc: 'wii', wii: 'gc' }[this.system];
+                return this.lle && group.system !== other;
+            },
+
+            async selectRom(file) {
+                if (!file) return;
+
+                loaded.rom?.free();
+                loaded.rom = null;
+                this.rom = { name: file.name, size: file.size, system: null, ready: false, status: 'Loading...' };
+                const rom = this.rom;
+                rom.system = await detectSystem(file);
+                await ready;
+
+                const buffer = new FileBuffer();
+                try {
+                    for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
+                        const chunk = await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
+                        if (this.rom !== rom) throw new Error('replaced');
+                        buffer.push(new Uint8Array(chunk));
+                        rom.status = `Loading... ${Math.floor((offset + chunk.byteLength) * 100 / file.size)}%`;
+                    }
+                } catch (error) {
+                    buffer.free();
+                    if (this.rom === rom) rom.status = `Could not read file (${error.name})`;
+                    return;
+                }
+
+                loaded.rom = buffer;
+                rom.ready = true;
+                rom.status = null;
+            },
+
+            pick(key, file) {
+                if (!file) return this.forget(key);
+
+                loaded.files[key] = file;
+                this.files[key] = { name: file.name };
+                rememberedFiles.put(key, file);
+            },
+
+            forget(key) {
+                document.getElementById(`file-${key}`).value = '';
+                delete loaded.files[key];
+                delete this.files[key];
+                rememberedFiles.delete(key);
+            },
+
+            async start() {
+                if (!this.canStart) return;
+
+                this.starting = true;
+                const bytes = {};
+                for (const [key, file] of Object.entries(loaded.files)) {
+                    try {
+                        bytes[key] = new Uint8Array(await file.arrayBuffer());
+                        if (key === 'otp' && bytes[key].length === 1024) bytes[key] = bytes[key].slice(0x100, 0x180);
+                    } catch (error) {
+                        this.files[key] = { status: `Unreadable (${error.name}), choose it again` };
+                        delete loaded.files[key];
+                        this.starting = false;
+                        return;
+                    }
+                }
+
+                await ready;
+                this.running = true;
+                start_emulator(
+                    loaded.rom ?? undefined,
+                    this.rom?.name ?? '',
+                    this.dolSystem === 'wii',
+                    this.lle,
+                    bytes.dsp,
+                    bytes.ipl,
+                    bytes.boot0,
+                    bytes.otp,
+                    bytes.seeprom,
+                    bytes.nand,
+                    this.upscale,
+                );
+                loaded.rom = null;
+            },
+        }));
+
+        Alpine.start();
+
+        for (const element of document.querySelectorAll('[data-bs-toggle="tooltip"]')) {
+            new bootstrap.Tooltip(element);
+        }
     </script>
 </body>
 

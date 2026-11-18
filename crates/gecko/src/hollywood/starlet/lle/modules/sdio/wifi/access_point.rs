@@ -90,6 +90,7 @@ impl AccessPoint {
         self.network = network::Network::default();
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn poll_network(&mut self) -> Vec<Vec<u8>> {
         self.network
             .poll()

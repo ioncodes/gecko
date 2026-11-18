@@ -1,8 +1,12 @@
+#[cfg(not(target_family = "wasm"))]
 mod device;
+#[cfg(not(target_family = "wasm"))]
 mod forwarder;
+#[cfg(not(target_family = "wasm"))]
 mod hle;
 
 use crate::hollywood::starlet::lle::scheduler::STEPS_PER_MICROSECOND;
+#[cfg(not(target_family = "wasm"))]
 use forwarder::{Flow, Forwarder};
 use smoltcp::phy::ChecksumCapabilities;
 use smoltcp::wire::{
@@ -10,7 +14,8 @@ use smoltcp::wire::{
     DhcpPacket, DhcpRepr, EthernetAddress, EthernetProtocol, IpProtocol, Ipv4Address, Ipv4Packet, Ipv4Repr, UdpPacket,
     UdpRepr,
 };
-use std::net::SocketAddrV4;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 
 pub(super) const POLL_INTERVAL_STEPS: u64 = POLL_INTERVAL_MICROSECONDS * STEPS_PER_MICROSECOND;
 
@@ -22,6 +27,18 @@ const ALTERNATE_ROUTER_HOST: u32 = 254;
 const LEASE_SECONDS: u32 = 0x1337;
 const HOP_LIMIT: u8 = 0x69;
 const POLL_INTERVAL_MICROSECONDS: u64 = 2_000;
+
+const DNS_PORT: u16 = 53;
+const PUBLIC_DNS: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
+const WIIMMFI_DNS: Ipv4Addr = Ipv4Addr::new(95, 217, 77, 181);
+const UPSTREAM_DNS: SocketAddrV4 = SocketAddrV4::new(
+    if cfg!(feature = "wiimmfi") {
+        WIIMMFI_DNS
+    } else {
+        PUBLIC_DNS
+    },
+    DNS_PORT,
+);
 
 const MIN_DHCP_SIZE: usize = 300;
 const DHCP_ROUTER_OPTION: u8 = 3;
@@ -40,7 +57,7 @@ struct Lease {
 
 impl Lease {
     fn detect() -> Self {
-        let client = match forwarder::host_address() {
+        let client = match host_address() {
             Ok(address) => address,
             Err(error) => {
                 tracing::error!(%error, "failed to detect the host LAN address for the Wi-Fi lease");
@@ -65,13 +82,25 @@ impl Lease {
     }
 }
 
+fn host_address() -> io::Result<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    socket.connect(UPSTREAM_DNS)?;
+
+    match socket.local_addr()? {
+        SocketAddr::V4(address) if !address.ip().is_unspecified() => Ok(*address.ip()),
+        address => Err(io::Error::other(format!("unexpected host address {address}"))),
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Network {
     lease: Option<Lease>,
+    #[cfg(not(target_family = "wasm"))]
     forwarder: Option<Forwarder>,
 }
 
 impl Network {
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn poll(&mut self) -> Vec<Frame> {
         self.forwarder.as_mut().map(Forwarder::poll).unwrap_or_default()
     }
@@ -112,9 +141,11 @@ impl Network {
                     return dhcp(udp_packet.payload(), self.lease(), station);
                 }
 
-                let flow = Flow::new(&ip, udp.src_port, udp.dst_port);
-                self.forwarder(station).receive_udp(flow, udp_packet.payload());
+                #[cfg(not(target_family = "wasm"))]
+                self.forwarder(station)
+                    .receive_udp(Flow::new(&ip, udp.src_port, udp.dst_port), udp_packet.payload());
             }
+            #[cfg(not(target_family = "wasm"))]
             IpProtocol::Tcp => self.forwarder(station).receive_tcp(&ip, &packet),
             protocol => tracing::error!(?protocol, "unsupported Wi-Fi IP protocol"),
         }
@@ -126,6 +157,7 @@ impl Network {
         *self.lease.get_or_insert_with(Lease::detect)
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn forwarder(&mut self, station: EthernetAddress) -> &mut Forwarder {
         self.forwarder.get_or_insert_with(|| Forwarder::new(station))
     }

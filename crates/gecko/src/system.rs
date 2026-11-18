@@ -91,10 +91,16 @@ pub struct System<const SYSTEM: SystemId> {
     #[cfg(feature = "hooks")]
     pub hook_filters: HookFilters,
 
-    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     pub jit: Option<Box<crate::gekko::jit::GekkoJit<SYSTEM>>>,
 
-    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     pub dsp_jit: Option<Box<crate::flipper::dsp::jit::DspJit<SYSTEM>>>,
 
     #[cfg(feature = "fps-counter")]
@@ -146,10 +152,16 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             #[cfg(feature = "hooks")]
             hook_filters: HookFilters::default(),
 
-            #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
             jit: None,
 
-            #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
             dsp_jit: None,
 
             #[cfg(feature = "fps-counter")]
@@ -310,13 +322,19 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     }
 
     pub(crate) fn invalidate_code(&mut self) {
-        #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
         match self.jit.as_mut() {
             Some(jit) => jit.flush_with_refcount(&mut self.mmio),
             None => self.mmio.clear_code_refcount(),
         }
 
-        #[cfg(not(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+        #[cfg(not(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        )))]
         self.mmio.clear_code_refcount();
     }
 
@@ -331,7 +349,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let mut vtx_compiled = 0;
         let vtx_skipped = 0;
 
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
         let (ppc_compiled, ppc_skipped) = {
             let ppc_path = crate::jit::cache::ppc_cache_path(game_id);
             if let Ok(blocks) = crate::jit::cache::load_ppc_blocks(&ppc_path) {
@@ -349,10 +367,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 (0, 0)
             }
         };
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")))]
         let (ppc_compiled, ppc_skipped) = (0, 0);
 
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
         if let Ok(blocks) = crate::jit::cache::load_dsp_blocks(&crate::jit::cache::dsp_cache_path(game_id)) {
             tracing::info!(count = blocks.len(), "loaded DSP JIT block cache");
 
@@ -362,7 +380,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             (dsp_compiled, dsp_skipped) = jit.precompile_blocks(&mut self.dsp, &blocks);
         }
 
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
         if let Ok(keys) = crate::jit::cache::load_vtx_keys(&crate::jit::cache::vtx_cache_path(game_id)) {
             tracing::info!(count = keys.len(), "loaded vertex JIT key cache");
             vtx_compiled = self.gx.jit_vtx.precompile_keys(&keys);
@@ -388,7 +406,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         let mut dsp_count = 0;
 
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
         let ppc_count = if let Some(jit) = self.jit.as_ref() {
             let blocks = jit.cached_blocks();
             crate::jit::cache::save_ppc_blocks(&crate::jit::cache::ppc_cache_path(game_id), cached_system, &blocks)?;
@@ -396,23 +414,23 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         } else {
             0
         };
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")))]
         let ppc_count = 0;
 
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
         if let Some(jit) = self.dsp_jit.as_ref() {
             let blocks = jit.cached_blocks(&self.dsp);
             dsp_count = blocks.len();
             crate::jit::cache::save_dsp_blocks(&crate::jit::cache::dsp_cache_path(game_id), cached_system, &blocks)?;
         }
 
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
         let vtx_count = {
             let keys = self.gx.jit_vtx.cached_keys();
             crate::jit::cache::save_vtx_keys(&crate::jit::cache::vtx_cache_path(game_id), cached_system, &keys)?;
             keys.len()
         };
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")))]
         let vtx_count = 0;
 
         Ok((ppc_count, dsp_count, vtx_count))
@@ -634,14 +652,20 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             return;
         }
 
-        #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
         if let Some(jit) = self.jit.as_ref() {
             if let Err(err) = jit.dump_hot_blocks_csv(self.heatmap.top_k, &self.heatmap.ppc_csv_path()) {
                 tracing::warn!(?err, "ppc heatmap dump failed");
             }
         }
 
-        #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
         if let Some(jit) = self.jit.as_mut() {
             let directory = self
                 .heatmap
@@ -662,9 +686,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         use std::io::Write;
         use std::sync::atomic::Ordering;
 
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
         let (calls, cycles) = self.jit.as_ref().map_or((0, 0), |jit| jit.idle_counts());
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")))]
         let (calls, cycles) = (0, 0);
         let avg = if calls > 0 { cycles as f64 / calls as f64 } else { 0.0 };
         let dsp_suspends = crate::flipper::dsp::DSP_SUSPEND_COUNT.load(Ordering::Relaxed);
@@ -704,9 +728,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         };
 
         let event_breakdown = self.event_breakdown_top_n(20);
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
         let faults = self.jit.as_ref().map(|jit| jit.fault_statistics()).unwrap_or_default();
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")))]
         let faults = crate::jit_backend::FaultStatistics::default();
         let ram_callbacks = crate::gekko::jit::engine::RAM_CALLBACKS.load(Ordering::Relaxed);
         let other_callbacks = crate::gekko::jit::engine::OTHER_CALLBACKS.load(Ordering::Relaxed);
@@ -780,7 +804,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     #[inline(always)]
     fn run_until_deadline(&mut self) {
-        #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
         if self.execution_mode == ExecutionMode::Jit {
             self.run_until_deadline_jit();
             return;
@@ -797,7 +824,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
     }
 
-    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     pub(crate) fn request_jit_exit_if_needed(&mut self) {
         let interrupt = self.gekko.msr.external_interrupt_enable()
             && (self.pi.interrupt_pending() || self.gekko.dec.interrupt_pending());
@@ -810,7 +840,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     /// JIT inner loop: runs compiled blocks back-to-back until
     /// `scheduler.cycles >= next_deadline`. Interrupts are checked at block
     /// boundaries.
-    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
     fn run_until_deadline_jit(&mut self) {
         let mut jit = self
