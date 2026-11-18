@@ -32,6 +32,11 @@ impl GameCube {
         tracing::info!("Apploader: {apploader_version}");
 
         let mut emulator = Self::new(IPL_ENTRY);
+        emulator.exi.attach_device(
+            ExiMacronix::CHANNEL,
+            ExiMacronix::DEVICE,
+            Box::new(ExiMacronix::new(crate::ipl::hle_rom())),
+        );
 
         // BATs
         emulator.gekko.spr.dbat0u = 0x8000_1FFF;

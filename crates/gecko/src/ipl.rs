@@ -1,5 +1,18 @@
 pub static IPL_HLE: &[u8] = include_bytes!("../../../submodules/solstice/ipl/hle/ipl/gc_custom_ipl.bin");
 
+static FONT_SHIFT_JIS: &[u8] = include_bytes!("../../../submodules/dolphin/Data/Sys/GC/font_japanese.bin");
+static FONT_WINDOWS_1252: &[u8] = include_bytes!("../../../submodules/dolphin/Data/Sys/GC/font_western.bin");
+
+const FONT_SHIFT_JIS_OFFSET: usize = 0x1A_FF00;
+const FONT_WINDOWS_1252_OFFSET: usize = 0x1F_CF00;
+
+pub fn hle_rom() -> Vec<u8> {
+    let mut rom = vec![0; 0x20_0000];
+    rom[FONT_SHIFT_JIS_OFFSET..][..FONT_SHIFT_JIS.len()].copy_from_slice(FONT_SHIFT_JIS);
+    rom[FONT_WINDOWS_1252_OFFSET..][..FONT_WINDOWS_1252.len()].copy_from_slice(FONT_WINDOWS_1252);
+    rom
+}
+
 #[derive(Clone, Copy)]
 pub struct SkipPatch {
     pub name: &'static str,
