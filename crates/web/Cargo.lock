@@ -1692,6 +1692,9 @@ dependencies = [
 [[package]]
 name = "jit-gir"
 version = "0.1.0"
+dependencies = [
+ "rustc-hash 2.1.2",
+]
 
 [[package]]
 name = "jit-mir"

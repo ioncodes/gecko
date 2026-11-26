@@ -118,6 +118,8 @@ pub(super) const SPECIAL_NAMES: &[(u16, &str)] = &[
 pub(super) struct RuntimeFunctions {
     write_special: HostFunctionId,
     cache: HostFunctionId,
+    pub(super) flush_range: HostFunctionId,
+    pub(super) invalidate_range: HostFunctionId,
     pub(super) refill: HostFunctionId,
     pub(super) store_byte: HostFunctionId,
     pub(super) refresh_gqr_ids: HostFunctionId,
@@ -158,6 +160,22 @@ impl RuntimeFunctions {
                 write_special::<SYSTEM> as extern "C" fn(&mut System<SYSTEM>, u32, u32),
                 Effects::ALL,
             ),
+            flush_range: functions.register(
+                "flush_range",
+                cache_range::<SYSTEM, true> as extern "C" fn(&mut System<SYSTEM>, u32, u32, u32) -> u32,
+                Effects {
+                    reads: SlotSet::from_iter([registers.cycles, registers.deadline]),
+                    ..Effects::NONE
+                },
+            ),
+            invalidate_range: functions.register(
+                "invalidate_range",
+                cache_range::<SYSTEM, false> as extern "C" fn(&mut System<SYSTEM>, u32, u32, u32) -> u32,
+                Effects {
+                    reads: SlotSet::from_iter([registers.cycles, registers.deadline]),
+                    ..Effects::NONE
+                },
+            ),
             cache: functions.register(
                 "cache",
                 cache::<SYSTEM> as extern "C" fn(&mut System<SYSTEM>, u32, u32),
@@ -188,6 +206,28 @@ extern "C" fn write_special<const SYSTEM: SystemId>(system: &mut System<SYSTEM>,
     assert!(needs_system_write(number), "unexpected side effect SPR {number}");
     system.write_spr(number, value);
     system.request_jit_exit_if_needed();
+}
+
+extern "C" fn cache_range<const SYSTEM: SystemId, const FLUSH: bool>(
+    system: &mut System<SYSTEM>,
+    address: u32,
+    remaining: u32,
+    cost: u32,
+) -> u32 {
+    let budget = system.scheduler.next_deadline().saturating_sub(system.scheduler.cycles);
+    let iterations = (remaining as u64).min(budget.div_ceil(cost as u64)) as u32;
+
+    if !FLUSH || iterations == 0 {
+        return iterations;
+    }
+
+    if address & DIRECT_TRANSLATION_MASK != DIRECT_TRANSLATION {
+        return 0;
+    }
+
+    system
+        .mmio
+        .mark_memory_dirty_lines(address & PHYS_MASK & CODE_LINE_MASK, iterations)
 }
 
 extern "C" fn cache<const SYSTEM: SystemId>(system: &mut System<SYSTEM>, address: u32, operation: u32) {

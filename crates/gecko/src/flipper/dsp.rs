@@ -973,8 +973,21 @@ impl Dsp {
     ) -> Result<(), crate::savestate::StateError> {
         self.registers = r.pod()?;
 
-        r.bytes_into(&mut *self.iram)?;
-        r.bytes_into(&mut *self.irom)?;
+        let iram = r.bytes()?;
+        let irom = r.bytes()?;
+
+        if iram.len() != self.iram.len() || irom.len() != self.irom.len() {
+            return Err(crate::savestate::StateError::Corrupt(
+                "DSP instruction memory size mismatch",
+            ));
+        }
+
+        if iram != &self.iram[..] || irom != &self.irom[..] {
+            self.iram.copy_from_slice(iram);
+            self.irom.copy_from_slice(irom);
+            self.rebuild_wait_table();
+        }
+
         r.bytes_into(&mut *self.dram)?;
         r.bytes_into(&mut *self.coef)?;
         r.bytes_into(&mut *self.ifx)?;
@@ -1005,8 +1018,6 @@ impl Dsp {
 
         self.accelerator = r.pod()?;
         self.scheduler_suspended = r.bool()?;
-
-        self.rebuild_wait_table();
 
         Ok(())
     }

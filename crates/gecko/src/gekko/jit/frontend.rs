@@ -575,7 +575,37 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
 
                 next = fall;
             }
-            idle::IdleClass::None => {}
+            idle::IdleClass::CacheRangeLoop { gpr, flush } if self.cache_ready.is_none() => {
+                let count = builder.get_state(self.registers.count);
+                let address = builder.get_state(self.registers.general[gpr as usize]);
+                let cost = builder.iconst(Type::I32, self.block.cycles());
+                let range = if flush {
+                    self.runtime.flush_range
+                } else {
+                    self.runtime.invalidate_range
+                };
+                let skipped = builder.call(range, &[address, count, cost]).unwrap();
+                let left = builder.isub(count, skipped);
+                builder.set_state(self.registers.count, left);
+
+                let stride = builder.iconst(Type::I32, crate::mmio::CODE_LINE_BYTES as u64);
+                let bytes = builder.imul(skipped, stride);
+                let address = builder.iadd(address, bytes);
+                builder.set_state(self.registers.general[gpr as usize], address);
+
+                let skipped = builder.zext(Type::I64, skipped);
+                let cost = builder.iconst(Type::I64, self.block.cycles());
+                let elapsed = builder.imul(skipped, cost);
+                let cycles = builder.get_state(self.registers.cycles);
+                let cycles = builder.iadd(cycles, elapsed);
+                builder.set_state(self.registers.cycles, cycles);
+
+                let zero = builder.iconst(Type::I32, 0);
+                let repeat = builder.icmp(Condition::Ne, left, zero);
+                builder.branch(repeat, CodeLocation::at(self.block.start_pc), fallthrough);
+                return;
+            }
+            idle::IdleClass::CacheRangeLoop { .. } | idle::IdleClass::None => {}
         }
 
         if static_target.is_none() {

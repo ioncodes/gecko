@@ -6,6 +6,7 @@ pub enum IdleClass {
     BranchToSelf,
     PollingLoop,
     PointerIterLoop { gpr: u8, stride: i32 },
+    CacheRangeLoop { gpr: u8, flush: bool },
 }
 
 pub fn classify(spec: &BlockSpec) -> IdleClass {
@@ -32,10 +33,6 @@ fn classify_pointer_iter_loop(spec: &BlockSpec) -> Option<IdleClass> {
     let i0 = crate::gekko::instruction::Instruction(spec.instrs[0]);
     let i1 = crate::gekko::instruction::Instruction(spec.instrs[1]);
     let i2 = crate::gekko::instruction::Instruction(spec.instrs[2]);
-
-    if !self::is_cache_op_no_side_effect(i0) {
-        return None;
-    }
 
     if i1.primary_opcode() != 14 {
         return None;
@@ -73,7 +70,19 @@ fn classify_pointer_iter_loop(spec: &BlockSpec) -> Option<IdleClass> {
         return None;
     }
 
-    Some(IdleClass::PointerIterLoop {
+    use crate::gekko::instruction::opcode;
+    if matches!(i0.opcode(), opcode::DCBI | opcode::DCBF | opcode::DCBST)
+        && stride == crate::mmio::CODE_LINE_BYTES as i32
+        && i0.ra() == 0
+        && i0.rb() == addi_ra
+    {
+        return Some(IdleClass::CacheRangeLoop {
+            gpr: addi_ra,
+            flush: i0.opcode() != opcode::DCBI,
+        });
+    }
+
+    self::is_cache_op_no_side_effect(i0).then_some(IdleClass::PointerIterLoop {
         gpr: addi_ra,
         stride: stride as i32,
     })

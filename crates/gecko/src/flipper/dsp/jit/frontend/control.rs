@@ -86,7 +86,8 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         };
 
         if operation == opcode::HALT {
-            let next = self.loop_tail(builder, next);
+            let at_end = self.at_loop_end(builder, next);
+            let next = self.loop_tail(builder, next, at_end);
             builder.set_state(self.registers.pc, next);
             builder.exit();
             return;
@@ -95,16 +96,18 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         self.dispatch(builder, next, &targets);
     }
 
-    fn loop_tail(&self, builder: &mut FunctionBuilder, next: Value) -> Value {
+    fn at_loop_end(&self, builder: &mut FunctionBuilder, next: Value) -> Value {
         let zero = builder.iconst(Type::I32, 0);
-        let one = builder.iconst(Type::I32, 1);
-
         let depth = builder.get_state(self.registers.stack_pointers[LOOP_ADDRESS_STACK]);
         let active = builder.icmp(Condition::Ne, depth, zero);
         let end = self.stack_top(builder, LOOP_ADDRESS_STACK);
         let reached = builder.icmp(Condition::Eq, next, end);
-        let at_end = builder.band(active, reached);
+        builder.band(active, reached)
+    }
 
+    fn loop_tail(&self, builder: &mut FunctionBuilder, next: Value, at_end: Value) -> Value {
+        let zero = builder.iconst(Type::I32, 0);
+        let one = builder.iconst(Type::I32, 1);
         let counter_pointer = builder.get_state(self.registers.stack_pointers[LOOP_COUNTER_STACK]);
         let counter_address = self.stack_address(builder, LOOP_COUNTER_STACK, counter_pointer);
         let counter = builder.load_host(Type::I32, 2, counter_address);
@@ -130,7 +133,16 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
     }
 
     pub(super) fn dispatch(&mut self, builder: &mut FunctionBuilder, next: Value, targets: &[u16]) {
-        let next = self.loop_tail(builder, next);
+        let at_end = self.at_loop_end(builder, next);
+
+        if self.exit_request.is_none()
+            && let Some(target) = builder.const_value(next)
+        {
+            let ordinary = builder.not(at_end);
+            builder.jump_if(ordinary, target);
+        }
+
+        let next = self.loop_tail(builder, next, at_end);
 
         if let Some(request) = self.exit_request.take() {
             builder.set_state(self.registers.pc, next);

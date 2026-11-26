@@ -648,6 +648,34 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     }
 
     #[cfg(feature = "jit")]
+    pub(crate) fn mark_memory_dirty_lines(&mut self, phys: u32, lines: u32) -> u32 {
+        let end = match phys {
+            RAM_BASE..=RAM_END => RAM_END,
+            MEM2_BASE..=MEM2_END if SYSTEM == WII => MEM2_END,
+            _ => return 0,
+        };
+
+        let lines = lines.min((end - phys) / CODE_LINE_BYTES + 1);
+        let page_bytes = MEMORY_DIRTY_PAGE_BYTES as u32;
+        let mut line = phys;
+        let mut left = lines;
+
+        while left != 0 {
+            let page = Self::memory_dirty_page_index(line).expect("dirty line within its bank");
+            let page_lines = left.min((page_bytes - line % page_bytes) / CODE_LINE_BYTES);
+            let (generation, wrapped) = self.memory_write_generation.overflowing_add(page_lines as u64);
+
+            self.memory_write_generation = generation + wrapped as u64;
+            self.memory_page_generations[page] = self.memory_write_generation;
+
+            line += page_lines * CODE_LINE_BYTES;
+            left -= page_lines;
+        }
+
+        lines
+    }
+
+    #[cfg(feature = "jit")]
     #[inline(always)]
     pub fn queue_icbi_for_range(&mut self, phys: u32, len: u32) {
         self.mark_memory_dirty_range(phys, len);

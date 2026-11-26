@@ -7,6 +7,8 @@ use jit_gir::{CodeDependency, GuestMem};
 use jit_rt::{DataMemory, Direct, Fastmem, MemoryAccess, MemoryAccessCallbacks, PageTable};
 use rustc_hash::FxHashMap;
 
+#[cfg(not(feature = "hooks"))]
+use crate::mmio::constants::{GX_FIFO_BASE, GX_FIFO_END, UNCACHED_ALIAS};
 #[cfg(not(target_family = "wasm"))]
 use crate::mmio::fastmem::RESERVATION_BYTES;
 use crate::mmio::{CODE_LINE_BYTES, FASTMEM_PAGE_SHIFT, Mmio};
@@ -66,6 +68,18 @@ unsafe extern "C" fn write<const SYSTEM: SystemId>(context: *mut u8, address: u6
 
     #[cfg(feature = "jit-stats")]
     count_callback(address);
+
+    #[cfg(not(feature = "hooks"))]
+    if (UNCACHED_ALIAS | GX_FIFO_BASE..=UNCACHED_ALIAS | GX_FIFO_END).contains(&address) && size <= 4 {
+        match size {
+            1 => crate::flipper::cp::gather_pipe_write_u8(system, value as u8),
+            2 => crate::flipper::cp::gather_pipe_write_u16(system, value as u16),
+            _ => crate::flipper::cp::gather_pipe_write_u32(system, value as u32),
+        }
+
+        system.request_jit_exit_if_needed();
+        return;
+    }
 
     match size {
         1 => system.write_u8(address, value as u8),
