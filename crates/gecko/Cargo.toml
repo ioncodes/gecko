@@ -70,8 +70,8 @@ serde_json = "1.0.149"
 pcap-file = { version = "2.0.0", optional = true }
 ieee80211 = { version = "0.5.9", default-features = false }
 smoltcp = { version = "0.13.1", default-features = false, features = ["std", "medium-ethernet", "medium-ip", "proto-ipv4", "proto-dhcpv4", "proto-dns", "socket-udp", "socket-tcp"] }
-jit-gir = { path = "../../../jitastic/crates/jit-gir", optional = true }
-jit-rt = { path = "../../../jitastic/crates/jit-rt", optional = true }
+jit-gir = { git = "https://github.com/ioncodes/jitastic", rev = "54aeba4f750c99132d5864c9c87af541b93f410a", optional = true }
+jit-rt = { git = "https://github.com/ioncodes/jitastic", rev = "54aeba4f750c99132d5864c9c87af541b93f410a", optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 mio = { version = "1.1.0", default-features = false, features = ["os-poll", "net"] }
@@ -93,7 +93,7 @@ windows-sys = { version = "0.61.2", features = [
 ], optional = true }
 
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
-jitastic = { path = "../../../jitastic/crates/jitastic", optional = true, features = ["disasm"] }
+jitastic = { git = "https://github.com/ioncodes/jitastic", rev = "54aeba4f750c99132d5864c9c87af541b93f410a", optional = true, features = ["disasm"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm = { path = "../../../jitastic/crates/backends/wasm", optional = true, features = ["disasm"] }
+wasm = { git = "https://github.com/ioncodes/jitastic", rev = "54aeba4f750c99132d5864c9c87af541b93f410a", optional = true, features = ["disasm"] }

@@ -280,6 +280,7 @@ dependencies = [
 [[package]]
 name = "arm64"
 version = "0.1.0"
+source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
 dependencies = [
  "dynasmrt",
  "jit-backend",
@@ -3563,6 +3564,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 [[package]]
 name = "jit-backend"
 version = "0.1.0"
+source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
 dependencies = [
  "jit-gir",
  "jit-mir",
@@ -3572,6 +3574,7 @@ dependencies = [
 [[package]]
 name = "jit-gir"
 version = "0.1.0"
+source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
 dependencies = [
  "rustc-hash 2.1.2",
 ]
@@ -3579,10 +3582,12 @@ dependencies = [
 [[package]]
 name = "jit-mir"
 version = "0.1.0"
+source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
 
 [[package]]
 name = "jit-rt"
 version = "0.1.0"
+source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -3591,6 +3596,7 @@ dependencies = [
 [[package]]
 name = "jitastic"
 version = "0.1.0"
+source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
 dependencies = [
  "arm64",
  "jit-gir",
@@ -7705,6 +7711,7 @@ dependencies = [
 [[package]]
 name = "wasm"
 version = "0.1.0"
+source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
 dependencies = [
  "jit-gir",
  "jit-rt",
@@ -8947,6 +8954,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 [[package]]
 name = "x64"
 version = "0.1.0"
+source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
 dependencies = [
  "iced-x86",
  "jit-backend",
