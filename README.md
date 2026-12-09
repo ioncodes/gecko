@@ -28,8 +28,7 @@ Gecko is developed with homebrew development and reverse engineering in mind, bu
 
 - Cross-platform: Windows, Linux and macOS
   - x86 and ARM supported on each platform
-  - More platforms supported if compiling yourself
-- Cranelift based JITs
+- [A custom low latency JIT](https://github.com/ioncodes/jitastic)
   - PowerPC, DSP, vertex decoder
 - Upscaling 1x - 4x
 - Texture packs
@@ -49,7 +48,6 @@ Gecko is developed with homebrew development and reverse engineering in mind, bu
   - Compatible with Dolphin
 - GameCube memory cards
 - Savestates
-- Frame pacing
 - Modular audio backend, defaults to `cpal`
   - Supports mixing audio sinks
   - Supports dumping to .wav files
@@ -470,7 +468,7 @@ Use `--features scripting/hooks-mut-traps` for re-registerable scripted hooks.
 
 | Flag                  | Default | Description                                                                                                            |
 | --------------------- | :-----: | ---------------------------------------------------------------------------------------------------------------------- |
-| `jit`                 |   on    | Cranelift-backed JIT for Gekko, DSP, and GX vertex decode. Without it the core falls back to interpreters.             |
+| `jit`                 |   on    | jitastic JIT for Gekko, Starlet, DSP and GX vertex decode. Without it the core falls back to interpreters.             |
 | `hooks`               |   off   | Memory/instruction trap hook surface used by `scripting`, the `debugger`, and tooling like `dsptestrunner`.            |
 | `hooks-mut-traps`     |   off   | Implies `hooks`: allows hooks to mutate trap state.                                                                    |
 | `audio-wav-dump`      |   off   | Compiles the `hound`-backed `.wav` audio sink.                                                                         |
