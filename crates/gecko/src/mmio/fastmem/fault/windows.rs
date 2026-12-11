@@ -4,11 +4,11 @@ use windows_sys::Win32::Foundation::EXCEPTION_ACCESS_VIOLATION;
 use windows_sys::Win32::System::Diagnostics::Debug::*;
 use windows_sys::Win32::System::SystemServices::EXCEPTION_EXECUTE_FAULT;
 
-#[cfg(target_arch = "aarch64")]
-use super::ARM64_SP;
-
 const CALL_FIRST: u32 = 1;
 const ACCESS_VIOLATION_PARAMETERS: u32 = 2;
+
+#[cfg(target_arch = "aarch64")]
+const ARM64_SP: usize = 31;
 
 pub(super) fn install() -> bool {
     static INSTALLED: OnceLock<bool> = OnceLock::new();
@@ -59,7 +59,7 @@ unsafe extern "system" fn handler(exception: *mut EXCEPTION_POINTERS) -> i32 {
     #[cfg(target_arch = "aarch64")]
     {
         context.Pc = registers.pc;
-        context.Anonymous.X.copy_from_slice(&registers.gpr[..ARM64_SP]);
+        unsafe { context.Anonymous.X.copy_from_slice(&registers.gpr[..ARM64_SP]) };
         context.Sp = registers.gpr[ARM64_SP];
     }
 
