@@ -1,5 +1,6 @@
 use gecko::HostInput;
 use gecko::flipper::gx::recorder::FifoRecorder;
+use gecko::pacing::FramePacer;
 use gecko::system::{System, SystemId};
 use spin_sleep::SpinSleeper;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,7 @@ pub fn emu_thread<const SYSTEM: SystemId>(
 ) {
     let sleeper = SpinSleeper::default();
     let throttle_step = Duration::from_micros(5);
+    let mut pacer = FramePacer::default();
 
     while !start_gate.load(Ordering::Acquire) {
         if shutdown.load(Ordering::Relaxed) {
@@ -48,23 +50,44 @@ pub fn emu_thread<const SYSTEM: SystemId>(
         }
 
         emulator.sample_host_input();
+        let start_cycles = emulator.scheduler.cycles;
         emulator.run_until_vsync();
 
+        if throttle {
+            sleeper.sleep(pacer.frame_delay(&emulator, start_cycles));
+        } else {
+            pacer.reset();
+        }
+
         if savestate_requests.save.swap(false, Ordering::Relaxed) {
-            match emulator.save_state_to_file(&savestate_path) {
-                Ok(()) => tracing::info!(path = %savestate_path.display(), "savestate saved"),
-                Err(err) => tracing::error!(%err, "savestate save failed"),
-            }
+            let message = match emulator.save_state_to_file(&savestate_path) {
+                Ok(()) => {
+                    tracing::info!(path = %savestate_path.display(), "savestate saved");
+                    format!("State saved to {}", savestate_path.display())
+                }
+                Err(err) => {
+                    tracing::error!(%err, "savestate save failed");
+                    format!("Save failed: {err}")
+                }
+            };
+
+            *savestate_requests.status.lock().unwrap() = Some(message);
         }
 
         if savestate_requests.load.swap(false, Ordering::Relaxed) {
-            match emulator.load_state_from_file(&savestate_path) {
+            let message = match emulator.load_state_from_file(&savestate_path) {
                 Ok(()) => {
                     emulator.sample_host_input();
                     tracing::info!(path = %savestate_path.display(), "savestate loaded");
+                    format!("State loaded from {}", savestate_path.display())
                 }
-                Err(err) => tracing::error!(%err, "savestate load failed"),
-            }
+                Err(err) => {
+                    tracing::error!(%err, "savestate load failed");
+                    format!("Load failed: {err}")
+                }
+            };
+
+            *savestate_requests.status.lock().unwrap() = Some(message);
         }
     }
 

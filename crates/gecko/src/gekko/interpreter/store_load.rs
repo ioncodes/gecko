@@ -1,66 +1,65 @@
 use crate::gekko::condition::ConditionField;
-use crate::gekko::instruction::Instruction;
-use crate::gekko::lut::*;
+use crate::gekko::instruction::{Instruction, opcode};
 use crate::system::{System, SystemId};
 
 #[inline(always)]
-pub fn store_load<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn store_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
     match OP {
-        OP_STW | OP_STWU => {
+        opcode::STW | opcode::STWU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
             ctx.write_u32(addr, ctx.gekko.read_gpr(instr.rs()));
-            if OP == OP_STWU {
+            if OP == opcode::STWU {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_STH | OP_STHU => {
+        opcode::STH | opcode::STHU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
-            ctx.write_u16(addr, ctx.gekko.read_gpr(instr.rs()) as u16);
-            if OP == OP_STHU {
+            ctx.store_halfword(addr, ctx.gekko.read_gpr(instr.rs()));
+            if OP == opcode::STHU {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_STB | OP_STBU => {
+        opcode::STB | opcode::STBU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
-            ctx.write_u8(addr, ctx.gekko.read_gpr(instr.rs()) as u8);
-            if OP == OP_STBU {
+            ctx.store_byte(addr, ctx.gekko.read_gpr(instr.rs()));
+            if OP == opcode::STBU {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_LWZ | OP_LWZU => {
+        opcode::LWZ | opcode::LWZU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
             let val = ctx.read_u32(addr);
             ctx.gekko.write_gpr(instr.rd(), val);
-            if OP == OP_LWZU {
+            if OP == opcode::LWZU {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_LBZ | OP_LBZU => {
+        opcode::LBZ | opcode::LBZU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
             let val = ctx.read_u8(addr) as u32;
             ctx.gekko.write_gpr(instr.rd(), val);
-            if OP == OP_LBZU {
+            if OP == opcode::LBZU {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_LHZ | OP_LHZU => {
+        opcode::LHZ | opcode::LHZU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
             let val = ctx.read_u16(addr) as u32;
             ctx.gekko.write_gpr(instr.rd(), val);
-            if OP == OP_LHZU {
+            if OP == opcode::LHZU {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_LHA | OP_LHAU => {
+        opcode::LHA | opcode::LHAU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
             let val = ctx.read_u16(addr) as i16 as i32 as u32;
             ctx.gekko.write_gpr(instr.rd(), val);
-            if OP == OP_LHAU {
+            if OP == opcode::LHAU {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_LMW => {
+        opcode::LMW => {
             let mut addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
             for r in instr.rd()..32 {
                 let val = ctx.read_u32(addr);
@@ -68,7 +67,7 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM
                 addr = addr.wrapping_add(4);
             }
         }
-        OP_STMW => {
+        opcode::STMW => {
             let mut addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
             for r in instr.rs()..32 {
                 let val = ctx.gekko.read_gpr(r);
@@ -76,81 +75,81 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM
                 addr = addr.wrapping_add(4);
             }
         }
-        OP_LWZX | OP_LWZUX => {
+        opcode::LWZX | opcode::LWZUX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
             let val = ctx.read_u32(addr);
             ctx.gekko.write_gpr(instr.rd(), val);
-            if OP == OP_LWZUX {
+            if OP == opcode::LWZUX {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_LBZX | OP_LBZUX => {
+        opcode::LBZX | opcode::LBZUX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
             let val = ctx.read_u8(addr) as u32;
             ctx.gekko.write_gpr(instr.rd(), val);
-            if OP == OP_LBZUX {
+            if OP == opcode::LBZUX {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_LHZX | OP_LHZUX => {
+        opcode::LHZX | opcode::LHZUX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
             let val = ctx.read_u16(addr) as u32;
             ctx.gekko.write_gpr(instr.rd(), val);
-            if OP == OP_LHZUX {
+            if OP == opcode::LHZUX {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_LHAX | OP_LHAUX => {
+        opcode::LHAX | opcode::LHAUX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
             let val = ctx.read_u16(addr) as i16 as i32 as u32;
             ctx.gekko.write_gpr(instr.rd(), val);
-            if OP == OP_LHAUX {
+            if OP == opcode::LHAUX {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_STWX | OP_STWUX => {
+        opcode::STWX | opcode::STWUX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
             ctx.write_u32(addr, ctx.gekko.read_gpr(instr.rs()));
-            if OP == OP_STWUX {
+            if OP == opcode::STWUX {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_STBX | OP_STBUX => {
+        opcode::STBX | opcode::STBUX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            ctx.write_u8(addr, ctx.gekko.read_gpr(instr.rs()) as u8);
-            if OP == OP_STBUX {
+            ctx.store_byte(addr, ctx.gekko.read_gpr(instr.rs()));
+            if OP == opcode::STBUX {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_STHX | OP_STHUX => {
+        opcode::STHX | opcode::STHUX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
-            ctx.write_u16(addr, ctx.gekko.read_gpr(instr.rs()) as u16);
-            if OP == OP_STHUX {
+            ctx.store_halfword(addr, ctx.gekko.read_gpr(instr.rs()));
+            if OP == opcode::STHUX {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_LWBRX => {
+        opcode::LWBRX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
@@ -158,7 +157,7 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM
             let val = ctx.read_u32(addr).swap_bytes();
             ctx.gekko.write_gpr(instr.rd(), val);
         }
-        OP_LHBRX => {
+        opcode::LHBRX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
@@ -166,14 +165,14 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM
             let val = ctx.read_u16(addr).swap_bytes() as u32;
             ctx.gekko.write_gpr(instr.rd(), val);
         }
-        OP_STWBRX => {
+        opcode::STWBRX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
             ctx.write_u32(addr, ctx.gekko.read_gpr(instr.rs()).swap_bytes());
         }
-        OP_STHBRX => {
+        opcode::STHBRX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
@@ -186,7 +185,7 @@ pub fn store_load<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM
 
 #[inline(always)]
 pub fn lwarx<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
-    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP_LWARX) as u64;
+    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(opcode::LWARX) as u64;
     let addr = ctx
         .gekko
         .read_gpr_or_zero(instr.ra())
@@ -198,7 +197,7 @@ pub fn lwarx<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instructio
 
 #[inline(always)]
 pub fn stwcx_dot<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
-    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP_STWCX_DOT) as u64;
+    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(opcode::STWCX_DOT) as u64;
     let addr = ctx
         .gekko
         .read_gpr_or_zero(instr.ra())
@@ -208,52 +207,52 @@ pub fn stwcx_dot<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instru
     if store_performed {
         ctx.write_u32(addr, ctx.gekko.read_gpr(instr.rs()));
         ctx.gekko.reserve_addr = crate::gekko::Gekko::NO_RESERVATION;
-        ctx.gekko.cr.set_cr0(ConditionField::new().with_eq(true).with_so(so));
+        ctx.gekko.cr.set_cr0(ConditionField::zeroed().with_eq(true).with_so(so));
     } else {
-        ctx.gekko.cr.set_cr0(ConditionField::new().with_so(so));
+        ctx.gekko.cr.set_cr0(ConditionField::zeroed().with_so(so));
     }
 }
 
 #[inline(always)]
-pub fn store_load_fp<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn store_load_fp<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
     if !ctx.check_fp_available() {
         return;
     }
 
     match OP {
-        OP_LFD | OP_LFDU => {
+        opcode::LFD | opcode::LFDU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
             let val = ctx.read_f64(addr);
             ctx.gekko.write_fpr(instr.rd(), val);
-            if OP == OP_LFDU {
+            if OP == opcode::LFDU {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_STFD | OP_STFDU => {
+        opcode::STFD | opcode::STFDU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
             ctx.write_f64(addr, ctx.gekko.read_fpr(instr.rs()));
-            if OP == OP_STFDU {
+            if OP == opcode::STFDU {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_LFS | OP_LFSU => {
+        opcode::LFS | opcode::LFSU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
             let val = ctx.read_f32(addr);
             ctx.gekko.write_fpr(instr.rd(), val);
             ctx.gekko.write_ps1(instr.rd(), val);
-            if OP == OP_LFSU {
+            if OP == opcode::LFSU {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_STFS | OP_STFSU => {
+        opcode::STFS | opcode::STFSU => {
             let addr = ctx.gekko.read_gpr_or_zero(instr.ra()).wrapping_add_signed(instr.disp());
             ctx.write_f32(addr, ctx.gekko.read_fpr(instr.rs()));
-            if OP == OP_STFSU {
+            if OP == opcode::STFSU {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_LFSX | OP_LFSUX => {
+        opcode::LFSX | opcode::LFSUX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
@@ -261,42 +260,42 @@ pub fn store_load_fp<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYS
             let val = ctx.read_f32(addr);
             ctx.gekko.write_fpr(instr.rd(), val);
             ctx.gekko.write_ps1(instr.rd(), val);
-            if OP == OP_LFSUX {
+            if OP == opcode::LFSUX {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_LFDX | OP_LFDUX => {
+        opcode::LFDX | opcode::LFDUX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
             let val = ctx.read_f64(addr);
             ctx.gekko.write_fpr(instr.rd(), val);
-            if OP == OP_LFDUX {
+            if OP == opcode::LFDUX {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_STFSX | OP_STFSUX => {
+        opcode::STFSX | opcode::STFSUX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
             ctx.write_f32(addr, ctx.gekko.read_fpr(instr.rs()));
-            if OP == OP_STFSUX {
+            if OP == opcode::STFSUX {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_STFDX | OP_STFDUX => {
+        opcode::STFDX | opcode::STFDUX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
             ctx.write_f64(addr, ctx.gekko.read_fpr(instr.rs()));
-            if OP == OP_STFDUX {
+            if OP == opcode::STFDUX {
                 ctx.gekko.write_gpr(instr.ra(), addr);
             }
         }
-        OP_STFIWX => {
+        opcode::STFIWX => {
             let addr = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
@@ -309,7 +308,7 @@ pub fn store_load_fp<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYS
 
 #[inline(always)]
 pub fn lswx<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
-    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP_LSWX) as u64;
+    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(opcode::LSWX) as u64;
     let ea = ctx
         .gekko
         .read_gpr_or_zero(instr.ra())
@@ -341,7 +340,7 @@ pub fn lswx<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction
 
 #[inline(always)]
 pub fn stswx<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
-    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP_STSWX) as u64;
+    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(opcode::STSWX) as u64;
     let ea = ctx
         .gekko
         .read_gpr_or_zero(instr.ra())
@@ -367,7 +366,7 @@ pub fn stswx<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instructio
 
 #[inline(always)]
 pub fn lswi<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
-    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP_LSWI) as u64;
+    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(opcode::LSWI) as u64;
     let ea = ctx.gekko.read_gpr_or_zero(instr.ra());
     let nb = instr.nb();
     let mut n = if nb == 0 { 32u32 } else { nb as u32 };
@@ -394,7 +393,7 @@ pub fn lswi<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction
 
 #[inline(always)]
 pub fn stswi<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
-    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP_STSWI) as u64;
+    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(opcode::STSWI) as u64;
     let ea = ctx.gekko.read_gpr_or_zero(instr.ra());
     let nb = instr.nb();
     let mut n = if nb == 0 { 32u32 } else { nb as u32 };
@@ -418,7 +417,7 @@ pub fn stswi<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instructio
 
 #[inline(always)]
 pub fn eciwx<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
-    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP_ECIWX) as u64;
+    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(opcode::ECIWX) as u64;
     let ea = ctx
         .gekko
         .read_gpr_or_zero(instr.ra())
@@ -429,7 +428,7 @@ pub fn eciwx<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instructio
 
 #[inline(always)]
 pub fn ecowx<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
-    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP_ECOWX) as u64;
+    ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(opcode::ECOWX) as u64;
     let ea = ctx
         .gekko
         .read_gpr_or_zero(instr.ra())

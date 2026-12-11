@@ -7,9 +7,24 @@ use iced::widget::{Space, button, column, container, opaque, row, scrollable, te
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use crate::app::Message;
-use crate::config::{self, Config, DSP_COEF_FILE, DSP_ROM_FILE, IPL_FILE};
+use crate::config::{
+    self, BOOT0_FILE, Config, DSP_COEF_FILE, DSP_ROM_FILE, IPL_FILE, NAND_IMAGE_FILE, OTP_FILE, SEEPROM_FILE,
+};
 use crate::theme::Palette;
 use crate::widgets::overlay;
+
+const BOOT0_SIZE: usize = 0x2000;
+const OTP_SIZE: usize = 0x80;
+const SEEPROM_SIZE: usize = 0x100;
+
+/// Raw NAND pages including their spare data, as written by BootMii.
+const NAND_IMAGE_SIZE: u64 = 0x2100_0000;
+
+/// BootMii `keys.bin`. BootMii also appends a copy to its NAND backups, which the image may include.
+const KEYS_SIZE: usize = 0x400;
+const KEYS_MAGIC: &[u8] = b"BackupMii";
+const KEYS_OTP_OFFSET: usize = 0x100;
+const KEYS_SEEPROM_OFFSET: usize = 0x200;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Field {
@@ -19,6 +34,11 @@ pub enum Field {
     GameCube,
     Wii,
     Nand,
+    Boot0,
+    NandImage,
+    Keys,
+    Otp,
+    Seeprom,
 }
 
 impl Field {
@@ -29,7 +49,12 @@ impl Field {
             Self::Ipl => ("GameCube IPL", "Optional"),
             Self::GameCube => ("GameCube games", "Optional"),
             Self::Wii => ("Wii games", "Optional"),
-            Self::Nand => ("Wii NAND", "Optional"),
+            Self::Nand => ("Wii NAND folder", "Optional"),
+            Self::Boot0 => ("boot0.bin", "Required"),
+            Self::NandImage => ("nand.bin", "Required"),
+            Self::Keys => ("keys.bin", "BootMii OTP and SEEPROM"),
+            Self::Otp => ("otp.bin", "Required"),
+            Self::Seeprom => ("seeprom.bin", "Optional"),
         }
     }
 }
@@ -38,30 +63,37 @@ impl Field {
 pub enum Step {
     System,
     Folders,
+    Console,
     Finish,
 }
 
 impl Step {
-    const ALL: [Self; 3] = [Self::System, Self::Folders, Self::Finish];
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::System => Self::Folders,
-            _ => Self::Finish,
+    fn all(advanced: bool) -> &'static [Self] {
+        if advanced {
+            &[Self::System, Self::Folders, Self::Console, Self::Finish]
+        } else {
+            &[Self::System, Self::Folders, Self::Finish]
         }
     }
 
-    pub fn prev(self) -> Self {
-        match self {
-            Self::Finish => Self::Folders,
-            _ => Self::System,
-        }
+    fn index(self, advanced: bool) -> usize {
+        Self::all(advanced).iter().position(|&step| step == self).unwrap()
+    }
+
+    pub fn next(self, advanced: bool) -> Self {
+        let steps = Self::all(advanced);
+        steps[(self.index(advanced) + 1).min(steps.len() - 1)]
+    }
+
+    pub fn prev(self, advanced: bool) -> Self {
+        Self::all(advanced)[self.index(advanced).saturating_sub(1)]
     }
 
     fn label(self) -> &'static str {
         match self {
             Self::System => "System files",
             Self::Folders => "Game folders",
+            Self::Console => "Wii console",
             Self::Finish => "Finish",
         }
     }
@@ -75,6 +107,11 @@ pub struct Sources {
     gcn: Option<PathBuf>,
     wii: Option<PathBuf>,
     nand: Option<PathBuf>,
+    boot0: Option<PathBuf>,
+    nand_image: Option<PathBuf>,
+    keys: Option<PathBuf>,
+    otp: Option<PathBuf>,
+    seeprom: Option<PathBuf>,
 }
 
 impl Sources {
@@ -86,6 +123,11 @@ impl Sources {
             Field::GameCube => &mut self.gcn,
             Field::Wii => &mut self.wii,
             Field::Nand => &mut self.nand,
+            Field::Boot0 => &mut self.boot0,
+            Field::NandImage => &mut self.nand_image,
+            Field::Keys => &mut self.keys,
+            Field::Otp => &mut self.otp,
+            Field::Seeprom => &mut self.seeprom,
         }
     }
 
@@ -97,35 +139,94 @@ impl Sources {
             Field::GameCube => &self.gcn,
             Field::Wii => &self.wii,
             Field::Nand => &self.nand,
+            Field::Boot0 => &self.boot0,
+            Field::NandImage => &self.nand_image,
+            Field::Keys => &self.keys,
+            Field::Otp => &self.otp,
+            Field::Seeprom => &self.seeprom,
         }
+    }
+
+    fn has_console(&self) -> bool {
+        [&self.boot0, &self.nand_image, &self.keys, &self.otp, &self.seeprom]
+            .into_iter()
+            .any(Option::is_some)
+    }
+
+    /// keys.bin and the separate otp.bin and seeprom.bin are alternatives, so choosing one side clears the other.
+    pub fn select(&mut self, field: Field, path: PathBuf) {
+        match field {
+            Field::Keys => {
+                self.otp = None;
+                self.seeprom = None;
+            }
+            Field::Otp | Field::Seeprom => self.keys = None,
+            _ => {}
+        }
+        *self.path_mut(field) = Some(path);
+    }
+
+    fn clear_console(&mut self) {
+        self.boot0 = None;
+        self.nand_image = None;
+        self.keys = None;
+        self.otp = None;
+        self.seeprom = None;
     }
 }
 
 pub struct Setup {
     pub sources: Sources,
     pub step: Step,
+    pub advanced: bool,
     pub busy: bool,
     pub error: Option<String>,
 }
 
 impl Setup {
     pub fn new(cfg: &Config, gcn: Option<PathBuf>, wii: Option<PathBuf>) -> Self {
-        let dir = cfg.system_dir_resolved();
-        let existing = |path: &Option<PathBuf>, name| Config::resolve_in_dir(path, &dir, name).filter(|p| p.is_file());
+        let system = cfg.system_dir_resolved();
+        let starlet = cfg.starlet_dir_resolved();
+        let existing =
+            |path: &Option<PathBuf>, dir: &Path, name| Config::resolve_in_dir(path, dir, name).filter(|p| p.is_file());
+
+        let sources = Sources {
+            dsp: existing(&cfg.dsp_rom, &system, DSP_ROM_FILE),
+            coef: existing(&cfg.dsp_coef, &system, DSP_COEF_FILE),
+            ipl: existing(&cfg.ipl, &system, IPL_FILE),
+            gcn: gcn.or_else(|| cfg.gcn_library.clone()),
+            wii: wii.or_else(|| cfg.wii_library.clone()),
+            nand: None,
+            boot0: existing(&cfg.boot0, &starlet, BOOT0_FILE),
+            nand_image: existing(&cfg.nand_image, &starlet, NAND_IMAGE_FILE),
+            keys: None,
+            otp: existing(&cfg.otp, &starlet, OTP_FILE),
+            seeprom: existing(&cfg.seeprom, &starlet, SEEPROM_FILE),
+        };
 
         Self {
-            sources: Sources {
-                dsp: existing(&cfg.dsp_rom, DSP_ROM_FILE),
-                coef: existing(&cfg.dsp_coef, DSP_COEF_FILE),
-                ipl: existing(&cfg.ipl, IPL_FILE),
-                gcn: gcn.or_else(|| cfg.gcn_library.clone()),
-                wii: wii.or_else(|| cfg.wii_library.clone()),
-                nand: None,
-            },
+            advanced: sources.has_console(),
+            sources,
             step: Step::System,
             busy: false,
             error: None,
         }
+    }
+
+    pub fn toggle_advanced(&mut self) {
+        self.advanced = !self.advanced;
+        self.error = None;
+        if !self.advanced && self.step == Step::Console {
+            self.step = Step::Folders;
+        }
+    }
+
+    pub fn install_sources(&self) -> Sources {
+        let mut sources = self.sources.clone();
+        if !self.advanced {
+            sources.clear_console();
+        }
+        sources
     }
 
     pub fn needed(&self, cfg: &Config, config_exists: bool) -> bool {
@@ -137,7 +238,7 @@ impl Setup {
         let heading = text("Set up Gecko").size(24).font(self::semibold()).color(palette.text);
 
         let mut steps = row![].spacing(16);
-        for (index, step) in Step::ALL.into_iter().enumerate() {
+        for (index, &step) in Step::all(self.advanced).iter().enumerate() {
             let color = if step == self.step {
                 palette.text
             } else {
@@ -161,31 +262,40 @@ impl Setup {
         let title = match self.step {
             Step::System => "Add system files",
             Step::Folders => "Add game folders",
+            Step::Console => "Add Wii console files",
             Step::Finish => "Review setup",
         };
         let mut content = column![text(title).size(17).font(self::semibold()).color(palette.text)].spacing(12);
 
         let fields_and_note = match self.step {
             Step::System => Some((
-                [Field::Dsp, Field::Coef, Field::Ipl],
+                &[Field::Dsp, Field::Coef, Field::Ipl][..],
                 "Leave DSP files empty to use Dolphin's DSP ROM. Leave IPL empty to use IPL HLE for GameCube. Encoded IPLs are decoded automatically.",
             )),
             Step::Folders => Some((
-                [Field::GameCube, Field::Wii, Field::Nand],
+                &[Field::GameCube, Field::Wii, Field::Nand][..],
                 "NAND is optional. Choose a root with title/ and shared2/, or leave it empty to use existing storage.",
+            )),
+            Step::Console => Some((
+                &[Field::NandImage, Field::Boot0][..],
+                "Starlet LLE and the Wii System Menu run on dumps from your console. nand.bin is a raw NAND image with spare data such as a BootMii backup. Choose BootMii's keys.bin or separate otp.bin and seeprom.bin dumps.",
             )),
             Step::Finish => None,
         };
 
         if let Some((fields, note)) = fields_and_note {
             let mut rows = column![];
-            for (index, field) in fields.into_iter().enumerate() {
+            for (index, &field) in fields.iter().enumerate() {
                 if index > 0 {
                     rows = rows.push(self::divider(palette.border));
                 }
                 rows = rows.push(self.path_row(field, palette));
             }
-            content = content.push(rows).push(self::note(note, palette));
+            content = content.push(rows);
+            if self.step == Step::Console {
+                content = content.push(self.keys_choice(palette));
+            }
+            content = content.push(self::note(note, palette));
         } else {
             let names = [
                 (self.sources.dsp.is_some(), DSP_ROM_FILE),
@@ -217,6 +327,21 @@ impl Setup {
                     palette,
                 ));
             }
+            let console = self.advanced && self.sources.has_console();
+            if console {
+                let mut names = vec![BOOT0_FILE, OTP_FILE];
+                if self.sources.seeprom.is_some() || self.sources.keys.is_some() {
+                    names.push(SEEPROM_FILE);
+                }
+                names.push(NAND_IMAGE_FILE);
+                content = content
+                    .push(self::summary_row(
+                        "Starlet LLE files",
+                        &cfg.starlet_dir_resolved(),
+                        palette,
+                    ))
+                    .push(self::note(names.join(" · "), palette));
+            }
 
             let mut notes = column![].spacing(8);
             if self.sources.gcn.is_none() && self.sources.wii.is_none() {
@@ -229,6 +354,12 @@ impl Setup {
                 ));
             }
             notes = notes.push(self::note("System files with these names will be replaced.", palette));
+            if console {
+                notes = notes.push(self::note(
+                    "Boot the System Menu from File > Boot Wii System Menu. Enable Settings > Boot > Starlet LLE (Wii) to also run Wii games on it.",
+                    palette,
+                ));
+            }
             if self.sources.ipl.is_none() || cfg.ipl_hle {
                 notes = notes.push(self::note(
                     "GameCube games will use IPL HLE. Change this in Settings > Boot.",
@@ -244,6 +375,17 @@ impl Setup {
         let enabled = !self.busy;
         let mut actions = row![
             self::action("Set up later", Message::SetupClose, palette, ButtonKind::Quiet, enabled),
+            self::action(
+                if self.advanced {
+                    "Hide advanced"
+                } else {
+                    "Show advanced"
+                },
+                Message::SetupToggleAdvanced,
+                palette,
+                ButtonKind::Quiet,
+                enabled,
+            ),
             Space::new().width(Length::Fill),
         ]
         .spacing(8)
@@ -280,6 +422,35 @@ impl Setup {
             Message::Noop,
             container(body).height(466).into(),
         ))
+        .into()
+    }
+
+    fn keys_choice(&self, palette: &Palette) -> Element<'static, Message> {
+        let border = palette.border_2;
+        let separator = row![
+            self::divider(palette.border),
+            text("OR").size(11).font(self::semibold()).color(palette.text_mute),
+            self::divider(palette.border),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        container(column![
+            self.path_row(Field::Keys, palette),
+            separator,
+            self.path_row(Field::Otp, palette),
+            self::divider(palette.border),
+            self.path_row(Field::Seeprom, palette),
+        ])
+        .padding([0, 14])
+        .style(move |_| container::Style {
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        })
         .into()
     }
 
@@ -420,8 +591,8 @@ pub async fn pick(field: Field) -> Option<PathBuf> {
     let dialog = rfd::AsyncFileDialog::new().set_title(field.info().0);
 
     let handle = match field {
-        Field::Dsp | Field::Coef | Field::Ipl => dialog.pick_file().await,
-        _ => dialog.pick_folder().await,
+        Field::GameCube | Field::Wii | Field::Nand => dialog.pick_folder().await,
+        _ => dialog.pick_file().await,
     };
     handle.map(|h| h.path().to_path_buf())
 }
@@ -469,10 +640,83 @@ fn system_files(sources: &Sources) -> anyhow::Result<Vec<(&'static str, Vec<u8>)
     Ok(files)
 }
 
+struct Keys {
+    otp: Vec<u8>,
+    seeprom: Vec<u8>,
+}
+
+impl Keys {
+    fn parse(data: &[u8]) -> Option<Self> {
+        (data.len() == KEYS_SIZE && data.starts_with(KEYS_MAGIC)).then(|| Self {
+            otp: data[KEYS_OTP_OFFSET..][..OTP_SIZE].to_vec(),
+            seeprom: data[KEYS_SEEPROM_OFFSET..][..SEEPROM_SIZE].to_vec(),
+        })
+    }
+}
+
+fn read_keys(path: &Path) -> anyhow::Result<Keys> {
+    let invalid = || format!("{} is not a BootMii keys.bin", path.display());
+    let len = fs::metadata(path)
+        .with_context(|| format!("Cannot read {}", path.display()))?
+        .len();
+    ensure!(len == KEYS_SIZE as u64, invalid());
+
+    let data = fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
+    Keys::parse(&data).with_context(invalid)
+}
+
+fn validate_nand_image(path: &Path) -> anyhow::Result<()> {
+    let len = fs::metadata(path)
+        .with_context(|| format!("Cannot read {}", path.display()))?
+        .len();
+    ensure!(
+        len == NAND_IMAGE_SIZE || len == NAND_IMAGE_SIZE + KEYS_SIZE as u64,
+        "{} is not a raw Wii NAND image with spare data such as a BootMii nand.bin",
+        path.display()
+    );
+    Ok(())
+}
+
+fn console_files(sources: &Sources) -> anyhow::Result<Vec<(&'static str, Vec<u8>)>> {
+    if !sources.has_console() {
+        return Ok(Vec::new());
+    }
+
+    let boot0 = sources
+        .boot0
+        .as_deref()
+        .context("Choose boot0.bin or clear the Wii console files.")?;
+    let nand = sources
+        .nand_image
+        .as_deref()
+        .context("Choose nand.bin or clear the Wii console files.")?;
+    self::validate_nand_image(nand)?;
+    let keys = sources.keys.as_deref().map(self::read_keys).transpose()?;
+
+    let otp = match &sources.otp {
+        Some(path) => self::read_rom(path, OTP_SIZE)?,
+        None => keys
+            .as_ref()
+            .map(|keys| keys.otp.clone())
+            .context("Choose keys.bin or otp.bin.")?,
+    };
+    let seeprom = match &sources.seeprom {
+        Some(path) => Some(self::read_rom(path, SEEPROM_SIZE)?),
+        None => keys.map(|keys| keys.seeprom),
+    };
+
+    let mut files = vec![(BOOT0_FILE, self::read_rom(boot0, BOOT0_SIZE)?), (OTP_FILE, otp)];
+    if let Some(seeprom) = seeprom {
+        files.push((SEEPROM_FILE, seeprom));
+    }
+    Ok(files)
+}
+
 pub fn validate_step(sources: &Sources, step: Step) -> anyhow::Result<()> {
     match step {
         Step::System => self::system_files(sources).map(drop),
         Step::Folders => self::validate_folders(sources),
+        Step::Console => self::console_files(sources).map(drop),
         Step::Finish => Ok(()),
     }
 }
@@ -533,9 +777,44 @@ fn stage_nand(source: &Path, destination: &Path) -> anyhow::Result<Option<tempfi
     Ok(Some(stage))
 }
 
+fn stage_nand_image(source: &Path, destination: &Path) -> anyhow::Result<Option<tempfile::NamedTempFile>> {
+    if destination.exists() && fs::canonicalize(destination)? == fs::canonicalize(source)? {
+        return Ok(None);
+    }
+
+    ensure!(
+        !destination.exists(),
+        "A Wii NAND image already exists at {}. Keep it selected to reuse it or move it away to import another one.",
+        destination.display()
+    );
+
+    let mut source_file = fs::File::open(source).with_context(|| format!("Cannot read {}", source.display()))?;
+    let mut stage = tempfile::NamedTempFile::new_in(destination.parent().unwrap())?;
+    std::io::copy(&mut source_file, stage.as_file_mut())
+        .with_context(|| format!("Cannot copy {}", source.display()))?;
+    stage.as_file().sync_all()?;
+    Ok(Some(stage))
+}
+
+fn stage_files(
+    dir: &Path,
+    files: Vec<(&'static str, Vec<u8>)>,
+) -> anyhow::Result<Vec<(PathBuf, tempfile::NamedTempFile)>> {
+    let mut staged = Vec::new();
+    for (name, data) in files {
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(&data)?;
+        file.as_file().sync_all()?;
+        staged.push((dir.join(name), file));
+    }
+    Ok(staged)
+}
+
 pub fn install(sources: Sources, mut cfg: Config, config_path: &Path, nand_dest: &Path) -> anyhow::Result<Config> {
     let files = self::system_files(&sources)?;
     self::validate_folders(&sources)?;
+    let console = self::console_files(&sources)?;
+    let console_seeprom = console.iter().any(|&(name, _)| name == SEEPROM_FILE);
 
     let nand_stage = sources
         .nand
@@ -546,13 +825,15 @@ pub fn install(sources: Sources, mut cfg: Config, config_path: &Path, nand_dest:
 
     let system = cfg.system_dir_resolved();
     fs::create_dir_all(&system).with_context(|| format!("Cannot create {}", system.display()))?;
+    let mut staged = self::stage_files(&system, files)?;
 
-    let mut staged = Vec::new();
-    for (name, data) in files {
-        let mut file = tempfile::NamedTempFile::new_in(&system)?;
-        file.write_all(&data)?;
-        file.as_file().sync_all()?;
-        staged.push((system.join(name), file));
+    let starlet = cfg.starlet_dir_resolved();
+    let nand_image_dest = starlet.join(NAND_IMAGE_FILE);
+    let mut nand_image_stage = None;
+    if !console.is_empty() {
+        fs::create_dir_all(&starlet).with_context(|| format!("Cannot create {}", starlet.display()))?;
+        staged.extend(self::stage_files(&starlet, console)?);
+        nand_image_stage = self::stage_nand_image(sources.nand_image.as_deref().unwrap(), &nand_image_dest)?;
     }
 
     for (path, file) in staged {
@@ -568,6 +849,12 @@ pub fn install(sources: Sources, mut cfg: Config, config_path: &Path, nand_dest:
         fs::rename(stage.path().join("nand"), nand_dest).context("Cannot install Wii NAND")?;
     }
 
+    if let Some(stage) = nand_image_stage {
+        stage
+            .persist_noclobber(&nand_image_dest)
+            .context("Cannot install Wii NAND image")?;
+    }
+
     if sources.dsp.is_some() {
         cfg.dsp_rom = Some(system.join(DSP_ROM_FILE));
     }
@@ -578,6 +865,12 @@ pub fn install(sources: Sources, mut cfg: Config, config_path: &Path, nand_dest:
         cfg.ipl = Some(system.join(IPL_FILE));
     } else {
         cfg.ipl_hle = true;
+    }
+    if sources.nand_image.is_some() {
+        cfg.boot0 = Some(starlet.join(BOOT0_FILE));
+        cfg.otp = Some(starlet.join(OTP_FILE));
+        cfg.seeprom = console_seeprom.then(|| starlet.join(SEEPROM_FILE));
+        cfg.nand_image = Some(nand_image_dest);
     }
     cfg.gcn_library = sources.gcn;
     cfg.wii_library = sources.wii;

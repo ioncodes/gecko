@@ -1,13 +1,21 @@
+use crate::flipper::pi::InterruptFlag;
+use crate::gekko::instruction::opcode;
+use crate::gekko::spr::{BatLower, BatUpper, Hid0};
 #[cfg(feature = "hooks")]
 use crate::hooks::HookFlags;
 use crate::mmio::constants::{
-    AI_BASE, AI_END, CP_BASE, CP_END, DI_BASE, DI_END, DSP_BASE, DSP_END, EFB_DEPTH_BASE, EFB_DEPTH_END, EXI_BASE,
-    EXI_END, GX_FIFO_BASE, GX_FIFO_END, HOLLYWOOD_COMPAT_BASE, HOLLYWOOD_COMPAT_END, HOLLYWOOD_GPIO_ARM_BASE,
-    HOLLYWOOD_GPIO_ARM_END, HOLLYWOOD_GPIO_PPC_BASE, HOLLYWOOD_GPIO_PPC_END, HOLLYWOOD_IRQ_BASE, HOLLYWOOD_IRQ_END,
+    AI_BASE, AI_END, CP_BASE, CP_END, DI_BASE, DI_END, DSP_BASE, DSP_END, EFB_DEPTH_BASE, EFB_DEPTH_END,
+    EXI_ALIAS_BASE, EXI_ALIAS_END, EXI_BASE, EXI_END, GX_FIFO_BASE, GX_FIFO_END, HOLLYWOOD_COMPAT_BASE,
+    HOLLYWOOD_COMPAT_END, HOLLYWOOD_GPIO_ARM_BASE, HOLLYWOOD_GPIO_ARM_END, HOLLYWOOD_GPIO_PPC_BASE,
+    HOLLYWOOD_GPIO_PPC_END, HOLLYWOOD_IRQ_ALIAS_BASE, HOLLYWOOD_IRQ_ALIAS_END, HOLLYWOOD_IRQ_BASE, HOLLYWOOD_IRQ_END,
     HOLLYWOOD_PLL_AI_BASE, HOLLYWOOD_PLL_AI_END, HW_HOLLYWOOD_BASE, HW_HOLLYWOOD_END, HW_REG_BASE, HW_REG_END,
-    IPC_BASE, IPC_END, MI_BASE, MI_END, PE_BASE, PE_END, PI_BASE, PI_END, RAM_END, SI_BASE, SI_END, VI_BASE, VI_END,
+    IPC_ALIAS_BASE, IPC_ALIAS_END, IPC_BASE, IPC_END, MEM2_BASE, MEM2_END, MI_BASE, MI_END, PE_BASE, PE_END, PI_BASE,
+    PI_END, RAM_END, SI_BASE, SI_END, UNCACHED_ALIAS, VI_BASE, VI_END,
 };
+use crate::mmio::data_cache::{LINE_BYTES, is_cached_ram};
 use crate::system::{System, SystemId, WII};
+
+const BAT_BLOCK_SHIFT: u32 = 17;
 
 macro_rules! bus_read_hooks {
     ($self:ident, $addr:ident, $phys:ident, $size:literal, $body:expr) => {{
@@ -80,17 +88,105 @@ macro_rules! bus_write_hooks {
 }
 
 impl<const SYSTEM: SystemId> System<SYSTEM> {
+    pub(crate) fn uses_data_cache(&self, ea: u32, phys: u32) -> bool {
+        if self.mmio.data_cache.is_none() || !is_cached_ram(phys) {
+            return false;
+        }
+
+        let control = Hid0::from_raw(self.gekko.spr.hid0);
+        if !control.data_cache_enable() {
+            return false;
+        }
+
+        assert!(
+            !control.data_cache_lock(),
+            "unsupported locked data cache at {ea:#010X}"
+        );
+
+        if !self.gekko.msr.dr() {
+            return true;
+        }
+
+        for (upper, lower) in self.data_bats() {
+            let upper = BatUpper::from_raw(upper);
+            let valid = if self.gekko.msr.pr() {
+                upper.user_valid()
+            } else {
+                upper.supervisor_valid()
+            };
+
+            let block = !upper.block_length();
+            if !valid || (ea >> BAT_BLOCK_SHIFT) & block != upper.effective_page() & block {
+                continue;
+            }
+
+            let lower = BatLower::from_raw(lower);
+            if lower.cache_inhibited() {
+                return false;
+            }
+
+            assert!(
+                !lower.write_through(),
+                "unsupported write-through data BAT at {ea:#010X}"
+            );
+
+            return true;
+        }
+
+        ea & UNCACHED_ALIAS != UNCACHED_ALIAS
+    }
+
+    #[inline(always)]
+    fn data_bats(&self) -> [(u32, u32); 8] {
+        let spr = &self.gekko.spr;
+        let mut bats = [
+            (spr.dbat0u, spr.dbat0l),
+            (spr.dbat1u, spr.dbat1l),
+            (spr.dbat2u, spr.dbat2l),
+            (spr.dbat3u, spr.dbat3l),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+        ];
+
+        if SYSTEM == WII {
+            bats[4] = (spr.dbat4u, spr.dbat4l);
+            bats[5] = (spr.dbat5u, spr.dbat5l);
+            bats[6] = (spr.dbat6u, spr.dbat6l);
+            bats[7] = (spr.dbat7u, spr.dbat7l);
+        }
+
+        bats
+    }
+
+    pub(crate) fn data_cache_instruction(&mut self, ea: u32, op: usize) {
+        let (writeback, invalidate) = match op {
+            opcode::DCBF => (true, true),
+            opcode::DCBST => (true, false),
+            opcode::DCBI => (false, true),
+            _ => unreachable!("opcode {op} is not a data cache block instruction"),
+        };
+
+        let phys = self.translate_addr(ea);
+        self.mmio.maintain_data_cache(phys, writeback, invalidate);
+    }
+
     pub(crate) fn refresh_lcache_fastmem(&mut self) {
         let base = crate::mmio::constants::LCACHE_BASE;
-        self.mmio.lcache_fastmem_ptr = if self.bat_translate(base) == base {
+        let ptr = if self.bat_translate(base) == base {
             self.mmio.lcache.as_ptr() as usize
         } else {
             0
         };
-        self.mmio.fastmem_lut[(base >> crate::mmio::FASTMEM_PAGE_SHIFT) as usize] = self.mmio.lcache_fastmem_ptr;
+        if ptr == self.mmio.lcache_fastmem_ptr {
+            return;
+        }
+        self.mmio.lcache_fastmem_ptr = ptr;
+        self.mmio.set_fastmem_page(base, ptr);
     }
 
-    #[cold]
+    #[inline]
     pub(crate) fn sync_deferred_efb_writeback(&mut self, phys: u32, len: usize) {
         if !self.mmio.efb_writeback_needed(phys, len) {
             return;
@@ -99,6 +195,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         self.flush_deferred_efb_writebacks();
     }
 
+    #[cold]
     pub(crate) fn flush_deferred_efb_writebacks(&mut self) {
         let mut ram = self.mmio.ram_view_mut();
         self.render_sink.flush_efb_copies(&mut ram);
@@ -121,24 +218,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
 
         // Check DBATs. GC has 4, Wii's Broadway has 8 (extended BATs).
-        let mut dbats: [(u32, u32); 8] = [
-            (self.gekko.spr.dbat0u, self.gekko.spr.dbat0l),
-            (self.gekko.spr.dbat1u, self.gekko.spr.dbat1l),
-            (self.gekko.spr.dbat2u, self.gekko.spr.dbat2l),
-            (self.gekko.spr.dbat3u, self.gekko.spr.dbat3l),
-            (0, 0),
-            (0, 0),
-            (0, 0),
-            (0, 0),
-        ];
-        if SYSTEM == WII {
-            dbats[4] = (self.gekko.spr.dbat4u, self.gekko.spr.dbat4l);
-            dbats[5] = (self.gekko.spr.dbat5u, self.gekko.spr.dbat5l);
-            dbats[6] = (self.gekko.spr.dbat6u, self.gekko.spr.dbat6l);
-            dbats[7] = (self.gekko.spr.dbat7u, self.gekko.spr.dbat7l);
-        }
-
-        for (batu, batl) in dbats {
+        for (batu, batl) in self.data_bats() {
             // Valid in supervisor (Vs) or problem (Vp) mode
             if (batu & 0x3) == 0 {
                 continue;
@@ -166,10 +246,16 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     /// Simply route these back.
     #[inline(always)]
     fn reroute_hollywood_mirrors(phys: u32) -> u32 {
-        if SYSTEM == WII && matches!(phys, 0x0D00_6000..=0x0D00_6FFF) {
-            phys - 0x0100_0000
-        } else {
-            phys
+        if SYSTEM != WII {
+            return phys;
+        }
+
+        match phys {
+            IPC_ALIAS_BASE..=IPC_ALIAS_END => phys - IPC_ALIAS_BASE + IPC_BASE,
+            HOLLYWOOD_IRQ_ALIAS_BASE..=HOLLYWOOD_IRQ_ALIAS_END => phys - HOLLYWOOD_IRQ_ALIAS_BASE + HOLLYWOOD_IRQ_BASE,
+            EXI_ALIAS_BASE..=EXI_ALIAS_END => phys - EXI_ALIAS_BASE + EXI_BASE,
+            0x0D00_6000..=0x0D00_6FFF => phys - 0x0100_0000,
+            _ => phys,
         }
     }
 
@@ -180,7 +266,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 1);
         bus_read_hooks!(self, addr, phys, 1, {
-            if phys <= RAM_END {
+            if self.uses_data_cache(addr, phys) {
+                self.mmio.cached_read::<1>(phys)[0]
+            } else if phys <= RAM_END {
                 self.mmio.ram_read_u8(phys)
             } else {
                 self.read_u8_mmio(phys, addr)
@@ -193,7 +281,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 2);
         bus_read_hooks!(self, addr, phys, 2, {
-            if phys <= RAM_END - 1 {
+            if self.uses_data_cache(addr, phys) {
+                u16::from_be_bytes(self.mmio.cached_read(phys))
+            } else if phys <= RAM_END - 1 {
                 self.mmio.ram_read_u16(phys)
             } else {
                 self.read_u16_mmio(phys, addr)
@@ -206,7 +296,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 4);
         bus_read_hooks!(self, addr, phys, 4, {
-            if phys <= RAM_END - 3 {
+            if self.uses_data_cache(addr, phys) {
+                u32::from_be_bytes(self.mmio.cached_read(phys))
+            } else if phys <= RAM_END - 3 {
                 self.mmio.ram_read_u32(phys)
             } else {
                 self.read_u32_mmio(phys, addr)
@@ -217,11 +309,17 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     // Write fast path for RAM access
 
     #[inline(always)]
-    pub fn write_u8(&mut self, addr: u32, val: u8) {
+    pub(crate) fn store_byte(&mut self, addr: u32, value: u32) {
         let phys = self.translate_addr(addr);
+        let val = value as u8;
+
         self.sync_deferred_efb_writeback(phys, 1);
         bus_write_hooks!(self, addr, phys, 1, val, {
-            if phys <= RAM_END {
+            if self.is_masked_uncached_store(addr, phys, 1) {
+                self.store_uncached_masked(phys, value, 1);
+            } else if self.uses_data_cache(addr, phys) {
+                self.mmio.cached_write(phys, &[val]);
+            } else if phys <= RAM_END {
                 self.mmio.ram_write_u8(phys, val);
                 #[cfg(feature = "jit")]
                 self.mmio.queue_icbi_for_range(phys, 1);
@@ -232,11 +330,17 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     }
 
     #[inline(always)]
-    pub fn write_u16(&mut self, addr: u32, val: u16) {
+    pub(crate) fn store_halfword(&mut self, addr: u32, value: u32) {
         let phys = self.translate_addr(addr);
+        let val = value as u16;
+
         self.sync_deferred_efb_writeback(phys, 2);
         bus_write_hooks!(self, addr, phys, 2, val, {
-            if phys <= RAM_END - 1 {
+            if self.is_masked_uncached_store(addr, phys, 2) {
+                self.store_uncached_masked(phys, value, 2);
+            } else if self.uses_data_cache(addr, phys) {
+                self.mmio.cached_write(phys, &val.to_be_bytes());
+            } else if phys <= RAM_END - 1 {
                 self.mmio.ram_write_u16(phys, val);
                 #[cfg(feature = "jit")]
                 self.mmio.queue_icbi_for_range(phys, 2);
@@ -246,12 +350,77 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         });
     }
 
+    fn store_uncached_masked(&mut self, phys: u32, value: u32, size: u32) {
+        const WORD_BYTES: u32 = size_of::<u32>() as u32;
+        const BUS_BYTES: u32 = size_of::<u64>() as u32;
+
+        let base = phys & !(BUS_BYTES - 1);
+        let end = (phys + size + BUS_BYTES - 1) & !(BUS_BYTES - 1);
+        let word = value.rotate_right((phys % WORD_BYTES + size) * u8::BITS);
+
+        self.pi.assert_interrupt(InterruptFlag::Error);
+        for address in (base..end).step_by(BUS_BYTES as usize) {
+            self.sync_deferred_efb_writeback(address, BUS_BYTES as usize);
+            self.mmio.phys_write_u32(address, word);
+            self.mmio.phys_write_u32(address + WORD_BYTES, word);
+        }
+
+        #[cfg(feature = "jit")]
+        self.mmio.queue_icbi_for_range(base, end - base);
+    }
+
+    #[inline(always)]
+    fn is_masked_uncached_store(&self, addr: u32, phys: u32, size: u32) -> bool {
+        let masked = size < size_of::<u32>() as u32 || addr & 3 != 0;
+        let affected = phys <= RAM_END || (SYSTEM == WII && (MEM2_BASE..=MEM2_END).contains(&phys));
+        masked && affected && self.write_through_or_cache_inhibited(addr)
+    }
+
+    #[inline(always)]
+    fn write_through_or_cache_inhibited(&self, ea: u32) -> bool {
+        if !self.gekko.msr.dr() {
+            return false;
+        }
+
+        for (upper, lower) in self.data_bats() {
+            let upper = BatUpper::from_raw(upper);
+            let valid = if self.gekko.msr.pr() {
+                upper.user_valid()
+            } else {
+                upper.supervisor_valid()
+            };
+            let block = !upper.block_length();
+            if !valid || (ea >> BAT_BLOCK_SHIFT) & block != upper.effective_page() & block {
+                continue;
+            }
+
+            let lower = BatLower::from_raw(lower);
+            return lower.write_through() || lower.cache_inhibited();
+        }
+
+        ea & !crate::mmio::PHYS_MASK == UNCACHED_ALIAS
+    }
+
+    #[inline(always)]
+    pub fn write_u8(&mut self, addr: u32, val: u8) {
+        self.store_byte(addr, val.into());
+    }
+
+    #[inline(always)]
+    pub fn write_u16(&mut self, addr: u32, val: u16) {
+        self.store_halfword(addr, val.into());
+    }
+
     #[inline(always)]
     pub fn write_u32(&mut self, addr: u32, val: u32) {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 4);
         bus_write_hooks!(self, addr, phys, 4, val, {
-            if phys <= RAM_END - 3 {
+            if self.is_masked_uncached_store(addr, phys, 4) {
+                self.store_uncached_masked(phys, val, 4);
+            } else if self.uses_data_cache(addr, phys) {
+                self.mmio.cached_write(phys, &val.to_be_bytes());
+            } else if phys <= RAM_END - 3 {
                 self.mmio.ram_write_u32(phys, val);
                 #[cfg(feature = "jit")]
                 self.mmio.queue_icbi_for_range(phys, 4);
@@ -261,8 +430,20 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         });
     }
 
+    #[cfg(feature = "jit")]
+    pub(crate) fn icbi_line(&mut self, ea: u32) {
+        let phys = crate::mmio::virt_to_phys(ea);
+        self.mmio
+            .queue_icbi_for_range(phys & crate::mmio::CODE_LINE_MASK, crate::mmio::CODE_LINE_BYTES);
+    }
+
     pub fn dcbz_line(&mut self, ea: u32) {
         let phys = self.translate_addr(ea) & !31;
+        if self.uses_data_cache(ea, phys) {
+            self.mmio.cached_write(phys, &[0; LINE_BYTES]);
+            return;
+        }
+
         if self.mmio.is_code_chunk(phys) {
             return;
         }
@@ -689,14 +870,16 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 crate::hollywood::compat::compat_read(self, phys, 4).unwrap_or(0)
             }
             HW_HOLLYWOOD_BASE..=HW_HOLLYWOOD_END if SYSTEM == WII => {
-                tracing::warn!(
-                    device = "HOLLYWOOD",
-                    addr = format!("{addr:08X}"),
-                    phys_addr = format!("{phys:08X}"),
-                    size = 4,
-                    "Unimplemented MMIO read"
-                );
-                self.mmio.phys_read_u32(phys)
+                self.starlet.read_broadway_word(phys).unwrap_or_else(|| {
+                    tracing::warn!(
+                        device = "HOLLYWOOD",
+                        addr = format!("{addr:08X}"),
+                        phys_addr = format!("{phys:08X}"),
+                        size = 4,
+                        "Unimplemented MMIO read"
+                    );
+                    self.mmio.phys_read_u32(phys)
+                })
             }
             GX_FIFO_BASE..=GX_FIFO_END => {
                 tracing::error!(addr = format!("{:08X}", addr), "Invalid GX FIFO read");
@@ -882,7 +1065,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 );
                 self.mmio.phys_write_u8(phys, val);
             }
-            _ => self.mmio.phys_write_u8(phys, val),
+            _ => {
+                self.mmio.phys_write_u8(phys, val);
+                #[cfg(feature = "jit")]
+                self.mmio.queue_icbi_for_range(phys, 1);
+            }
         }
     }
 
@@ -1052,7 +1239,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 );
                 self.mmio.phys_write_u16(phys, val);
             }
-            _ => self.mmio.phys_write_u16(phys, val),
+            _ => {
+                self.mmio.phys_write_u16(phys, val);
+                #[cfg(feature = "jit")]
+                self.mmio.queue_icbi_for_range(phys, 2);
+            }
         }
     }
 
@@ -1197,15 +1388,17 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 crate::hollywood::compat::compat_write(self, phys, 4, val);
             }
             HW_HOLLYWOOD_BASE..=HW_HOLLYWOOD_END if SYSTEM == WII => {
-                tracing::warn!(
-                    device = "HOLLYWOOD",
-                    addr = format!("{addr:08X}"),
-                    phys_addr = format!("{phys:08X}"),
-                    val = format!("{val:08X}"),
-                    size = 4,
-                    "Unimplemented MMIO write"
-                );
-                self.mmio.phys_write_u32(phys, val);
+                if !self.starlet.write_broadway_word(phys, val) {
+                    tracing::warn!(
+                        device = "HOLLYWOOD",
+                        addr = format!("{addr:08X}"),
+                        phys_addr = format!("{phys:08X}"),
+                        val = format!("{val:08X}"),
+                        size = 4,
+                        "Unimplemented MMIO write"
+                    );
+                    self.mmio.phys_write_u32(phys, val);
+                }
             }
             GX_FIFO_BASE..=GX_FIFO_END => {
                 crate::flipper::cp::gather_pipe_write_u32(self, val);
@@ -1221,7 +1414,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 );
                 self.mmio.phys_write_u32(phys, val);
             }
-            _ => self.mmio.phys_write_u32(phys, val),
+            _ => {
+                self.mmio.phys_write_u32(phys, val);
+                #[cfg(feature = "jit")]
+                self.mmio.queue_icbi_for_range(phys, 4);
+            }
         }
     }
 }

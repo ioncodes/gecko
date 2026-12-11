@@ -7,18 +7,24 @@ use backend_wgpu::sink::{Renderer, TargetAspect};
 use gecko::audio::EmptyAudioSink;
 use gecko::fps::{self, FpsShared};
 use gecko::gamecube::GameCube;
-use gecko::hollywood::ipc::usb;
+use gecko::hollywood::starlet::hle::usb;
+use gecko::sdcard::SdCard;
 use gecko::wii::Wii;
-use gecko::{HostInput, system};
+use gecko::{ConsoleFiles, HostInput, system};
 use iced::keyboard::key::{Code, Physical};
 use iced::mouse::Button as MouseButton;
+use iced::{Point, Size};
 
-use crate::config::{self, Config, DSP_COEF_FILE, DSP_ROM_FILE, IPL_FILE, MEMCARD_A_FILE, SRAM_FILE};
-use crate::game::{Format, Game, Platform};
+use crate::config::{
+    self, BOOT0_FILE, Config, DSP_COEF_FILE, DSP_ROM_FILE, IPL_FILE, MEMCARD_A_FILE, NAND_IMAGE_FILE, OTP_FILE,
+    SRAM_FILE,
+};
+use crate::game::{Format, Game, Platform, SYSTEM_MENU_ID};
 use crate::keybinds::{Hotkey, Keymap};
 use crate::player::{audio, emu_thread, input};
 
 struct BootParams {
+    starlet_lle: Option<ConsoleFiles>,
     disc_path: PathBuf,
     format: Format,
     dsp_path: Option<PathBuf>,
@@ -55,6 +61,13 @@ pub struct PlayerState {
     boot_error: Option<String>,
     first_frame: Arc<AtomicBool>,
     fps: FpsShared,
+    pointer: Mutex<Pointer>,
+}
+
+#[derive(Default)]
+struct Pointer {
+    aim: (f32, f32),
+    anchor: Option<Point>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,7 +84,7 @@ impl std::fmt::Debug for PlayerState {
 }
 
 impl PlayerState {
-    pub fn new(game: &Game, config: &Config) -> Arc<Self> {
+    pub fn new(game: &Game, config: &Config, console_override: Option<&ConsoleFiles>) -> Arc<Self> {
         let aspect = config.aspect.target(game.platform);
         let neutral = match game.platform {
             Platform::Wii => HostInput::wii_neutral().with_wii_options(
@@ -89,10 +102,18 @@ impl PlayerState {
         } else {
             Config::resolve_in_dir(&config.ipl, &system_dir, IPL_FILE)
         };
-        let boot_error = self::validate(game.platform, game.format, &ipl, config.ipl_hle, &system_dir);
+        let lle_requested = game.platform == Platform::Wii
+            && (game.format == Format::Nand || config.starlet_lle || console_override.is_some());
+        let starlet_lle = lle_requested
+            .then(|| console_override.cloned().or_else(|| config.console_files()))
+            .flatten();
+        let boot_error = self::validate(game.platform, game.format, &ipl, config.ipl_hle, &system_dir).or_else(|| {
+            (lle_requested && starlet_lle.is_none()).then(|| self::missing_console_files(config, game.format))
+        });
 
         Arc::new(Self {
             boot: Mutex::new(Some(BootParams {
+                starlet_lle,
                 disc_path: game.path.clone(),
                 format: game.format,
                 dsp_path: dsp,
@@ -121,6 +142,7 @@ impl PlayerState {
             boot_error,
             first_frame: Arc::new(AtomicBool::new(false)),
             fps: Arc::new(AtomicU64::new(0)),
+            pointer: Mutex::new(Pointer::default()),
         })
     }
 
@@ -237,11 +259,45 @@ impl PlayerState {
         }
     }
 
-    pub fn set_ir_pointer(&self, aim_x: f32, aim_y: f32) {
+    pub fn set_ir_pointer(&self, aim: (f32, f32), cursor: Point) {
+        *self.pointer.lock().unwrap() = Pointer {
+            aim,
+            anchor: Some(cursor),
+        };
+        self.apply_ir_pointer(aim);
+    }
+
+    pub fn move_ir_pointer(&self, delta: (f32, f32)) {
+        const OVERSCAN: f32 = 0.35;
+
+        let mut pointer = self.pointer.lock().unwrap();
+        pointer.aim = (
+            (pointer.aim.0 + delta.0).clamp(-OVERSCAN, 1.0 + OVERSCAN),
+            (pointer.aim.1 + delta.1).clamp(-OVERSCAN, 1.0 + OVERSCAN),
+        );
+        let aim = pointer.aim;
+        drop(pointer);
+
+        self.apply_ir_pointer(aim);
+    }
+
+    pub fn drag_ir_pointer(&self, cursor: Point, picture: Size) {
+        let anchor = self.pointer.lock().unwrap().anchor.replace(cursor);
+
+        if let Some(anchor) = anchor {
+            let delta = (
+                (cursor.x - anchor.x) / picture.width,
+                (cursor.y - anchor.y) / picture.height,
+            );
+            self.move_ir_pointer(delta);
+        }
+    }
+
+    fn apply_ir_pointer(&self, aim: (f32, f32)) {
         if self.platform != Platform::Wii {
             return;
         }
-        let (ir_x, ir_y) = gecko::input::aim_to_ir(aim_x, aim_y);
+        let (ir_x, ir_y) = gecko::input::aim_to_ir(aim.0, aim.1);
         let mut input_guard = self.input.lock().unwrap();
         if let HostInput::Wii { ir_pointer, .. } = &mut *input_guard {
             *ir_pointer = Some((ir_x, ir_y));
@@ -260,6 +316,10 @@ impl PlayerState {
 
     pub fn fps(&self) -> (f32, f32) {
         fps::read(&self.fps)
+    }
+
+    pub fn aspect(&self) -> TargetAspect {
+        self.aspect
     }
 
     pub fn capture_frame(&self) -> Option<CapturedFrame> {
@@ -313,6 +373,17 @@ fn player_thread(
 ) {
     tracing::warn!(?format, path = %params.disc_path.display(), "player booting");
 
+    if params.format == Format::Nand {
+        let (renderer, sink) = self::create_renderer(&state, device, queue, format);
+        let files = params
+            .starlet_lle
+            .as_ref()
+            .expect("System Menu boot requires Starlet LLE files");
+        let emu = Wii::boot_system_menu(files, SdCard::default());
+        self::finish_boot(state, params, renderer, sink, emu, SYSTEM_MENU_ID.to_owned());
+        return;
+    }
+
     let data = match std::fs::read(&params.disc_path) {
         Ok(b) => b,
         Err(err) => {
@@ -324,19 +395,16 @@ fn player_thread(
         return;
     }
 
-    let (renderer, sink) = Renderer::new(device, queue, format, state.aspect, state.upscale);
-    {
-        let first_frame = state.first_frame.clone();
-        renderer.set_frame_ready_callback(move |_| {
-            first_frame.store(true, Ordering::Relaxed);
-        });
-    }
+    let (renderer, sink) = self::create_renderer(&state, device, queue, format);
 
     if params.format == Format::Dol {
         let game_id = gecko::jit::cache::dol_cache_id(&data);
         let dol = image::Dol::parse(data);
         match state.platform {
-            Platform::Wii => self::finish_boot(state, params, renderer, sink, Wii::with_image(&dol), game_id),
+            Platform::Wii => {
+                let emu = Wii::with_image_and_starlet_lle(&dol, params.starlet_lle.as_ref(), SdCard::default());
+                self::finish_boot(state, params, renderer, sink, emu, game_id)
+            }
             Platform::Gcn => self::finish_boot(state, params, renderer, sink, GameCube::with_image(&dol), game_id),
         }
         return;
@@ -346,12 +414,30 @@ fn player_thread(
     let game_id = dvd.header().game_id();
 
     match state.platform {
-        Platform::Wii => self::finish_boot(state, params, renderer, sink, Wii::apploader_hle(dvd).build(), game_id),
+        Platform::Wii => {
+            let emu = Wii::apploader_hle(dvd).starlet_lle(params.starlet_lle.clone()).build();
+            self::finish_boot(state, params, renderer, sink, emu, game_id)
+        }
         Platform::Gcn => {
             let emu = self::build_gamecube(dvd, &params);
             self::finish_boot(state, params, renderer, sink, emu, game_id);
         }
     }
+}
+
+fn create_renderer(
+    state: &PlayerState,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    format: wgpu::TextureFormat,
+) -> (Renderer, backend_wgpu::sink::ThreadedSink) {
+    let (renderer, sink) = Renderer::new(device, queue, format, state.aspect, state.upscale);
+    let first_frame = state.first_frame.clone();
+    renderer.set_frame_ready_callback(move |_| {
+        first_frame.store(true, Ordering::Relaxed);
+    });
+
+    (renderer, sink)
 }
 
 fn finish_boot<const S: gecko::system::SystemId>(
@@ -468,6 +554,21 @@ fn validate(
 Place it under {} or set an explicit path in config.toml.",
         system_dir.display(),
     ))
+}
+
+fn missing_console_files(config: &Config, format: Format) -> String {
+    let purpose = if format == Format::Nand {
+        "The Wii System Menu requires"
+    } else {
+        "Starlet LLE (Wii) is enabled and requires"
+    };
+
+    format!(
+        "{purpose} {BOOT0_FILE}, {OTP_FILE} and {NAND_IMAGE_FILE}. Import them with Settings > Guided Setup > Show advanced.
+
+Place them under {} or set explicit paths in config.toml.",
+        config.starlet_dir_resolved().display(),
+    )
 }
 
 fn load_dsp_roms<const S: gecko::system::SystemId>(

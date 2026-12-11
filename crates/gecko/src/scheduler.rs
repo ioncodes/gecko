@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use crate::flipper::vi::regs::RefreshRate;
 use crate::system::{self, System, SystemId};
@@ -14,6 +15,11 @@ pub const fn cpu_clock(system: SystemId) -> u64 {
         system::GC  => 486_000_000,
         _ => unreachable!(),
     }
+}
+
+#[inline(always)]
+pub fn cycles_to_duration(system: SystemId, cycles: u64) -> Duration {
+    Duration::from_nanos((u128::from(cycles) * 1_000_000_000 / u128::from(cpu_clock(system))) as u64)
 }
 
 #[inline(always)]
@@ -95,7 +101,7 @@ impl Handler {
             Handler::DiTransferDone => crate::dvd::transfer_done_handler::<SYSTEM>,
             Handler::ViHalfLine => crate::flipper::vi::half_line_handler::<SYSTEM>,
             Handler::AramDma => crate::flipper::dsp::regs::aram_dma_handler::<SYSTEM>,
-            Handler::IpcDeliver => crate::starlet::deliver_pending::<SYSTEM>,
+            Handler::IpcDeliver => crate::hollywood::starlet::deliver_pending::<SYSTEM>,
             Handler::MemcardCmdDone0 => crate::flipper::exi::memcard_cmd_done::<0, SYSTEM>,
             Handler::MemcardCmdDone1 => crate::flipper::exi::memcard_cmd_done::<1, SYSTEM>,
             Handler::MemcardCmdDone2 => crate::flipper::exi::memcard_cmd_done::<2, SYSTEM>,
@@ -116,6 +122,7 @@ struct ScheduledEvent {
 pub struct Scheduler<const SYSTEM: SystemId> {
     pub cycles: u64,
     pub(crate) next_deadline: u64,
+    parked_deadline: Option<u64>,
     pub(crate) timebase_offset: i64,
     events: VecDeque<ScheduledEvent>,
     #[cfg(feature = "jit-stats")]
@@ -127,6 +134,7 @@ impl<const SYSTEM: SystemId> Scheduler<SYSTEM> {
         Scheduler {
             cycles: 0,
             next_deadline: u64::MAX,
+            parked_deadline: None,
             timebase_offset: 0,
             events: VecDeque::with_capacity(8),
             #[cfg(feature = "jit-stats")]
@@ -136,7 +144,26 @@ impl<const SYSTEM: SystemId> Scheduler<SYSTEM> {
 
     #[inline(always)]
     pub fn refresh_deadline(&mut self) {
-        self.next_deadline = self.events.front().map_or(u64::MAX, |e| e.deadline);
+        let deadline = self.events.front().map_or(u64::MAX, |e| e.deadline);
+
+        match &mut self.parked_deadline {
+            Some(parked) => *parked = deadline,
+            None => self.next_deadline = deadline,
+        }
+    }
+
+    pub fn request_exit(&mut self) {
+        if self.parked_deadline.is_none() {
+            self.parked_deadline = Some(self.next_deadline);
+        }
+
+        self.next_deadline = 0;
+    }
+
+    pub fn resume_after_exit(&mut self) {
+        if let Some(deadline) = self.parked_deadline.take() {
+            self.next_deadline = deadline;
+        }
     }
 
     pub fn timebase(&self) -> u64 {
@@ -167,7 +194,10 @@ impl<const SYSTEM: SystemId> Scheduler<SYSTEM> {
     pub fn schedule_at(&mut self, deadline: u64, handler: Handler) {
         let pos = self.events.partition_point(|e| e.deadline <= deadline);
         self.events.insert(pos, ScheduledEvent { deadline, handler });
-        self.next_deadline = self.next_deadline.min(deadline);
+        match &mut self.parked_deadline {
+            Some(parked) => *parked = (*parked).min(deadline),
+            None => self.next_deadline = self.next_deadline.min(deadline),
+        }
     }
 
     pub fn cancel(&mut self, handler: Handler) {
@@ -266,12 +296,7 @@ impl<const SYSTEM: SystemId> Scheduler<SYSTEM> {
 /// Reschedules itself every frame.
 pub fn vsync_handler<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     if !sys.vi_present_seen_this_frame {
-        sys.vsync_pending = true;
-
-        #[cfg(feature = "fps-counter")]
-        {
-            sys.fps_counter.vsync_count += 1;
-        }
+        crate::flipper::gx::present_xfb(sys);
     }
 
     sys.vi_present_seen_this_frame = false;
@@ -287,7 +312,7 @@ pub fn reseed_vsync<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
 
 #[inline(always)]
 pub const fn input_poll_interval(system: SystemId) -> u64 {
-    self::cpu_clock(system) / crate::hollywood::ipc::usb::REPORT_HZ
+    self::cpu_clock(system) / crate::hollywood::starlet::hle::usb::REPORT_HZ
 }
 
 /// Reschedules itself at the Wiimote's 200Hz (TODO VERIFY) report rate. Samples

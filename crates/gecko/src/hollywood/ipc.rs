@@ -1,155 +1,13 @@
-pub mod di;
-pub mod es;
-pub mod fs;
-pub mod net;
-pub mod sdio;
-pub mod stm;
-pub mod sysconf;
-pub mod usb;
-
-use crate::dvd::DvdInterface;
-use crate::flipper::pi::ProcessorInterface;
 use crate::hollywood::regs::{ArmCtrl, ArmMsg, PpcCtrl, PpcMsg};
-use crate::mmio::Mmio;
-use crate::scheduler::Scheduler;
-use crate::system::{System, SystemId, WII};
+use crate::{System, SystemId};
 
-pub const IPC_EINVAL: i32 = -4;
-pub const IPC_ENOENT: i32 = -6;
-
-pub const IPC_HUNG: i32 = i32::MIN;
-
-pub struct DeviceContext<'a> {
-    pub mmio: &'a mut Mmio<{ WII }>,
-    pub scheduler: &'a mut Scheduler<{ WII }>,
-    pub di: &'a mut DvdInterface,
-    pub pi: &'a mut ProcessorInterface,
-    pub device_path: String,
-    pub reload_ios: Option<&'static crate::wii::ios::MemoryValues>,
-}
-
-/// Guest address of ioctlv vector `idx`.
-#[inline(always)]
-pub(crate) fn vec_data<const SYS: SystemId>(mmio: &Mmio<SYS>, vec_ptr: u32, idx: u32) -> u32 {
-    mmio.phys_read_u32(vec_ptr + idx * 8)
-}
-
-/// Length of ioctlv vector `idx`.
-#[inline(always)]
-pub(crate) fn vec_len<const SYS: SystemId>(mmio: &Mmio<SYS>, vec_ptr: u32, idx: u32) -> u32 {
-    mmio.phys_read_u32(vec_ptr + idx * 8 + 4)
-}
-
-/// Whether the ioctlv vectors have exactly the lengths in `lens`.
-pub(crate) fn vec_lens_match<const SYS: SystemId>(mmio: &Mmio<SYS>, vec_ptr: u32, lens: &[u32]) -> bool {
-    (0..)
-        .zip(lens)
-        .all(|(idx, &len)| self::vec_len(mmio, vec_ptr, idx) == len)
-}
-
-pub trait IosDevice: Send {
-    fn open(&mut self, _ctx: &mut DeviceContext<'_>, _mode: u32) -> i32 {
-        0
-    }
-
-    fn close(&mut self, _ctx: &mut DeviceContext<'_>) -> i32 {
-        0
-    }
-
-    fn read(&mut self, ctx: &mut DeviceContext<'_>, out_ptr: u32, out_len: u32) -> i32 {
-        tracing::warn!(
-            device = &ctx.device_path,
-            out_ptr = format!("{out_ptr:#010X}"),
-            out_len,
-            "IOS_Read: unimplemented"
-        );
-        IPC_EINVAL
-    }
-
-    fn write(&mut self, ctx: &mut DeviceContext<'_>, in_ptr: u32, in_len: u32) -> i32 {
-        tracing::warn!(
-            device = &ctx.device_path,
-            in_ptr = format!("{in_ptr:#010X}"),
-            in_len,
-            "IOS_Write: unimplemented"
-        );
-        IPC_EINVAL
-    }
-
-    fn seek(&mut self, ctx: &mut DeviceContext<'_>, offset: i32, whence: i32) -> i32 {
-        tracing::warn!(device = &ctx.device_path, offset, whence, "IOS_Seek: unimplemented");
-        0
-    }
-
-    fn ioctl(
-        &mut self,
-        ctx: &mut DeviceContext<'_>,
-        cmd: u32,
-        in_ptr: u32,
-        in_len: u32,
-        out_ptr: u32,
-        out_len: u32,
-    ) -> i32 {
-        tracing::warn!(
-            device = &ctx.device_path,
-            cmd = format!("{cmd:#010X}"),
-            in_buf = format!("{:02X?}", ctx.mmio.phys_slice(in_ptr, in_len as usize)),
-            in_len,
-            out_buf = format!("{:02X?}", ctx.mmio.phys_slice(out_ptr, out_len as usize)),
-            out_len,
-            "IOS_Ioctl: unimplemented"
-        );
-        IPC_EINVAL
-    }
-
-    fn ioctlv(&mut self, ctx: &mut DeviceContext<'_>, cmd: u32, in_count: u32, io_count: u32, vec_ptr: u32) -> i32 {
-        tracing::warn!(
-            device = &ctx.device_path,
-            cmd = format!("{cmd:#010X}"),
-            in_count,
-            io_count,
-            vec_ptr = format!("{vec_ptr:#010X}"),
-            "IOS_Ioctlv: unimplemented"
-        );
-        IPC_EINVAL
-    }
-
-    fn set_wiimote_buttons(&mut self, _buttons: u16) -> bool {
-        false
-    }
-
-    fn save_state(&mut self, _w: &mut crate::savestate::StateWriter) {}
-
-    fn load_state(&mut self, _r: &mut crate::savestate::StateReader<'_>) -> Result<(), crate::savestate::StateError> {
-        Ok(())
-    }
-
-    fn host_file_state(&mut self) -> Option<(u32, u64)> {
-        None
-    }
-
-    fn set_wiimote_shake(&mut self, _active: bool) {}
-
-    fn set_widescreen(&mut self, _widescreen: bool) {}
-
-    fn set_wiimote_options(&mut self, _attached: bool, _sideways: bool) {}
-
-    fn set_wiimote_accel(&mut self, _accel: Option<[f32; 3]>) {}
-
-    fn wiimote_rumble(&self) -> bool {
-        false
-    }
-
-    fn set_nunchuk(&mut self, _buttons: u8, _stick_x: u8, _stick_y: u8) -> bool {
-        false
-    }
-
-    fn set_ir_pointer(&mut self, _pointer: Option<(u16, u16)>) -> bool {
-        false
-    }
-
-    fn tick_input_report(&mut self) {}
-}
+pub(crate) const IOS_OPEN: u32 = 1;
+pub(crate) const IOS_CLOSE: u32 = 2;
+pub(crate) const IOS_READ: u32 = 3;
+pub(crate) const IOS_WRITE: u32 = 4;
+pub(crate) const IOS_SEEK: u32 = 5;
+pub(crate) const IOS_IOCTL: u32 = 6;
+pub(crate) const IOS_IOCTLV: u32 = 7;
 
 #[derive(Clone, Copy)]
 pub struct Ipc {
@@ -168,6 +26,49 @@ impl Ipc {
             armctrl: ArmCtrl::from_raw(0),
         }
     }
+
+    pub(crate) fn arm_control(&self) -> ArmCtrl {
+        self.armctrl
+            .with_reply(self.ppcctrl.arm_response())
+            .with_ppc_response_ack(self.ppcctrl.ack_response())
+            .with_ppc_request(self.ppcctrl.execute())
+            .with_ack_request(self.ppcctrl.arm_post_ack())
+    }
+
+    pub(crate) fn write_ppc_control(&mut self, value: PpcCtrl) {
+        self.ppcctrl = value
+            .with_execute(self.ppcctrl.execute() || value.execute())
+            .with_ack_response(self.ppcctrl.ack_response() || value.ack_response())
+            .with_arm_response(self.ppcctrl.arm_response() && !value.arm_response())
+            .with_arm_post_ack(self.ppcctrl.arm_post_ack() && !value.arm_post_ack());
+    }
+
+    pub(crate) fn write_arm_control(&mut self, value: ArmCtrl) {
+        self.armctrl = value;
+        self.ppcctrl = self
+            .ppcctrl
+            .with_execute(self.ppcctrl.execute() && !value.ppc_request())
+            .with_ack_response(self.ppcctrl.ack_response() && !value.ppc_response_ack())
+            .with_arm_response(self.ppcctrl.arm_response() || value.reply())
+            .with_arm_post_ack(self.ppcctrl.arm_post_ack() || value.ack_request());
+    }
+
+    pub(crate) fn arm_irq_pending(&self) -> bool {
+        (self.ppcctrl.execute() && self.armctrl.irq_ppc_request())
+            || (self.ppcctrl.ack_response() && self.armctrl.irq_ppc_response_ack())
+    }
+
+    pub(crate) fn ppc_irq_pending(&self) -> bool {
+        (self.ppcctrl.arm_response() && self.ppcctrl.irq_arm_response())
+            || (self.ppcctrl.arm_post_ack() && self.ppcctrl.irq_arm_post_ack())
+    }
+}
+
+pub(crate) fn refresh_interrupt<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
+    if sys.hollywood.ipc.ppc_irq_pending() {
+        sys.hollywood.irq.cause = sys.hollywood.irq.cause.with_ipc(true);
+    }
+    super::irq::route_to_pi(sys);
 }
 
 crate::mmio_device_dispatch! {
@@ -179,31 +80,4 @@ crate::mmio_device_dispatch! {
         crate::hollywood::regs::ArmMsg,
         crate::hollywood::regs::ArmCtrl,
     ],
-}
-
-pub fn deliver_response<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd_paddr: u32, result: i32) {
-    let cmd_type = sys.mmio.phys_read_u32(cmd_paddr);
-    sys.mmio.phys_write_u32(cmd_paddr + 0x04, result as u32);
-    sys.mmio.phys_write_u32(cmd_paddr + 0x08, cmd_type);
-    sys.hollywood.ipc.armmsg = ArmMsg::from_raw(cmd_paddr);
-    sys.hollywood.ipc.ppcctrl = sys
-        .hollywood
-        .ipc
-        .ppcctrl
-        .with_arm_response(true)
-        .with_arm_post_ack(true);
-    tracing::debug!(
-        cmd_paddr = format!("{cmd_paddr:#010X}"),
-        cmd_type,
-        result,
-        irq_mask = sys.hollywood.irq.mask.raw(),
-        "deliver_response: posting reply"
-    );
-    crate::hollywood::irq::assert_ipc(sys);
-}
-
-pub fn deliver_ack<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
-    sys.hollywood.ipc.ppcctrl = sys.hollywood.ipc.ppcctrl.with_arm_post_ack(true);
-    tracing::debug!("deliver_ack: relaunch without reply");
-    crate::hollywood::irq::assert_ipc(sys);
 }

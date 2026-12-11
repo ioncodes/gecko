@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 const MAGIC: [u8; 4] = *b"GBLK";
 
-pub const JIT_VERSION: u32 = 2;
+pub const JIT_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
@@ -30,7 +30,7 @@ pub struct CachedBlockPpc {
 #[derive(Clone, Copy, Debug)]
 pub struct CachedBlockDsp {
     pub pc: u16,
-    pub instr_count: u16,
+    pub words: u16,
     pub hash: u64,
 }
 
@@ -41,6 +41,10 @@ pub struct CachedVtxKey {
     pub vat_a: u32,
     pub vat_b: u32,
     pub vat_c: u32,
+    pub texgen_count: u32,
+    pub dual_texgen: bool,
+    pub texgens: [u32; 8],
+    pub dual_texgens: [u32; 8],
 }
 
 #[inline]
@@ -205,7 +209,7 @@ pub fn save_dsp_blocks(path: &Path, system: CachedSystem, blocks: &[CachedBlockD
         self::write_header(&mut file, CachedKind::Dsp, system, blocks.len() as u32)?;
         for b in blocks {
             file.write_all(&b.pc.to_le_bytes())?;
-            file.write_all(&b.instr_count.to_le_bytes())?;
+            file.write_all(&b.words.to_le_bytes())?;
             file.write_all(&b.hash.to_le_bytes())?;
         }
         file.sync_data().ok();
@@ -234,7 +238,7 @@ pub fn load_dsp_blocks(path: &Path) -> std::io::Result<Vec<CachedBlockDsp>> {
 
         blocks.push(CachedBlockDsp {
             pc: u16::from_le_bytes(pc_bytes),
-            instr_count: u16::from_le_bytes(count_bytes),
+            words: u16::from_le_bytes(count_bytes),
             hash: u64::from_le_bytes(hash_bytes),
         });
     }
@@ -253,11 +257,19 @@ pub fn save_vtx_keys(path: &Path, system: CachedSystem, keys: &[CachedVtxKey]) -
         self::write_header(&mut file, CachedKind::Vtx, system, keys.len() as u32)?;
 
         for k in keys {
-            file.write_all(&k.vcd_lo.to_le_bytes())?;
-            file.write_all(&k.vcd_hi.to_le_bytes())?;
-            file.write_all(&k.vat_a.to_le_bytes())?;
-            file.write_all(&k.vat_b.to_le_bytes())?;
-            file.write_all(&k.vat_c.to_le_bytes())?;
+            let header = [
+                k.vcd_lo,
+                k.vcd_hi,
+                k.vat_a,
+                k.vat_b,
+                k.vat_c,
+                k.texgen_count,
+                k.dual_texgen as u32,
+            ];
+
+            for word in header.into_iter().chain(k.texgens).chain(k.dual_texgens) {
+                file.write_all(&word.to_le_bytes())?;
+            }
         }
 
         file.sync_data().ok();
@@ -287,6 +299,14 @@ pub fn load_vtx_keys(path: &Path) -> std::io::Result<Vec<CachedVtxKey>> {
         let vat_a = read_word(&mut file, &mut buf)?;
         let vat_b = read_word(&mut file, &mut buf)?;
         let vat_c = read_word(&mut file, &mut buf)?;
+        let texgen_count = read_word(&mut file, &mut buf)?;
+        let dual_texgen = read_word(&mut file, &mut buf)? != 0;
+        let mut texgens = [0; 8];
+        let mut dual_texgens = [0; 8];
+
+        for word in texgens.iter_mut().chain(dual_texgens.iter_mut()) {
+            *word = read_word(&mut file, &mut buf)?;
+        }
 
         keys.push(CachedVtxKey {
             vcd_lo,
@@ -294,6 +314,10 @@ pub fn load_vtx_keys(path: &Path) -> std::io::Result<Vec<CachedVtxKey>> {
             vat_a,
             vat_b,
             vat_c,
+            texgen_count,
+            dual_texgen,
+            texgens,
+            dual_texgens,
         });
     }
 

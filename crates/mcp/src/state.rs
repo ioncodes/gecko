@@ -88,6 +88,7 @@ impl EmuState {
 }
 
 pub struct Shared {
+    pub starlet_lle: Option<gecko::ConsoleFiles>,
     pub state: Mutex<EmuState>,
     pub cv: Condvar,
     pub gx: Arc<Mutex<GxRenderer>>,

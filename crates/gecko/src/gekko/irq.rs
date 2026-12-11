@@ -1,6 +1,8 @@
 use crate::gekko::spr::Srr0;
 use crate::system::{System, SystemId};
 
+pub const EXCEPTION_PREFIX_BASE: u32 = 0xFFF0_0000;
+
 // Exception vectors
 #[rustfmt::skip] pub const IRQ_SYSTEM_RESET: u32         = crate::mmio::virt_to_phys(0x8000_0100);
 #[rustfmt::skip] pub const IRQ_MACHINE_CHECK: u32        = crate::mmio::virt_to_phys(0x8000_0200);
@@ -20,7 +22,7 @@ use crate::system::{System, SystemId};
 impl<const SYSTEM: SystemId> System<SYSTEM> {
     pub fn cause_external_interrupt(&mut self) {
         let base: u32 = if self.gekko.msr.exception_prefix() {
-            0xFFF0_0000
+            EXCEPTION_PREFIX_BASE
         } else {
             0
         };
@@ -53,7 +55,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     pub fn cause_decrementer_interrupt(&mut self) {
         let base: u32 = if self.gekko.msr.exception_prefix() {
-            0xFFF0_0000
+            EXCEPTION_PREFIX_BASE
         } else {
             0
         };
@@ -85,7 +87,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     pub fn cause_trap_exception(&mut self) {
         let base: u32 = if self.gekko.msr.exception_prefix() {
-            0xFFF0_0000
+            EXCEPTION_PREFIX_BASE
         } else {
             0
         };
@@ -124,7 +126,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     #[inline(always)]
     pub fn cause_fp_unavailable(&mut self) {
         let base: u32 = if self.gekko.msr.exception_prefix() {
-            0xFFF0_0000
+            EXCEPTION_PREFIX_BASE
         } else {
             0
         };
@@ -164,7 +166,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     #[inline(always)]
     pub fn cause_fp_program_exception(&mut self) {
         let base: u32 = if self.gekko.msr.exception_prefix() {
-            0xFFF0_0000
+            EXCEPTION_PREFIX_BASE
         } else {
             0
         };
@@ -221,9 +223,20 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
     }
 
+    pub fn cause_pending_jit_exception(&mut self) {
+        match std::mem::take(&mut self.gekko.jit_exception) {
+            IRQ_FP_UNAVAILABLE => self.cause_fp_unavailable(),
+            IRQ_SYSTEM_CALL => self.cause_syscall_interrupt(),
+            IRQ_PROGRAM => self.cause_trap_exception(),
+            vector => unreachable!("pending JIT exception vector {vector:#X}"),
+        }
+
+        self.gekko.pc = self.gekko.nia;
+    }
+
     pub fn cause_syscall_interrupt(&mut self) {
         let base: u32 = if self.gekko.msr.exception_prefix() {
-            0xFFF0_0000
+            EXCEPTION_PREFIX_BASE
         } else {
             0
         };

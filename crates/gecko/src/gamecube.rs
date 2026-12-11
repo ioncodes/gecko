@@ -32,6 +32,11 @@ impl GameCube {
         tracing::info!("Apploader: {apploader_version}");
 
         let mut emulator = Self::new(IPL_ENTRY);
+        emulator.exi.attach_device(
+            ExiMacronix::CHANNEL,
+            ExiMacronix::DEVICE,
+            Box::new(ExiMacronix::new(crate::ipl::hle_rom())),
+        );
 
         // BATs
         emulator.gekko.spr.dbat0u = 0x8000_1FFF;
@@ -66,6 +71,17 @@ impl GameCube {
         let cpu_clock = crate::scheduler::cpu_clock(GC) as u32;
         emulator.mmio.phys_write_u32(0xF8, cpu_clock / 3);
         emulator.mmio.phys_write_u32(0xFC, cpu_clock);
+
+        let ntsc = dvd.header().is_ntsc();
+        emulator.mmio.phys_write_u32(0xCC, if ntsc { 0 } else { 1 });
+
+        if !ntsc {
+            emulator
+                .vi
+                .preset_ipl_display(crate::flipper::vi::regs::VideoFormat::Pal);
+            crate::flipper::vi::ensure_half_line_scheduled(&mut emulator);
+            crate::scheduler::reseed_vsync(&mut emulator);
+        }
 
         // Syscall stub? rfi
         emulator.mmio.phys_write_u32(0x0C00, 0x4C00_0064);

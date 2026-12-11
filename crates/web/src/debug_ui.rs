@@ -1,5 +1,5 @@
 use dbglib::{Debugger, EmulatorState};
-use gecko::gamecube::GameCube;
+use gecko::{System, SystemId};
 use image::symbols::SymbolTable;
 
 pub struct DebugState {
@@ -55,7 +55,7 @@ impl Default for DebugState {
 }
 
 impl DebugState {
-    pub fn tick(&mut self, emulator: &mut GameCube) {
+    pub fn tick<const S: SystemId>(&mut self, emulator: &mut System<S>) {
         if let Some(open) = self.dvd_cover_open.take() {
             if open {
                 emulator.open_cover();
@@ -79,7 +79,7 @@ impl DebugState {
         self.debugger.tick(emulator);
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, emulator: &GameCube) {
+    pub fn show<const S: SystemId>(&mut self, ctx: &egui::Context, emulator: &System<S>) {
         egui::Window::new("Debug")
             .title_bar(false)
             .resizable(false)

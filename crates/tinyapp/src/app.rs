@@ -1,9 +1,8 @@
 use backend_wgpu::capture::{self, CaptureRequest, ScreenshotControl};
 use egui::ViewportId;
 use gecko::HostInput;
-#[cfg(feature = "fps-counter")]
 use gecko::fps::{self, FpsShared};
-use gecko::hollywood::ipc::usb;
+use gecko::hollywood::starlet::hle::usb;
 use spin_sleep::SpinSleeper;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,10 +31,7 @@ pub struct State {
     egui_ctx: egui::Context,
     egui_renderer: egui_wgpu::Renderer,
     egui_winit: egui_winit::State,
-    #[cfg(not(feature = "fps-counter"))]
-    last_frame: Instant,
     screenshots: ScreenshotControl,
-    #[cfg(feature = "fps-counter")]
     fps_shared: FpsShared,
     intended_present_time: Option<Instant>,
     frame_period: Duration,
@@ -53,7 +49,7 @@ impl State {
         surface: wgpu::Surface<'static>,
         surface_config: wgpu::SurfaceConfiguration,
         renderer: backend_wgpu::sink::Renderer,
-        #[cfg(feature = "fps-counter")] fps_shared: FpsShared,
+        fps_shared: FpsShared,
     ) -> Self {
         let egui_ctx = egui::Context::default();
         let egui_renderer =
@@ -69,10 +65,7 @@ impl State {
             egui_ctx,
             egui_renderer,
             egui_winit,
-            #[cfg(not(feature = "fps-counter"))]
-            last_frame: Instant::now(),
             screenshots: ScreenshotControl::new(),
-            #[cfg(feature = "fps-counter")]
             fps_shared,
             intended_present_time: None,
             frame_period: FRAME_PERIOD_60HZ,
@@ -149,19 +142,10 @@ impl State {
         };
         let view = frame.texture.create_view(&Default::default());
 
-        #[cfg(feature = "fps-counter")]
         let (fps, native_pct) = if waiting {
             (0.0, 0.0)
         } else {
             fps::read(&self.fps_shared)
-        };
-        #[cfg(not(feature = "fps-counter"))]
-        let fps = if waiting {
-            0.0
-        } else {
-            let delta = self.last_frame.elapsed().as_secs_f64();
-            self.last_frame = Instant::now();
-            if delta > 0.0 { 1.0 / delta } else { 0.0 }
         };
 
         let pending_capture = if waiting {
@@ -191,7 +175,7 @@ impl State {
         let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
             let ctx = ui.ctx().clone();
             if let Some(message) = notice {
-                egui::Window::new("Wii input")
+                egui::Window::new("Status")
                     .title_bar(false)
                     .resizable(false)
                     .movable(false)
@@ -255,10 +239,7 @@ impl State {
                     .anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0])
                     .frame(frame)
                     .show(&ctx, |ui| {
-                        #[cfg(feature = "fps-counter")]
                         ui.label(egui::RichText::new(format!("{fps:.1} FPS  {native_pct:.1}%")).monospace());
-                        #[cfg(not(feature = "fps-counter"))]
-                        ui.label(egui::RichText::new(format!("{fps:.1} FPS")).monospace());
                     });
             }
         });
@@ -338,7 +319,7 @@ impl State {
 
 pub struct App {
     pub input: Arc<Mutex<HostInput>>,
-    pub wii_notice: Option<(Instant, &'static str)>,
+    pub notice: Option<(Instant, String)>,
     pub window: Option<Arc<Window>>,
     pub state: Option<State>,
     pub present_mode: wgpu::PresentMode,
@@ -347,7 +328,6 @@ pub struct App {
     pub shutdown_requested: Arc<AtomicBool>,
     pub start_gate: Arc<AtomicBool>,
     pub savestate_requests: Arc<crate::SavestateRequests>,
-    #[cfg(feature = "fps-counter")]
     pub fps_shared: FpsShared,
 }
 
@@ -418,7 +398,6 @@ impl ApplicationHandler<crate::UserEvent> for App {
             surface,
             surface_config,
             init.renderer,
-            #[cfg(feature = "fps-counter")]
             self.fps_shared.clone(),
         );
         window.request_redraw();
@@ -468,7 +447,7 @@ impl ApplicationHandler<crate::UserEvent> for App {
                                     "Wiimote upright"
                                 }
                             };
-                            self.wii_notice = Some((Instant::now(), message));
+                            self.notice = Some((Instant::now(), message.to_owned()));
                             if let Some(window) = &self.window {
                                 window.request_redraw();
                             }
@@ -507,6 +486,7 @@ impl ApplicationHandler<crate::UserEvent> for App {
                     match &mut *input {
                         HostInput::Gc(pad) => crate::update_pad(pad, key, pressed),
                         HostInput::Wii {
+                            gamecube_pad,
                             wiimote_buttons,
                             wiimote_shake,
                             nunchuk_buttons,
@@ -514,6 +494,7 @@ impl ApplicationHandler<crate::UserEvent> for App {
                             nunchuk_stick_y,
                             ..
                         } => {
+                            crate::update_pad(gamecube_pad, key, pressed);
                             crate::update_wiimote_keys(wiimote_buttons, key, pressed);
                             crate::update_wiimote_motion_keys(wiimote_shake, key, pressed);
                             crate::update_nunchuk_keys(nunchuk_buttons, nunchuk_stick_x, nunchuk_stick_y, key, pressed);
@@ -577,12 +558,17 @@ impl ApplicationHandler<crate::UserEvent> for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if let Some(message) = self.savestate_requests.status.lock().unwrap().take() {
+                    self.notice = Some((Instant::now(), message));
+                }
+
                 let waiting = self.waiting();
                 if let (Some(state), Some(window)) = (&mut self.state, &self.window) {
                     let notice = self
-                        .wii_notice
-                        .filter(|(at, _)| at.elapsed() < Duration::from_secs(3))
-                        .map(|(_, text)| text);
+                        .notice
+                        .as_ref()
+                        .filter(|(at, _)| at.elapsed() < Duration::from_secs(5))
+                        .map(|(_, text)| text.as_str());
                     state.render(window, waiting, notice);
                 }
             }

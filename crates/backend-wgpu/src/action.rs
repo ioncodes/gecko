@@ -296,7 +296,7 @@ impl GxRenderer {
                         .iter()
                         .any(|k| k.tex_keys.iter().flatten().any(|t| t.ram_addr == tid.ram_addr))
                 {
-                    self.flush_draws_keep_vertices(device, queue);
+                    self.flush_draws_keep_vertices(device);
                 }
                 if !keep_cached && let Some(entry) = self.efb_copy_cache.remove(&tid.ram_addr) {
                     self.return_to_pool(entry.texture, entry.view);
@@ -396,7 +396,7 @@ impl GxRenderer {
                     .iter()
                     .any(|k| k.tex_keys.iter().flatten().any(|t| t.ram_addr == id.ram_addr))
                 {
-                    self.flush_draws_keep_vertices(device, queue);
+                    self.flush_draws_keep_vertices(device);
                 }
 
                 let entry = self.efb_copy_cache.get(&id.ram_addr).expect("missing palette EFB copy");
@@ -456,7 +456,7 @@ impl GxRenderer {
                 );
             }
             GxAction::InvalidateStateCaches | GxAction::InvalidateCaches => {
-                self.flush_pending_draws(device, queue);
+                self.flush_pending_draws(device);
                 let _ = self.submit_pending(queue);
                 self.texture_cache.clear();
                 let drained: Vec<_> = self.efb_copy_cache.drain().map(|(_, e)| (e.texture, e.view)).collect();
@@ -470,7 +470,7 @@ impl GxRenderer {
             }
             #[cfg(not(target_arch = "wasm32"))]
             GxAction::DumpTextures { dir } => {
-                self.flush_pending_draws(device, queue);
+                self.flush_pending_draws(device);
                 self.dump_textures(device, queue, dir);
             }
             GxAction::SetTexture {
@@ -707,6 +707,7 @@ impl GxRenderer {
             }
 
             GxAction::CopyXfb {
+                filter,
                 id,
                 src_x,
                 src_y,
@@ -722,10 +723,10 @@ impl GxRenderer {
                 z_update,
                 alpha_supported,
             } => {
-                self.flush_pending_draws(device, queue);
+                self.flush_pending_draws(device);
                 self.execute_copy_xfb(
                     device,
-                    queue,
+                    *filter,
                     *id,
                     *src_x,
                     *src_y,
@@ -744,16 +745,17 @@ impl GxRenderer {
             }
 
             GxAction::PresentXfb { width, height, parts } => {
-                self.flush_pending_draws(device, queue);
+                self.flush_pending_draws(device);
                 self.execute_present_xfb(device, queue, *width, *height, parts);
             }
 
             GxAction::PresentRawXfb { width, height, pixels } => {
-                self.flush_pending_draws(device, queue);
+                self.flush_pending_draws(device);
                 self.execute_present_raw_xfb(device, queue, *width, *height, pixels);
             }
 
             GxAction::CopyEfbToTexture {
+                filter,
                 dest_addr,
                 src_x,
                 src_y,
@@ -772,10 +774,10 @@ impl GxRenderer {
                 depth_copy,
                 is_intensity,
             } => {
-                self.flush_pending_draws(device, queue);
+                self.flush_pending_draws(device);
                 self.execute_copy_efb_to_texture(
                     device,
-                    queue,
+                    *filter,
                     *dest_addr,
                     *src_x,
                     *src_y,
@@ -792,7 +794,6 @@ impl GxRenderer {
                 if *clear {
                     self.clear_efb_region(
                         device,
-                        queue,
                         *src_x,
                         *src_y,
                         *src_w,
@@ -809,13 +810,13 @@ impl GxRenderer {
     }
 
     /// Flush accumulated draw calls into a render pass.
-    pub fn flush_pending_draws(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        if self.flush_draws_keep_vertices(device, queue) {
+    pub fn flush_pending_draws(&mut self, device: &wgpu::Device) {
+        if self.flush_draws_keep_vertices(device) {
             self.scratch_vertices.clear();
         }
     }
 
-    fn flush_draws_keep_vertices(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+    fn flush_draws_keep_vertices(&mut self, device: &wgpu::Device) -> bool {
         self.poll_compiled_pipelines();
         if self.scratch_draws.is_empty() {
             return false;
@@ -831,12 +832,8 @@ impl GxRenderer {
             self.scratch_draws.len() * self.draw_uniform_stride as usize
         );
 
-        if self.draw_bufs_write_pending {
-            let _ = self.submit_pending(queue);
-        }
-
         let fub = std::mem::take(&mut self.frame_uniform_bytes);
-        self.upload_buffers(device, queue, &fub);
+        self.upload_buffers(device, &fub);
         self.frame_uniform_bytes = fub;
 
         self.execute_action_render_pass(device);
@@ -1290,7 +1287,6 @@ impl GxRenderer {
         encoder.pop_debug_group();
 
         self.current_encoder = Some(encoder);
-        self.draw_bufs_write_pending = true;
 
         #[cfg(feature = "gx-stats")]
         {

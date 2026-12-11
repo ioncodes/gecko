@@ -211,6 +211,7 @@ fn run_stage(
         case 6u: { ras_color = vec4(0.0, 0.0, 0.0, 0.0); }
         default: { ras_color = vec4(indirect.bump_alpha); }
     }
+    ras_color = saturate(ras_color);
 
     var tex_color: vec4<f32>;
     if tex_enabled {

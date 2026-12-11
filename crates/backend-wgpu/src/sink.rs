@@ -20,7 +20,7 @@ pub type FrameReadyCallback = Box<dyn Fn(Instant) + Send + Sync>;
 // Keep only a few GX batches in flight. This used to count individual actions,
 // so leaving it at 4096 after batching would allow thousands of whole frames to
 // accumulate behind the render worker.
-const WORK_QUEUE_LIMIT: usize = 8;
+const WORK_QUEUE_LIMIT: usize = 64;
 
 /// Holds the XFB output texture that the render worker updates and the
 /// windowing thread reads for blitting and screenshots.
@@ -179,10 +179,6 @@ impl RenderWorker {
 
     fn exec_action(&mut self, action: GxAction) {
         self.gx.process_action(&self.device, &self.queue, &action);
-
-        if matches!(&action, GxAction::CopyEfbToTexture { .. }) {
-            let _ = self.gx.submit_pending(&self.queue);
-        }
 
         match action {
             GxAction::PresentXfb { .. } | GxAction::PresentRawXfb { .. } => {
@@ -951,7 +947,7 @@ pub fn snap_size_to_aspect(requested: (u32, u32), target_aspect: TargetAspect) -
 /// sub-rect with the requested width:height, leaving the cleared surface
 /// visible as letterbox/pillarbox bars.
 #[inline(always)]
-pub(crate) fn viewport_for_aspect(target_size: (u32, u32), target_aspect: TargetAspect) -> (f32, f32, f32, f32) {
+pub fn viewport_for_aspect(target_size: (u32, u32), target_aspect: TargetAspect) -> (f32, f32, f32, f32) {
     let (w, h) = (target_size.0.max(1) as f32, target_size.1.max(1) as f32);
     match target_aspect {
         TargetAspect::Stretch => (0.0, 0.0, w, h),

@@ -1,4 +1,3 @@
-use disasm::gekko::GekkoInstruction;
 use disasm::tokenizer::{self, AsmToken};
 use gecko::flipper::dsp::Dsp;
 use gecko::flipper::dsp::core::Registers as DspRegisters;
@@ -14,7 +13,7 @@ pub fn format_trace_line<const SYSTEM: SystemId>(emulator: &System<SYSTEM>) -> S
     let pc = emulator.gekko.pc;
     let raw = emulator.mmio.virt_read_u32(pc);
 
-    if let Some((instr, _)) = GekkoInstruction::decode(emulator.mmio.virt_slice(pc, 4)) {
+    if let Some(instr) = disasm::decode_gekko(raw) {
         let text = format!("{}", instr);
         let comment = reg_comment(&text, &emulator.gekko.gprs, &emulator.gekko.fpr_array());
         let pad = COMMENT_COL.saturating_sub(DISASM_COL + text.len());
@@ -64,13 +63,12 @@ pub fn format_dsp_trace_line(dsp: &Dsp) -> String {
     let pc = dsp.registers.pc;
     let w0 = dsp.read_imem(pc);
     let w1 = dsp.read_imem(pc.wrapping_add(1));
-    let buf = [(w0 >> 8) as u8, w0 as u8, (w1 >> 8) as u8, w1 as u8];
 
-    match disasm::dsp::GcDspInstruction::decode(&buf) {
-        Some((instr, byte_len)) => {
+    match disasm::decode_dsp(w0, w1) {
+        Some((instr, words)) => {
             let text = instr.to_string();
             let comment = dsp_reg_comment(&text, &dsp.registers);
-            let raw = if byte_len == 2 {
+            let raw = if words == 1 {
                 format!("{:04X}     ", w0)
             } else {
                 format!("{:04X} {:04X}", w0, w1)

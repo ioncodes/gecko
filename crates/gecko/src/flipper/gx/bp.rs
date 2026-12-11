@@ -2,7 +2,7 @@ use super::constants::*;
 use super::recorder::MemoryUpdateType;
 use super::regs::*;
 use super::{GraphicsProcessor, diagnostics, draw, texture};
-use crate::host::{GxAction, RenderSink, TextureKey, TextureLod};
+use crate::host::{CopyFilter, GxAction, RenderSink, TextureKey, TextureLod};
 use crate::mmio::{Mmio, RamView, RamViewMut};
 
 impl GraphicsProcessor {
@@ -469,6 +469,21 @@ impl GraphicsProcessor {
         }
     }
 
+    pub fn resend_render_state(&self, renderer: &mut dyn RenderSink) {
+        renderer.exec(GxAction::SetProjection {
+            matrix: self.projection.0,
+            is_perspective: self.xf_mem[XF_PROJECTION_END] == 0,
+        });
+        renderer.exec(GxAction::SetViewport(self.cur_viewport));
+        renderer.exec(GxAction::SetScissor(self.cur_scissor));
+        renderer.exec(GxAction::SetDepthMode(self.cur_zmode));
+        renderer.exec(GxAction::SetBlendMode(self.cur_blend_mode));
+        renderer.exec(GxAction::SetAlphaCompare(self.cur_alpha_compare));
+        renderer.exec(GxAction::SetCullMode(
+            GenMode::from_raw(self.bp_regs[BP_GEN_MODE]).cull_mode(),
+        ));
+    }
+
     /// Resolve every slot whose descriptor regs changed since the last
     /// snapshot. Called right before each draw call, when SETMODE0 +
     /// SETIMAGE0-3 + SETTLUT are guaranteed to describe one consistent
@@ -604,6 +619,11 @@ impl GraphicsProcessor {
         let dest_stride = EfbCopyDstStride::from_raw(self.bp_regs[BP_PE_COPY_DST_STRIDE]).stride_bytes();
 
         let cmd = PeCopyCmd::from_raw(trigger);
+        let filter = CopyFilter::from_registers(
+            CopyFilter0::from_raw(self.bp_regs[BP_PE_COPY_FILTER0]),
+            CopyFilter1::from_raw(self.bp_regs[BP_PE_COPY_FILTER1]),
+            cmd,
+        );
         let copy_to_xfb = cmd.copy_to_xfb();
         let clear = cmd.clear();
         let half = cmd.half();
@@ -679,6 +699,7 @@ impl GraphicsProcessor {
             }
 
             renderer.exec(GxAction::CopyXfb {
+                filter,
                 id: dest_addr,
                 src_x,
                 src_y,
@@ -728,6 +749,7 @@ impl GraphicsProcessor {
                 }
             }
             renderer.exec(GxAction::CopyEfbToTexture {
+                filter,
                 dest_addr,
                 src_x,
                 src_y,

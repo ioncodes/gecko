@@ -4,7 +4,7 @@ use gecko::HostInput;
 use gecko::flipper::si::pad;
 use gecko::flipper::vi::regs::RefreshRate;
 use gecko::gamecube::GameCube;
-use gecko::hollywood::ipc::usb as wiimote;
+use gecko::hollywood::starlet::hle::usb as wiimote;
 use gecko::system::{System, SystemId};
 use gecko::wii::Wii;
 use std::path::PathBuf;

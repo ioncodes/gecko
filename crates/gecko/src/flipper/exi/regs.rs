@@ -1,5 +1,3 @@
-use chapa::BitEnum;
-
 use crate::flipper::exi;
 use crate::mmio::traits::{MmioAccess, MmioRegister, WriteMask};
 use crate::system::{System, SystemId};
@@ -29,7 +27,7 @@ macro_rules! impl_channel_status {
 /// Write-1-to-clear helper for EXI CSR registers
 /// Bits 1 (EXIINT), 3 (TCINT), 11 (EXTINT) are write-1-to-clear
 /// Bit 12 (EXT) is read-only (device presence)
-fn write_csr<T: MmioRegister + Copy>(current: &mut T, new: T) {
+pub(super) fn write_csr<T: MmioRegister + Copy>(current: &mut T, new: T) {
     let cur_raw = (*current).to_raw();
     let new_raw = new.to_raw();
     const W1C_MASK: u32 = (1 << 1) | (1 << 3) | (1 << 11);
@@ -41,11 +39,13 @@ fn write_csr<T: MmioRegister + Copy>(current: &mut T, new: T) {
 }
 
 /// Used for the RW field in EXI Control registers to specify transfer type
-#[derive(BitEnum, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(PartialEq, Eq)]
 pub enum TransferType {
     Read = 0b00,
     Write = 0b01,
     ReadAndWrite = 0b10,
+    #[fallback]
     Reserved = 0b11,
 }
 

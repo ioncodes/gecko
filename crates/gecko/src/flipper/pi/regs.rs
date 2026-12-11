@@ -72,8 +72,8 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for InterruptCause {
         // yagcd seems to be wrong, we should not clear everything on read,
         // but just do the usual w1c instead.
         const RSWST_MASK: u32 = 1 << 16;
-        let cleared = sys.pi.intsr.raw() & !self.raw();
-        sys.pi.intsr = InterruptCause::from_raw(cleared | (sys.pi.intsr.raw() & RSWST_MASK));
+        let cleared = sys.pi.intsr & !self;
+        sys.pi.intsr = cleared | (sys.pi.intsr & RSWST_MASK);
     }
 }
 

@@ -1,4 +1,5 @@
 use gecko::HostInput;
+use gecko::pacing::FramePacer;
 use gecko::system::{System, SystemId};
 use spin_sleep::SpinSleeper;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +22,7 @@ pub fn run<const SYSTEM: SystemId>(
     let sleeper = SpinSleeper::default();
     let throttle_step = Duration::from_micros(5);
     let pause_step = Duration::from_millis(10);
+    let mut pacer = FramePacer::default();
 
     emulator.set_input_sink(Box::new(
         hostinput::InputManager::new(SYSTEM, &input_config, input.clone()).with_updates(input_updates),
@@ -40,7 +42,14 @@ pub fn run<const SYSTEM: SystemId>(
         }
 
         emulator.sample_host_input();
+        let start_cycles = emulator.scheduler.cycles;
         emulator.run_until_vsync();
+
+        if throttle.load(Ordering::Relaxed) {
+            sleeper.sleep(pacer.frame_delay(&emulator, start_cycles));
+        } else {
+            pacer.reset();
+        }
 
         if save_state.swap(false, Ordering::Relaxed) {
             match emulator.save_state_to_file(&savestate_path) {

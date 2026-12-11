@@ -4,12 +4,18 @@ use super::regs::{self, *};
 use super::{GraphicsProcessor, draw};
 use crate::host::{DrawSegment, DrawState, DrawVertex, RenderSink};
 use crate::mmio::{Mmio, RamView};
-#[cfg(feature = "jit")]
+#[cfg(all(
+    feature = "jit",
+    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+))]
 use crate::system::ExecutionMode;
 use crate::system::SystemId;
 use std::io::{Cursor, Read};
 
-#[cfg(feature = "jit")]
+#[cfg(all(
+    feature = "jit",
+    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+))]
 use super::jit;
 
 #[derive(Clone, Copy)]
@@ -38,13 +44,8 @@ fn filter_skipped_vertices(
         return false;
     }
 
-    #[cfg(feature = "jit")]
-    let padding = jit::VEC_OVERREAD_BYTES;
-    #[cfg(not(feature = "jit"))]
-    let padding = 0;
-
     out_data.clear();
-    out_data.reserve(data.len() + padding);
+    out_data.reserve(data.len());
     out_entries.clear();
 
     let mut start = 0;
@@ -207,7 +208,7 @@ impl GraphicsProcessor {
 
         // Decode directly into the renderer's vertex scratch. No
         // intermediate `draw_vertices_scratch`, no append memcpy. The
-        // interpreter pushes into `verts`, and the Cranelift JIT writes
+        // interpreter pushes into `verts`, and the vertex JIT writes
         // through `verts.as_mut_ptr().add(base)` then sets the new length.
         let verts = renderer.vertex_scratch();
         let base_vertex = verts.len() as u32;
@@ -937,12 +938,22 @@ fn decode_color(data: &[u8], fmt: regs::ColorFormat) -> [f32; 4] {
 fn dispatch_decode<const SYSTEM: SystemId>(
     gp: &mut GraphicsProcessor,
     mmio: &mut Mmio<SYSTEM>,
-    #[cfg_attr(not(feature = "jit"), allow(unused_variables))] cmd: u8,
+    #[cfg_attr(
+        not(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        )),
+        allow(unused_variables)
+    )]
+    cmd: u8,
     data: &[u8],
     vertex_count: usize,
     verts: &mut Vec<DrawVertex>,
 ) {
-    #[cfg(feature = "jit")]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     if gp.execution_mode == ExecutionMode::Jit {
         let vat_index = (cmd & 0b111) as usize;
         let key = jit::VtxKey::from_cp_regs(&gp.cp_regs, vat_index);
@@ -955,22 +966,13 @@ fn dispatch_decode<const SYSTEM: SystemId>(
             gp.jit_vtx_arrays_ok = ok;
             ok
         };
-        let parser = if arrays_ok {
-            gp.jit_vtx.lookup_or_compile(key)
-        } else {
-            None
-        };
-
-        if let Some(parser) = parser {
-            let xf_mem_ptr = gp.xf_mem.as_ptr();
-            let arrays_ptr = gp.jit_vtx_arrays.0.as_ptr();
+        if arrays_ok {
+            #[cfg(feature = "vtx-jit-validate")]
             let base = verts.len();
-            let out_ptr = unsafe { verts.as_mut_ptr().add(base) };
 
-            unsafe {
-                parser(xf_mem_ptr, arrays_ptr, data.as_ptr(), out_ptr, vertex_count as u32);
-                verts.set_len(base + vertex_count);
-            }
+            let parser = jit::ParserKey::new(key, &gp.xf_mem);
+            gp.jit_vtx
+                .decode(parser, &gp.xf_mem, &gp.jit_vtx_arrays, data, vertex_count, verts);
 
             #[cfg(feature = "vtx-jit-validate")]
             {

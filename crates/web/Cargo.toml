@@ -10,8 +10,8 @@ crate-type = ["cdylib"]
 debug = ["dep:dbglib", "dep:egui-phosphor"]
 
 [dependencies]
-gecko = { path = "../gecko", default-features = false }
-image = { path = "../image", default-features = false }
+gecko = { path = "../gecko", default-features = false, features = ["jit"] }
+image = { path = "../image", default-features = false, features = ["rvz"] }
 backend-wgpu = { path = "../backend-wgpu" }
 dbglib = { path = "../dbglib", optional = true }
 egui-phosphor = { version = "0.12.0", optional = true, features = ["fill"] }
@@ -22,6 +22,7 @@ egui-wgpu = "0.34.2"
 egui-winit = { version = "0.34.2", default-features = false, features = ["links"] }
 wasm-bindgen = "0.2.117"
 wasm-bindgen-futures = "0.4.67"
+js-sys = "0.3.95"
 web-sys = { version = "0.3.94", features = [
     "Document",
     "Window",
@@ -33,7 +34,15 @@ web-sys = { version = "0.3.94", features = [
     "Blob",
     "Event",
     "Performance",
+    "AudioContext",
+    "BaseAudioContext",
+    "AudioBuffer",
+    "AudioBufferSourceNode",
+    "AudioScheduledSourceNode",
+    "AudioDestinationNode",
+    "AudioNode",
     "console",
 ] }
 console_error_panic_hook = "0.1.7"
 getrandom = { version = "0.3.4", features = ["wasm_js"] }
+dlmalloc = "0.2.14"

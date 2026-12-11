@@ -1,8 +1,23 @@
 pub mod bus;
 pub mod constants;
+pub(crate) mod data_cache;
 pub mod fp;
+pub(crate) mod instruction_cache;
 pub mod macros;
 pub mod traits;
+
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+pub(crate) mod fastmem;
+
+#[cfg(all(feature = "jit", target_family = "wasm"))]
+#[path = "mmio/fastmem/wasm.rs"]
+pub(crate) mod fastmem;
+
+#[cfg(feature = "jit")]
+pub use fastmem::Memory;
+
+#[cfg(not(feature = "jit"))]
+pub type Memory = Vec<u8>;
 
 use crate::system::{SystemId, WII};
 use constants::*;
@@ -10,6 +25,8 @@ use rustc_hash::FxHashSet;
 
 // A page must fit the entire locked cache without mapping bytes beyond it.
 pub const FASTMEM_LUT_PAGES: usize = 1 << 18;
+/// Physical, cached and uncached EA bases of a RAM bank.
+pub const RAM_ALIASES: [u32; 3] = [RAM_BASE, CACHED_ALIAS, UNCACHED_ALIAS];
 pub const FASTMEM_PAGE_BYTES: usize = 1 << 14;
 pub const FASTMEM_PAGE_MASK: u32 = (FASTMEM_PAGE_BYTES as u32) - 1;
 pub const FASTMEM_PAGE_SHIFT: u32 = 14;
@@ -20,7 +37,7 @@ pub const CODE_LINE_MASK: u32 = !(CODE_LINE_BYTES - 1);
 
 pub const MEMORY_DIRTY_PAGE_SHIFT: u32 = 12;
 pub const MEMORY_DIRTY_PAGE_BYTES: usize = 1 << MEMORY_DIRTY_PAGE_SHIFT;
-const MEM1_DIRTY_PAGES: usize = RAM_SIZE.div_ceil(MEMORY_DIRTY_PAGE_BYTES);
+pub(crate) const MEM1_DIRTY_PAGES: usize = RAM_SIZE.div_ceil(MEMORY_DIRTY_PAGE_BYTES);
 const MEM2_DIRTY_PAGES: usize = MEM2_SIZE.div_ceil(MEMORY_DIRTY_PAGE_BYTES);
 
 pub const PHYS_MASK: u32 = 0x3FFF_FFFF;
@@ -28,27 +45,36 @@ pub const PHYS_MASK: u32 = 0x3FFF_FFFF;
 pub const MEM1_LINES: usize = RAM_SIZE >> CODE_LINE_SHIFT as usize;
 pub const MEM2_LINES: usize = MEM2_SIZE >> CODE_LINE_SHIFT as usize;
 
+#[repr(C)]
 pub struct Mmio<const SYSTEM: SystemId> {
-    pub ram: Vec<u8>,
+    pub fastmem_lut_ptr: usize,
+    pub code_refcount_ptr: usize,
+    #[cfg(feature = "jit")]
+    pub jit_dirty: u8,
+    pub(crate) data_cache: Option<data_cache::DataCache>,
+    pub(crate) instruction_cache: instruction_cache::InstructionCache,
+    #[cfg(feature = "jit")]
+    pub(crate) jit_invalidate_all: bool,
+    pub ram: Memory,
     pub efb: Vec<u8>,
     pub hwr: Vec<u8>,
     pub ipl: Vec<u8>,
-    pub lcache: Vec<u8>,
-    pub mem2: Vec<u8>,
+    pub lcache: Memory,
+    pub mem2: Memory,
     pub ram_ptr: usize,
     pub fastmem_lut: Vec<usize>,
-    pub fastmem_lut_ptr: usize,
     pub(crate) lcache_fastmem_ptr: usize,
     pub code_refcount: Box<[u8]>,
-    pub code_refcount_ptr: usize,
-    memory_write_generation: u64,
-    memory_page_generations: Box<[u64]>,
+    pub(crate) memory_write_generation: u64,
+    pub(crate) memory_page_generations: Box<[u64]>,
     efb_writeback_pages: FxHashSet<u32>,
     efb_writeback_ranges: Vec<std::ops::Range<u32>>,
     #[cfg(feature = "jit")]
     pub pending_icbi: FxHashSet<u32>,
     #[cfg(feature = "jit")]
-    pub jit_dirty: u8,
+    pub(crate) fastmem: Option<fastmem::Fastmem>,
+    #[cfg(feature = "jit")]
+    pub(crate) fastmem_base: usize,
 }
 
 /// Read-only view over MEM1 plus (on Wii) MEM2, addressed by physical
@@ -133,43 +159,24 @@ impl<'a> RamViewMut<'a> {
 
 impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     pub fn new() -> Self {
-        let ram = vec![0u8; RAM_SIZE];
+        let mem2_len = if SYSTEM == WII { MEM2_SIZE } else { 0 };
+
+        #[cfg(feature = "jit")]
+        let (ram, mem2, lcache, fastmem) = Self::allocate_memory(mem2_len);
+
+        #[cfg(not(feature = "jit"))]
+        let (ram, mem2, lcache) = (vec![0u8; RAM_SIZE], vec![0u8; mem2_len], vec![0u8; LCACHE_SIZE]);
+
+        // Map MEM1 and (Wii) MEM2 at their physical, cached and uncached aliases.
         let ram_ptr = ram.as_ptr() as usize;
-        let mem2 = if SYSTEM == WII { vec![0; MEM2_SIZE] } else { Vec::new() };
-
         let mut fastmem_lut = vec![0usize; FASTMEM_LUT_PAGES];
-
-        // Map MEM1 (24 MiB) at all three aliases:
-        //   * physical 0x0000_0000..0x017F_FFFF
-        //   * cached   0x8000_0000..0x817F_FFFF
-        //   * uncached 0xC000_0000..0xC17F_FFFF
-        let mem1_pages = (RAM_SIZE / FASTMEM_PAGE_BYTES) as u32;
-        let bases = [0x0000_0000u32, 0x8000_0000, 0xC000_0000];
-        for base in bases {
-            let lut_base = (base >> FASTMEM_PAGE_SHIFT) as usize;
-            for i in 0..mem1_pages {
-                let host_addr = ram_ptr + (i as usize) * FASTMEM_PAGE_BYTES;
-                fastmem_lut[lut_base + i as usize] = host_addr;
-            }
-        }
-
-        // Wii: also map MEM2 (64 MiB) at its three aliases:
-        //   * physical 0x1000_0000..0x13FF_FFFF
-        //   * cached   0x9000_0000..0x93FF_FFFF
-        //   * uncached 0xD000_0000..0xD3FF_FFFF
-        if SYSTEM == WII {
-            let mem2_pages = (MEM2_SIZE / FASTMEM_PAGE_BYTES) as u32;
-            let mem2_ptr = mem2.as_ptr() as usize;
-            let bases = [0x1000_0000u32, 0x9000_0000, 0xD000_0000];
-            for base in bases {
-                let lut_base = (base >> FASTMEM_PAGE_SHIFT) as usize;
-                for i in 0..mem2_pages {
-                    let host_addr = mem2_ptr + (i as usize) * FASTMEM_PAGE_BYTES;
-                    fastmem_lut[lut_base + i as usize] = host_addr;
+        for (bank, len, backing) in [(0u32, RAM_SIZE, ram_ptr), (MEM2_BASE, mem2_len, mem2.as_ptr() as usize)] {
+            for alias in RAM_ALIASES {
+                for offset in (0..len).step_by(FASTMEM_PAGE_BYTES) {
+                    fastmem_lut[((bank | alias) as usize + offset) >> FASTMEM_PAGE_SHIFT] = backing + offset;
                 }
             }
         }
-
         let fastmem_lut_ptr = fastmem_lut.as_ptr() as usize;
 
         let refcount_len = if SYSTEM == WII {
@@ -186,11 +193,15 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         };
 
         Mmio {
+            data_cache: None,
+            instruction_cache: Default::default(),
+            #[cfg(feature = "jit")]
+            jit_invalidate_all: false,
             ram,
             efb: vec![0; EFB_SIZE],
             hwr: vec![0; HW_REG_SIZE],
             ipl: vec![0; 0],
-            lcache: vec![0; LCACHE_SIZE],
+            lcache,
             mem2,
             ram_ptr,
             fastmem_lut,
@@ -206,6 +217,60 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             pending_icbi: FxHashSet::default(),
             #[cfg(feature = "jit")]
             jit_dirty: 0,
+            #[cfg(feature = "jit")]
+            fastmem_base: fastmem.as_ref().map_or(0, |mapping| mapping.base()),
+            #[cfg(feature = "jit")]
+            fastmem,
+        }
+    }
+
+    #[cfg(feature = "jit")]
+    fn allocate_memory(mem2_len: usize) -> (Memory, Memory, Memory, Option<fastmem::Fastmem>) {
+        let ram = Memory::new(RAM_SIZE);
+        let mem2 = Memory::new(mem2_len);
+        let lcache = Memory::new(LCACHE_SIZE);
+        let mapping = fastmem::enabled().then(|| fastmem::Fastmem::new(&ram, &mem2, &lcache, None));
+        let mapping = mapping.and_then(|mapping| {
+            mapping
+                .inspect_err(|error| tracing::warn!(%error, "host fastmem unavailable; using software LUT"))
+                .ok()
+        });
+
+        (ram, mem2, lcache, mapping)
+    }
+
+    #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub(crate) fn starlet_fastmem(
+        &self,
+        map_sram: impl FnOnce(&mut fastmem::AddressSpace) -> std::io::Result<()>,
+    ) -> Option<fastmem::AddressSpace> {
+        self.fastmem.as_ref()?;
+
+        let space = fastmem::AddressSpace::new().and_then(|mut space| {
+            space.map(RAM_BASE, &self.ram, 0..self.ram.len(), region::Protection::READ)?;
+            space.map(MEM2_BASE, &self.mem2, 0..self.mem2.len(), region::Protection::READ)?;
+            map_sram(&mut space)?;
+            Ok(space)
+        });
+
+        space
+            .inspect_err(|error| tracing::warn!(%error, "Starlet host fastmem unavailable; using bus callbacks"))
+            .ok()
+    }
+
+    pub(crate) fn set_fastmem_page(&mut self, ea: u32, host: usize) {
+        assert_eq!(ea as usize & (FASTMEM_PAGE_BYTES - 1), 0);
+
+        let host = self.data_cache_page_host(ea, host);
+
+        let page = (ea >> FASTMEM_PAGE_SHIFT) as usize;
+        self.fastmem_lut[page] = host;
+
+        #[cfg(feature = "jit")]
+        if let Some(mapping) = &mut self.fastmem {
+            mapping
+                .set_page(page, host)
+                .expect("cannot keep host fastmem and software LUT coherent");
         }
     }
 
@@ -242,14 +307,10 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
 
             let phys_base = page << FASTMEM_PAGE_SHIFT;
             let is_fastmem = phys_base <= RAM_END || (SYSTEM == WII && (MEM2_BASE..=MEM2_END).contains(&phys_base));
-            let aliases: &[u32] = if is_fastmem {
-                &[0x0000_0000, 0x8000_0000, 0xC000_0000]
-            } else {
-                &[]
-            };
+            let aliases: &[u32] = if is_fastmem { &RAM_ALIASES } else { &[] };
 
             for &alias in aliases {
-                self.fastmem_lut[((phys_base | alias) >> FASTMEM_PAGE_SHIFT) as usize] = 0;
+                self.set_fastmem_page(phys_base | alias, 0);
             }
         }
     }
@@ -279,7 +340,8 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
 
         let write_generation = self.memory_write_generation;
 
-        for page in self.efb_writeback_pages.drain() {
+        let pages = std::mem::take(&mut self.efb_writeback_pages);
+        for &page in &pages {
             let phys_base = page << FASTMEM_PAGE_SHIFT;
             let phys_end = phys_base + FASTMEM_PAGE_BYTES as u32 - 1;
 
@@ -291,23 +353,22 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             }
 
             let (host_addr, aliases): (usize, &[u32]) = if phys_base <= RAM_END {
-                (
-                    self.ram_ptr + phys_base as usize,
-                    &[0x0000_0000, 0x8000_0000, 0xC000_0000],
-                )
+                (self.ram_ptr + phys_base as usize, &RAM_ALIASES)
             } else if SYSTEM == WII && (MEM2_BASE..=MEM2_END).contains(&phys_base) {
                 (
                     self.mem2.as_ptr() as usize + (phys_base - MEM2_BASE) as usize,
-                    &[0x0000_0000, 0x8000_0000, 0xC000_0000],
+                    &RAM_ALIASES,
                 )
             } else {
                 continue;
             };
 
             for &alias in aliases {
-                self.fastmem_lut[((phys_base | alias) >> FASTMEM_PAGE_SHIFT) as usize] = host_addr;
+                self.set_fastmem_page(phys_base | alias, host_addr);
             }
         }
+        self.efb_writeback_pages = pages;
+        self.efb_writeback_pages.clear();
     }
 
     /// Resolve a physical address to a `(backing_slice, offset)` pair
@@ -318,7 +379,9 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             RAM_BASE..=RAM_END => (&self.ram, phys as usize),
             EFB_BASE..=EFB_END => (&self.efb, (phys - EFB_BASE) as usize),
             HW_REG_BASE..=HW_REG_END => (&self.hwr, (phys - HW_REG_BASE) as usize),
-            IPL_BASE..=IPL_END => (&self.ipl, (phys - IPL_BASE) as usize),
+            IPL_BASE..=IPL_END if ((phys - IPL_BASE) as usize) < self.ipl.len() => {
+                (&self.ipl, (phys - IPL_BASE) as usize)
+            }
             LCACHE_BASE..=LCACHE_END => (&self.lcache, (phys - LCACHE_BASE) as usize),
             MEM2_BASE..=MEM2_END if SYSTEM == WII => (&self.mem2, (phys - MEM2_BASE) as usize),
             _ => {
@@ -337,7 +400,9 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             RAM_BASE..=RAM_END => (&mut self.ram, phys as usize),
             EFB_BASE..=EFB_END => (&mut self.efb, (phys - EFB_BASE) as usize),
             HW_REG_BASE..=HW_REG_END => (&mut self.hwr, (phys - HW_REG_BASE) as usize),
-            IPL_BASE..=IPL_END => (&mut self.ipl, (phys - IPL_BASE) as usize),
+            IPL_BASE..=IPL_END if ((phys - IPL_BASE) as usize) < self.ipl.len() => {
+                (&mut self.ipl, (phys - IPL_BASE) as usize)
+            }
             LCACHE_BASE..=LCACHE_END => (&mut self.lcache, (phys - LCACHE_BASE) as usize),
             MEM2_BASE..=MEM2_END if SYSTEM == WII => (&mut self.mem2, (phys - MEM2_BASE) as usize),
             _ => {
@@ -482,7 +547,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     }
 
     #[inline(always)]
-    fn for_each_code_line(start: u32, len: u32, mut f: impl FnMut(u32)) {
+    pub(crate) fn for_each_code_line(start: u32, len: u32, mut f: impl FnMut(u32)) {
         if len == 0 {
             return;
         }
@@ -504,6 +569,14 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         Self::for_each_code_line(start, len, |line| {
             if let Some(i) = Self::code_refcount_index(line) {
                 let v = &mut self.code_refcount[i];
+
+                #[cfg(feature = "jit")]
+                if *v == 0 {
+                    if let Some(mapping) = &mut self.fastmem {
+                        mapping.code_line_changed(&self.fastmem_lut, line, true);
+                    }
+                }
+
                 *v = v.saturating_add(1);
             }
         });
@@ -514,6 +587,13 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             if let Some(i) = Self::code_refcount_index(line) {
                 let v = &mut self.code_refcount[i];
                 if *v != u8::MAX {
+                    #[cfg(feature = "jit")]
+                    if *v == 1 {
+                        if let Some(mapping) = &mut self.fastmem {
+                            mapping.code_line_changed(&self.fastmem_lut, line, false);
+                        }
+                    }
+
                     *v = v.saturating_sub(1);
                 }
             }
@@ -530,6 +610,10 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
 
     pub fn clear_code_refcount(&mut self) {
         self.code_refcount.fill(0);
+        #[cfg(feature = "jit")]
+        if let Some(mapping) = &mut self.fastmem {
+            mapping.clear_code(&self.fastmem_lut);
+        }
     }
 
     #[inline]
@@ -564,10 +648,39 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     }
 
     #[cfg(feature = "jit")]
+    pub(crate) fn mark_memory_dirty_lines(&mut self, phys: u32, lines: u32) -> u32 {
+        let end = match phys {
+            RAM_BASE..=RAM_END => RAM_END,
+            MEM2_BASE..=MEM2_END if SYSTEM == WII => MEM2_END,
+            _ => return 0,
+        };
+
+        let lines = lines.min((end - phys) / CODE_LINE_BYTES + 1);
+        let page_bytes = MEMORY_DIRTY_PAGE_BYTES as u32;
+        let mut line = phys;
+        let mut left = lines;
+
+        while left != 0 {
+            let page = Self::memory_dirty_page_index(line).expect("dirty line within its bank");
+            let page_lines = left.min((page_bytes - line % page_bytes) / CODE_LINE_BYTES);
+            let (generation, wrapped) = self.memory_write_generation.overflowing_add(page_lines as u64);
+
+            self.memory_write_generation = generation + wrapped as u64;
+            self.memory_page_generations[page] = self.memory_write_generation;
+
+            line += page_lines * CODE_LINE_BYTES;
+            left -= page_lines;
+        }
+
+        lines
+    }
+
+    #[cfg(feature = "jit")]
     #[inline(always)]
     pub fn queue_icbi_for_range(&mut self, phys: u32, len: u32) {
         self.mark_memory_dirty_range(phys, len);
         Self::for_each_code_line(phys, len, |line| {
+            self.instruction_cache.invalidate_line(line);
             if self.is_code_chunk(line) {
                 self.pending_icbi.insert(line);
                 self.jit_dirty = 1;
@@ -680,11 +793,25 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     #[inline(always)]
     pub fn fetch_instruction(&self, addr: u32) -> u32 {
         let phys = virt_to_phys(addr);
+        if self.instruction_cache.enabled && data_cache::is_cached_ram(phys) {
+            return self.cached_instruction(phys);
+        }
         if phys <= RAM_END - 3 {
             self.ram_read_u32(phys)
         } else {
             self.phys_read_u32(phys)
         }
+    }
+
+    pub(crate) fn try_fetch_instruction(&self, addr: u32) -> Option<u32> {
+        let phys = virt_to_phys(addr);
+        if self.instruction_cache.enabled && data_cache::is_cached_ram(phys) {
+            return Some(self.cached_instruction(phys));
+        }
+
+        let (slice, offset) = self.resolve(phys);
+        let bytes = slice.get(offset..offset + 4)?;
+        Some(u32::from_be_bytes(bytes.try_into().unwrap()))
     }
 
     #[inline(always)]

@@ -5,8 +5,6 @@ mod snaptshot;
 
 use clap::{Parser, ValueEnum};
 use colored::Colorize;
-use disasm::dsp::GcDspInstruction;
-use disasm::gekko::GekkoInstruction;
 use snaptshot::CpuSnapshot;
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -211,17 +209,15 @@ fn print_cpu_instruction(
     debug: bool,
     prefix_tag: bool,
 ) {
-    let instr = GekkoInstruction::decode(emulator.mmio.virt_slice(emulator.gekko.pc, 4))
-        .unwrap_or_else(|| {
-            dump::registers(prev_snapshot, prev_snapshot);
-            dump::memory(&emulator.mmio, emulator.gekko.read_gpr(1));
-            panic!(
-                "Failed to decode instruction at {:08X} => {:08X}",
-                emulator.gekko.pc,
-                emulator.mmio.virt_read_u32(emulator.gekko.pc)
-            );
-        })
-        .0;
+    let instr = disasm::decode_gekko(emulator.mmio.virt_read_u32(emulator.gekko.pc)).unwrap_or_else(|| {
+        dump::registers(prev_snapshot, prev_snapshot);
+        dump::memory(&emulator.mmio, emulator.gekko.read_gpr(1));
+        panic!(
+            "Failed to decode instruction at {:08X} => {:08X}",
+            emulator.gekko.pc,
+            emulator.mmio.virt_read_u32(emulator.gekko.pc)
+        );
+    });
 
     if debug {
         dbg!(&instr);
@@ -255,13 +251,12 @@ fn print_cpu_instruction(
 fn print_dsp_instruction(emulator: &gecko::gamecube::GameCube, pc: u16, prefix_tag: bool) {
     let w0 = emulator.dsp.read_imem(pc);
     let w1 = emulator.dsp.read_imem(pc.wrapping_add(1));
-    let bytes = [(w0 >> 8) as u8, w0 as u8, (w1 >> 8) as u8, w1 as u8];
     let tag = if prefix_tag {
         format!("{} ", "[dsp]".bold().bright_blue())
     } else {
         String::new()
     };
-    if let Some((insn, _)) = GcDspInstruction::decode(&bytes) {
+    if let Some((insn, _)) = disasm::decode_dsp(w0, w1) {
         let text = format!("{}", insn);
         let comment = fmt::dsp_reg_comment(&text, &emulator.dsp.registers);
         let prefix = format!(

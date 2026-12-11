@@ -1,43 +1,21 @@
 pub mod tokenizer;
 
-#[allow(dead_code, unused_variables, non_upper_case_globals, clippy::all)]
-pub mod gekko {
-    include!(concat!(env!("OUT_DIR"), "/gekko.rs"));
+#[allow(non_snake_case)]
+mod generated {
+    chipi_macros::isa!("../../submodules/chipi-spec/gc-wii/gekko.chipi");
+    chipi_macros::isa!("../../submodules/chipi-spec/gc-wii/dsp.chipi");
+    chipi_macros::isa!("../../submodules/chipi-spec/gc-wii/starlet_arm.chipi");
+    chipi_macros::isa!("../../submodules/chipi-spec/gc-wii/starlet_thumb.chipi");
 }
 
-#[allow(dead_code, unused_variables, non_upper_case_globals, clippy::all)]
-pub mod dsp {
-    include!(concat!(env!("OUT_DIR"), "/dsp.rs"));
+pub use generated::{ARM as starlet_arm, GcDsp as dsp, Gekko as gekko, Thumb as starlet_thumb};
+
+pub fn decode_gekko(word: u32) -> Option<gekko::Instruction> {
+    let instr = gekko::Instruction(word);
+    (instr.opcode() != gekko::opcode::INVALID).then_some(instr)
 }
 
-pub mod cpu {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct Gpr(pub u8);
-
-    impl std::fmt::Display for Gpr {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(f, "r{}", self.0)
-        }
-    }
-
-    impl From<u8> for Gpr {
-        fn from(val: u8) -> Self {
-            Gpr(val)
-        }
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct Fpr(pub u8);
-
-    impl std::fmt::Display for Fpr {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(f, "f{}", self.0)
-        }
-    }
-
-    impl From<u8> for Fpr {
-        fn from(val: u8) -> Self {
-            Fpr(val)
-        }
-    }
+pub fn decode_dsp(w0: u16, w1: u16) -> Option<(dsp::Instruction, u16)> {
+    let (instr, len) = dsp::decode(((w0 as u32) << 16) | w1 as u32);
+    (instr.opcode() != dsp::opcode::INVALID).then_some((instr, len as u16 / 2))
 }

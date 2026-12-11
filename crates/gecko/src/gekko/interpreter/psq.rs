@@ -1,10 +1,9 @@
-use crate::gekko::instruction::Instruction;
-use crate::gekko::lut::*;
+use crate::gekko::instruction::{Instruction, opcode};
 use crate::system::{System, SystemId};
 
 // Dequantize lookup table (64 entries, indexed by 6-bit unsigned scale)
 // Scale 0-31: 1.0 / 2^i, Scale 32-63: 2^(64-i) (signed interpretation: -32..-1)
-const DEQUANT_TABLE: [f32; 64] = {
+pub(crate) const DEQUANT_TABLE: [f32; 64] = {
     let mut table = [0.0f32; 64];
     let mut i = 0u32;
     while i < 32 {
@@ -20,7 +19,7 @@ const DEQUANT_TABLE: [f32; 64] = {
 
 // Quantize lookup table (inverse of dequantize)
 // Scale 0-31: 2^i, Scale 32-63: 1.0 / 2^(64-i)
-const QUANT_TABLE: [f32; 64] = {
+pub(crate) const QUANT_TABLE: [f32; 64] = {
     let mut table = [0.0f32; 64];
     let mut i = 0u32;
     while i < 32 {
@@ -34,20 +33,20 @@ const QUANT_TABLE: [f32; 64] = {
     table
 };
 
-pub(crate) fn gqr_ld_type(gqr: u32) -> u8 {
+fn gqr_ld_type(gqr: u32) -> u8 {
     ((gqr >> 16) & 0x7) as u8
 }
 fn gqr_ld_scale(gqr: u32) -> u8 {
     ((gqr >> 24) & 0x3f) as u8
 }
-pub(crate) fn gqr_st_type(gqr: u32) -> u8 {
+fn gqr_st_type(gqr: u32) -> u8 {
     (gqr & 0x7) as u8
 }
 fn gqr_st_scale(gqr: u32) -> u8 {
     ((gqr >> 8) & 0x3f) as u8
 }
 
-fn quant_element_size(qtype: u8) -> u32 {
+pub(crate) fn quant_element_size(qtype: u8) -> u32 {
     match qtype {
         0 => 4,     // f32
         4 | 6 => 1, // u8 / s8
@@ -119,7 +118,7 @@ fn psq_store<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, fs: u8, addr: u32
 }
 
 #[inline(always)]
-pub fn store_load_psq<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn store_load_psq<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
     if !ctx.check_fp_available() {
         return;
@@ -127,50 +126,50 @@ pub fn store_load_psq<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SY
 
     match OP {
         // D-form loads
-        OP_PSQ_L | OP_PSQ_LU => {
+        opcode::PSQ_L | opcode::PSQ_LU => {
             let ea = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add_signed(instr.disp_psq());
             let gqr = ctx.gekko.spr.read_gqr(instr.psq_i());
             psq_load(ctx, instr.fd(), ea, instr.psq_w(), gqr);
-            if OP == OP_PSQ_LU {
+            if OP == opcode::PSQ_LU {
                 ctx.gekko.write_gpr(instr.ra(), ea);
             }
         }
         // D-form stores
-        OP_PSQ_ST | OP_PSQ_STU => {
+        opcode::PSQ_ST | opcode::PSQ_STU => {
             let ea = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add_signed(instr.disp_psq());
             let gqr = ctx.gekko.spr.read_gqr(instr.psq_i());
             psq_store(ctx, instr.fs(), ea, instr.psq_w(), gqr);
-            if OP == OP_PSQ_STU {
+            if OP == opcode::PSQ_STU {
                 ctx.gekko.write_gpr(instr.ra(), ea);
             }
         }
         // X-form loads
-        OP_PSQ_LX | OP_PSQ_LUX => {
+        opcode::PSQ_LX | opcode::PSQ_LUX => {
             let ea = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
             let gqr = ctx.gekko.spr.read_gqr(instr.psq_ix());
             psq_load(ctx, instr.fd(), ea, instr.psq_wx(), gqr);
-            if OP == OP_PSQ_LUX {
+            if OP == opcode::PSQ_LUX {
                 ctx.gekko.write_gpr(instr.ra(), ea);
             }
         }
         // X-form stores
-        OP_PSQ_STX | OP_PSQ_STUX => {
+        opcode::PSQ_STX | opcode::PSQ_STUX => {
             let ea = ctx
                 .gekko
                 .read_gpr_or_zero(instr.ra())
                 .wrapping_add(ctx.gekko.read_gpr(instr.rb()));
             let gqr = ctx.gekko.spr.read_gqr(instr.psq_ix());
             psq_store(ctx, instr.fs(), ea, instr.psq_wx(), gqr);
-            if OP == OP_PSQ_STUX {
+            if OP == opcode::PSQ_STUX {
                 ctx.gekko.write_gpr(instr.ra(), ea);
             }
         }

@@ -1,5 +1,6 @@
 #[cfg(feature = "banner")]
 pub mod banner;
+pub mod chunked;
 pub mod dol;
 pub mod dvd;
 pub mod ipl;
@@ -15,6 +16,7 @@ pub mod idb;
 pub mod loader;
 pub mod symbols;
 
+pub use chunked::ChunkedData;
 pub use dol::Dol;
 pub use iso::Iso;
 #[cfg(feature = "rvz")]
@@ -30,14 +32,32 @@ pub const GC_MAGIC: [u8; 4] = [0xC2, 0x33, 0x9F, 0x3D];
 pub trait Dvd: Send {
     fn header(&self) -> &Header;
     fn apploader(&self) -> &Apploader;
+    fn disc_size(&self) -> u64;
     fn read_disc_into(&self, offset: usize, buf: &mut [u8]);
     fn data_partition_offset(&self) -> u64;
 
     fn read_raw_disc(&self, offset: usize, buf: &mut [u8]);
 
+    fn has_partition(&self, partition_offset: u64) -> bool {
+        partition_offset == self.data_partition_offset()
+    }
+
+    fn read_partition_into(&self, partition_offset: u64, offset: usize, buf: &mut [u8]) {
+        assert_eq!(
+            partition_offset,
+            self.data_partition_offset(),
+            "unsupported disc partition"
+        );
+        self.read_disc_into(offset, buf);
+    }
+
     /// Returns the data partition's TMD `(size, absolute body offset)`.
     fn tmd_descriptor(&self) -> (u32, usize) {
-        let partition_offset = self.data_partition_offset() as usize;
+        self.partition_tmd_descriptor(self.data_partition_offset())
+    }
+
+    fn partition_tmd_descriptor(&self, partition_offset: u64) -> (u32, usize) {
+        let partition_offset = partition_offset as usize;
 
         // Partition header layout: ticket at +0, TMD descriptor at +0x2A4:
         // size, then offset (>>2).
@@ -73,6 +93,18 @@ pub trait Dvd: Send {
 }
 
 impl<T: Dvd + ?Sized> Dvd for Box<T> {
+    fn disc_size(&self) -> u64 {
+        (**self).disc_size()
+    }
+
+    fn has_partition(&self, partition_offset: u64) -> bool {
+        (**self).has_partition(partition_offset)
+    }
+
+    fn read_partition_into(&self, partition_offset: u64, offset: usize, buf: &mut [u8]) {
+        (**self).read_partition_into(partition_offset, offset, buf);
+    }
+
     fn header(&self) -> &Header {
         (**self).header()
     }
@@ -102,9 +134,10 @@ impl<T: Dvd + ?Sized> Dvd for Box<T> {
     }
 }
 
-pub fn load_dvd(data: Vec<u8>) -> Box<dyn Dvd> {
+pub fn load_dvd(data: impl Into<ChunkedData>) -> Box<dyn Dvd> {
+    let data = data.into();
     let data = if data.starts_with(b"PK\x03\x04") {
-        self::extract_from_zip(data)
+        ChunkedData::from(self::extract_from_zip(data.into_vec()))
     } else {
         data
     };

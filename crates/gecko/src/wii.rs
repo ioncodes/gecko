@@ -1,6 +1,13 @@
 pub(crate) mod ios;
+mod launch;
 
+use crate::gekko::IPL_RESET_VECTOR;
+use crate::hollywood::regs::{Cause, PpcCtrl};
+use crate::hollywood::starlet::lle::{ConsoleFiles, StarletLle};
+use crate::hollywood::starlet::{self, Starlet};
+use crate::mmio::traits::{MmioAccess, WriteMask};
 use crate::scheduler::Scheduler;
+use crate::sdcard::SdCard;
 use crate::system::{System, WII};
 use image::Executable;
 use image::dvd::DVD_APPLOADER_OFFSET;
@@ -33,15 +40,121 @@ const PPC_RFI: u32 = 0x4C00_0064;
 /// final `blr`); nothing is ever fetched from here.
 const APPLOADER_RETURN_TRAP: u32 = 0x6900_0000;
 
+const IOS_BOOT_SLICE_CYCLES: u64 = 4096;
+const IOS_BOOT_TIMEOUT_CYCLES: u64 = crate::scheduler::cpu_clock(WII) * 10;
+
 impl Wii {
-    pub fn new(entrypoint: u32) -> Self {
-        let mut emu = Self::with_scheduler(entrypoint, Scheduler::new_wii());
-        emu.initialize_starlet_devices();
+    pub fn boot_bootmii(files: &ConsoleFiles, armboot: Vec<u8>, sd_card: SdCard) -> Self {
+        let lle = StarletLle::with_bootmii(files, armboot);
+        let mut emu = Self::with_starlet(IPL_RESET_VECTOR, Some(lle), sd_card);
+        Self::release_broadway(&mut emu, "BootMii did not release Broadway");
+
         emu
     }
 
+    pub fn boot_system_menu(files: &ConsoleFiles, sd_card: SdCard) -> Self {
+        let mut emu = Self::with_starlet(IPL_RESET_VECTOR, Some(StarletLle::new(files)), sd_card);
+        Self::release_broadway(&mut emu, "IOS did not release Broadway for NAND boot");
+        tracing::info!("IOS released Broadway for NAND boot");
+
+        emu
+    }
+
+    pub fn new(entrypoint: u32) -> Self {
+        Self::new_with_starlet_lle(entrypoint, None, SdCard::default())
+    }
+
+    fn new_with_starlet_lle(entrypoint: u32, starlet_lle: Option<&ConsoleFiles>, sd_card: SdCard) -> Self {
+        let mut emu = Self::with_starlet(entrypoint, starlet_lle.map(StarletLle::new), sd_card);
+        if starlet_lle.is_some() {
+            Self::boot_ios(&mut emu);
+        }
+        emu
+    }
+
+    fn with_starlet(entrypoint: u32, lle: Option<StarletLle>, sd_card: SdCard) -> Self {
+        let mut emu = Self::with_scheduler(entrypoint, Scheduler::new_wii());
+        emu.sd_card = sd_card;
+        if let Some(lle) = lle {
+            lle.initialize_exi(&mut emu.exi);
+            emu.mmio.enable_data_cache();
+            emu.starlet = Starlet::Lle(lle);
+        }
+        emu.starlet.initialize();
+        emu
+    }
+
+    fn release_broadway(emu: &mut Wii, timeout: &str) {
+        let code = Self::run_starlet_until(emu, timeout, |emu| emu.starlet.take_broadway_boot());
+        emu.boot_broadway(&code);
+    }
+
+    fn run_starlet_until<T>(emu: &mut Wii, timeout: &str, mut poll: impl FnMut(&mut Wii) -> Option<T>) -> T {
+        let mut elapsed = 0;
+        loop {
+            if let Some(value) = poll(emu) {
+                return value;
+            }
+            assert!(elapsed < IOS_BOOT_TIMEOUT_CYCLES, "{timeout}");
+            starlet::run(emu, IOS_BOOT_SLICE_CYCLES);
+            elapsed += IOS_BOOT_SLICE_CYCLES;
+        }
+    }
+
+    fn wait_for_starlet(emu: &mut Wii, timeout: &str, mut done: impl FnMut(&Wii) -> bool) {
+        Self::run_starlet_until(emu, timeout, |emu| if done(emu) { Some(()) } else { None });
+    }
+
+    fn ipc_control() -> PpcCtrl {
+        PpcCtrl::zeroed()
+            .with_irq_arm_response(true)
+            .with_irq_arm_post_ack(true)
+    }
+
+    fn acknowledge_ipc(emu: &mut Wii, control: PpcCtrl, timeout: &str) {
+        control.write(emu, WriteMask::FULL_U32);
+        Self::wait_for_starlet(emu, timeout, |emu| !emu.hollywood.ipc.ppcctrl.ack_response());
+        Cause::zeroed().with_ipc(true).write(emu, WriteMask::FULL_U32);
+    }
+
+    fn boot_ios(emu: &mut Wii) {
+        Self::handshake_ios(emu);
+
+        // IOS announces IPC readiness before finishing the NAND title launch.
+        // Wait for its memory writes and consume the initial reset before loading
+        // the requested executable. Later firmware resets still boot Broadway.
+        Self::run_starlet_until(emu, "IOS did not release Broadway for direct boot", |emu| {
+            emu.starlet.take_broadway_boot()
+        });
+        tracing::info!("NAND title load complete, ready for direct boot");
+    }
+
+    fn handshake_ios(emu: &mut Wii) {
+        tracing::info!("waiting for IOS startup notification");
+        Self::wait_for_starlet(emu, "IOS startup notification timed out", |emu| {
+            emu.hollywood.ipc.ppcctrl.arm_post_ack()
+        });
+
+        // Complete the launcher handshake before the game can submit a request.
+        // IOS preserves X2 during worker startup when Broadway IPC interrupts are enabled.
+        Self::acknowledge_ipc(
+            emu,
+            Self::ipc_control().with_arm_post_ack(true).with_ack_response(true),
+            "IOS startup acknowledgement timed out",
+        );
+        tracing::info!("IOS startup handshake complete");
+    }
+
     pub fn with_image(exe: &impl Executable) -> Self {
-        let mut emu = Self::new(exe.entry_point());
+        Self::with_image_and_starlet_lle(exe, None, SdCard::default())
+    }
+
+    pub fn with_image_and_starlet_lle(
+        exe: &impl Executable,
+        starlet_lle: Option<&ConsoleFiles>,
+        sd_card: SdCard,
+    ) -> Self {
+        let mut emu = Self::new_with_starlet_lle(exe.entry_point(), starlet_lle, sd_card);
         Self::setup_bats(&mut emu);
         Self::setup_msr_hid(&mut emu);
         // No disc / TMD available: default to IOS56, TODO
@@ -54,6 +167,8 @@ impl Wii {
     pub fn apploader_hle(dvd: Box<dyn image::Dvd>) -> ApploaderHleBuilder {
         ApploaderHleBuilder {
             dvd,
+            starlet_lle: None,
+            sd_card: SdCard::default(),
             #[cfg(feature = "hooks")]
             host: None,
         }
@@ -61,6 +176,8 @@ impl Wii {
 
     fn apploader_hle_run(
         dvd: Box<dyn image::Dvd>,
+        starlet_lle: Option<ConsoleFiles>,
+        sd_card: SdCard,
         #[cfg(feature = "hooks")] host: Option<Box<dyn crate::hooks::Host<{ WII }> + Send>>,
     ) -> Self {
         assert!(dvd.header().is_wii(), "apploader HLE only supports Wii discs");
@@ -72,7 +189,10 @@ impl Wii {
         let apploader_version = String::from_utf8_lossy(&dvd.apploader().timestamp);
         tracing::info!("Apploader: {apploader_version}");
 
-        let mut emu = Self::new(0);
+        let mut emu = Self::new_with_starlet_lle(0, starlet_lle.as_ref(), sd_card);
+        if starlet_lle.is_some() {
+            launch::reload_ios(&mut emu, dvd.tmd_ios_title_id());
+        }
 
         Self::setup_bats(&mut emu);
         Self::setup_msr_hid(&mut emu);
@@ -110,7 +230,13 @@ impl Wii {
 
         Self::run_apploader(&mut emu, dvd.as_ref(), apploader_entry);
 
+        let partition_offset = dvd.data_partition_offset();
         emu.insert_dvd(dvd);
+
+        if starlet_lle.is_some() {
+            launch::open_disc_partition(&mut emu, partition_offset);
+        }
+
         emu
     }
 
@@ -137,7 +263,7 @@ impl Wii {
         emu.gekko.msr.set_data_address_translation(true);
         emu.gekko.msr.set_instruction_address_translation(true);
 
-        emu.gekko.spr.hid0 = 0x0011_C664;
+        emu.write_spr(1008, 0x0011_C664);
         emu.gekko.spr.hid2 = 0xE000_0000;
         emu.gekko.spr.hid4 = 0x8390_0000;
     }
@@ -265,19 +391,7 @@ impl Wii {
             crate::scheduler::reseed_vsync(emu);
         }
 
-        crate::hollywood::ipc::fs::nand::sync_setting_txt(&emu.starlet.host_fs_root, header.game_code);
-
-        let fs_root = emu.starlet.host_fs_root.clone();
-        emu.starlet.register(
-            "/shared2/sys/SYSCONF",
-            Box::new(crate::hollywood::ipc::sysconf::SysConf::for_game_code(
-                &fs_root,
-                header.game_code,
-            )),
-        );
-
-        // Create the booting title's content/data dirs so saves can be written.
-        crate::hollywood::ipc::fs::nand::ensure_title_dirs(&emu.starlet.host_fs_root, dvd.tmd_title_id());
+        emu.starlet.prepare_disc_boot(header.game_code, dvd.tmd_title_id());
 
         // Game ID dup.
         emu.mmio.phys_write_u32(0x0000_3180, game_id);
@@ -390,11 +504,23 @@ impl Wii {
 
 pub struct ApploaderHleBuilder {
     dvd: Box<dyn image::Dvd>,
+    starlet_lle: Option<ConsoleFiles>,
+    sd_card: SdCard,
     #[cfg(feature = "hooks")]
     host: Option<Box<dyn crate::hooks::Host<{ WII }> + Send>>,
 }
 
 impl ApploaderHleBuilder {
+    pub fn sd_card(mut self, sd_card: SdCard) -> Self {
+        self.sd_card = sd_card;
+        self
+    }
+
+    pub fn starlet_lle(mut self, files: Option<ConsoleFiles>) -> Self {
+        self.starlet_lle = files;
+        self
+    }
+
     #[cfg(feature = "hooks")]
     pub fn lua_host(mut self, host: Box<dyn crate::hooks::Host<{ WII }> + Send>) -> Self {
         self.host = Some(host);
@@ -404,6 +530,8 @@ impl ApploaderHleBuilder {
     pub fn build(self) -> Wii {
         Wii::apploader_hle_run(
             self.dvd,
+            self.starlet_lle,
+            self.sd_card,
             #[cfg(feature = "hooks")]
             self.host,
         )

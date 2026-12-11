@@ -2,20 +2,13 @@ use crate::flipper::dsp;
 use crate::flipper::dsp::condition::BranchControl;
 use crate::flipper::dsp::core::regs::{SignExtensionMode, StatusRegister};
 use crate::flipper::dsp::core::{Registers, reg};
-use crate::flipper::dsp::instruction::{GcDspExt, Instruction};
-use crate::flipper::dsp::lut::*;
+use crate::flipper::dsp::instruction::{GcDspExt, Instruction, ext_opcode, opcode};
 use crate::system::{System, SystemId};
 
 #[cold]
 #[inline(never)]
 pub fn invalid<const SYSTEM: SystemId>(_ctx: &mut System<SYSTEM>, instr: Instruction) {
     panic!("unimplemented DSP opcode {:#06x}", instr.0);
-}
-
-#[cold]
-#[inline(never)]
-pub fn invalid_ext<const SYSTEM: SystemId>(_ctx: &mut System<SYSTEM>, instr: GcDspExt) {
-    panic!("unimplemented DSP ext opcode {:#04x}", instr.0);
 }
 
 #[inline(always)]
@@ -193,36 +186,36 @@ fn mulc_operands(regs: &Registers, s: u8, t: u8) -> (i16, i16) {
 }
 
 #[inline(always)]
-pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn add_sub<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     match OP {
-        OP_ADDR => {
+        opcode::ADDR_ => {
             let ss = instr.ss() as usize;
-            let d = instr.d_7_7();
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
             let b = (ctx.dsp.registers.read::<true>(reg::AX0L + ss as u8) as i16 as i64) << 16;
             let result = a.wrapping_add(b);
             ctx.dsp.registers.set_ac(d, result);
             ctx.dsp.registers.update_flags_add(a, b, result);
         }
-        OP_ADDAX => {
-            let s = instr.s_6_6() as usize;
-            let d = instr.d_7_7();
+        opcode::ADDAX => {
+            let s = instr.b6() as usize;
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
             let b = ((ctx.dsp.registers.axh[s] as i16 as i64) << 16) | (ctx.dsp.registers.ax[s] as i64);
             let result = a.wrapping_add(b);
             ctx.dsp.registers.set_ac(d, result);
             ctx.dsp.registers.update_flags_add(a, b, result);
         }
-        OP_ADD => {
-            let d = instr.d_7_7();
+        opcode::ADD => {
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
             let b = ctx.dsp.registers.ac(1 - d);
             let result = a.wrapping_add(b);
             ctx.dsp.registers.set_ac(d, result);
             ctx.dsp.registers.update_flags_add(a, b, result);
         }
-        OP_ADDP => {
-            let d = instr.d_7_7();
+        opcode::ADDP => {
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
             let (pc, po) = ctx.dsp.registers.product_flags();
             let b = ctx.dsp.registers.product();
@@ -232,34 +225,34 @@ pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, 
             ctx.dsp.registers.update_flags_add(a, b, result);
             apply_combined_add_product_oc(&mut ctx.dsp.registers, pc, po, os_before);
         }
-        OP_SUBR => {
+        opcode::SUBR => {
             let ss = instr.ss();
-            let d = instr.d_7_7();
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
             let b = (ctx.dsp.registers.read::<true>(reg::AX0L + ss) as i16 as i64) << 16;
             let result = a.wrapping_sub(b);
             ctx.dsp.registers.set_ac(d, result);
             ctx.dsp.registers.update_flags_sub(a, b, result);
         }
-        OP_SUBAX => {
-            let s = instr.s_6_6() as usize;
-            let d = instr.d_7_7();
+        opcode::SUBAX => {
+            let s = instr.b6() as usize;
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
             let b = ((ctx.dsp.registers.axh[s] as i16 as i64) << 16) | (ctx.dsp.registers.ax[s] as i64);
             let result = a.wrapping_sub(b);
             ctx.dsp.registers.set_ac(d, result);
             ctx.dsp.registers.update_flags_sub(a, b, result);
         }
-        OP_SUB => {
-            let d = instr.d_7_7();
+        opcode::SUB => {
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
             let b = ctx.dsp.registers.ac(1 - d);
             let result = a.wrapping_sub(b);
             ctx.dsp.registers.set_ac(d, result);
             ctx.dsp.registers.update_flags_sub(a, b, result);
         }
-        OP_SUBP => {
-            let d = instr.d_7_7();
+        opcode::SUBP => {
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
             let (pc, po) = ctx.dsp.registers.product_flags();
             let b = ctx.dsp.registers.product();
@@ -277,18 +270,18 @@ pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, 
                 ctx.dsp.registers.status.set_os(true);
             }
         }
-        OP_ADDAXL => {
-            let s = instr.s_6_6() as usize;
-            let d = instr.d_7_7();
+        opcode::ADDAXL => {
+            let s = instr.b6() as usize;
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
             let b = ctx.dsp.registers.ax[s] as i64;
             let result = a.wrapping_add(b);
             ctx.dsp.registers.set_ac(d, result);
             ctx.dsp.registers.update_flags_add(a, b, result);
         }
-        OP_ADDPAXZ => {
-            let s = instr.s_6_6() as usize;
-            let d = instr.d_7_7();
+        opcode::ADDPAXZ => {
+            let s = instr.b6() as usize;
+            let d = instr.b7();
             let (pc, po) = ctx.dsp.registers.product_flags();
             let a = ctx.dsp.registers.product();
             let b = (ctx.dsp.registers.axh[s] as i16 as i64) << 16;
@@ -304,24 +297,24 @@ pub fn add_sub<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, 
 }
 
 #[inline(always)]
-pub fn addr_reg<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn addr_reg<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     match OP {
-        OP_DAR => {
-            let d = instr.d_14_15() as usize;
+        opcode::DAR => {
+            let d = instr.arn() as usize;
             ctx.dsp.registers.ar[d] = ctx.dsp.registers.decrement_ar(d);
         }
-        OP_IAR => {
-            let d = instr.d_14_15() as usize;
+        opcode::IAR => {
+            let d = instr.arn() as usize;
             ctx.dsp.registers.ar[d] = ctx.dsp.registers.increment_ar(d);
         }
-        OP_SUBARN => {
-            let d = instr.d_14_15() as usize;
+        opcode::SUBARN => {
+            let d = instr.arn() as usize;
             let ix = ctx.dsp.registers.ix[d] as i16;
             ctx.dsp.registers.ar[d] = ctx.dsp.registers.decrease_ar_ix(d, ix);
         }
-        OP_ADDARN => {
-            let s = instr.s_12_13() as usize;
-            let d = instr.d_14_15() as usize;
+        opcode::ADDARN => {
+            let s = instr.ix2() as usize;
+            let d = instr.arn() as usize;
             let ix = ctx.dsp.registers.ix[s] as i16;
             ctx.dsp.registers.ar[d] = ctx.dsp.registers.increase_ar(d, ix);
         }
@@ -330,30 +323,30 @@ pub fn addr_reg<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
 }
 
 #[inline(always)]
-pub fn cmp_test<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn cmp_test<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     match OP {
-        OP_CMP => {
+        opcode::CMP => {
             let a = ctx.dsp.registers.ac(0);
             let b = ctx.dsp.registers.ac(1);
             let result = a.wrapping_sub(b);
             ctx.dsp.registers.update_flags_sub(a, b, result);
         }
-        OP_CMPAXH => {
-            let s = instr.s_4_4();
-            let r = instr.s_3_3();
+        opcode::CMPAXH => {
+            let s = instr.b4();
+            let r = instr.b3();
             let a = ctx.dsp.registers.ac(s);
             let b = (ctx.dsp.registers.axh[r as usize] as i16 as i64) << 16;
             let result = a.wrapping_sub(b);
             ctx.dsp.registers.update_flags_sub(a, b, result);
         }
-        OP_TST => {
-            let r = instr.r_4_4();
+        opcode::TST => {
+            let r = instr.b4();
             let ac = ctx.dsp.registers.ac(r);
             ctx.dsp.registers.update_flags_ac(ac);
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_TSTPROD => {
+        opcode::TSTPROD => {
             let (pc, po) = ctx.dsp.registers.product_flags();
             let prod = ctx.dsp.registers.product();
             ctx.dsp.registers.update_flags_ac(prod);
@@ -363,17 +356,17 @@ pub fn cmp_test<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
             }
             ctx.dsp.registers.status.set_c(pc);
         }
-        OP_TSTAXH => {
-            let r = instr.r_7_7() as usize;
+        opcode::TSTAXH => {
+            let r = instr.b7() as usize;
             let val = (ctx.dsp.registers.axh[r] as i16 as i64) << 16;
             ctx.dsp.registers.update_flags_ac(val);
             ctx.dsp.registers.status.set_as32(false);
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_NX_0 | OP_NX_1 => {}
-        OP_CLR => {
-            let r = instr.r_4_4();
+        opcode::NX_0 | opcode::NX_1 => {}
+        opcode::CLR => {
+            let r = instr.b4();
             ctx.dsp.registers.set_ac(r, 0);
             ctx.dsp.registers.status.set_tb(true);
             ctx.dsp.registers.status.set_as32(false);
@@ -382,14 +375,14 @@ pub fn cmp_test<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_CLRP => {
+        opcode::CLRP => {
             ctx.dsp.registers.product_low = 0x0000;
             ctx.dsp.registers.product_mid1 = 0xFFF0;
             ctx.dsp.registers.product_high = 0x00FF;
             ctx.dsp.registers.product_mid2 = 0x0010;
         }
-        OP_CLRL => {
-            let r = instr.r_7_7();
+        opcode::CLRL => {
+            let r = instr.b7();
             let ac = ctx.dsp.registers.ac(r);
             let (rounded, carry) = round_half_to_even(ac);
             ctx.dsp.registers.set_ac(r, rounded);
@@ -402,55 +395,56 @@ pub fn cmp_test<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
 }
 
 #[inline(always)]
-pub fn control<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn control<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     match OP {
-        OP_JCC => {
+        opcode::JCC => {
             let branch_control = BranchControl::from(instr.cond());
             if branch_control.evaluate(&ctx.dsp) {
-                ctx.dsp.registers.nia = instr.addr();
+                ctx.dsp.registers.nia = instr.imm16();
             }
         }
-        OP_NOP => {}
-        OP_HALT => {
+        opcode::NOP => {}
+        opcode::HALT => {
             ctx.dsp.csr.set_halt(true);
         }
-        OP_IFCC => {
+        opcode::IFCC => {
             let branch_control = BranchControl::from(instr.cond());
             if !branch_control.evaluate(&ctx.dsp) {
-                ctx.dsp.registers.nia = ctx.dsp.registers.nia.wrapping_add(1);
+                let skipped = Instruction::from_words(ctx.dsp.read_imem(ctx.dsp.registers.nia), 0);
+                ctx.dsp.registers.nia = ctx.dsp.registers.nia.wrapping_add(skipped.size());
             }
         }
-        OP_CALLCC => {
+        opcode::CALLCC => {
             let branch_control = BranchControl::from(instr.cond());
             if branch_control.evaluate(&ctx.dsp) {
                 ctx.dsp.registers.call_stack.push(ctx.dsp.registers.nia);
-                ctx.dsp.registers.nia = instr.addr();
+                ctx.dsp.registers.nia = instr.imm16();
             }
         }
-        OP_RETCC => {
+        opcode::RETCC => {
             let branch_control = BranchControl::from(instr.cond());
             if branch_control.evaluate(&ctx.dsp) {
                 ctx.dsp.registers.nia = ctx.dsp.registers.call_stack.pop();
             }
         }
-        OP_RTICC => {
+        opcode::RTICC => {
             let branch_control = BranchControl::from(instr.cond());
             if branch_control.evaluate(&ctx.dsp) {
                 ctx.dsp.registers.status = StatusRegister::from(ctx.dsp.registers.data_stack.pop());
                 ctx.dsp.registers.nia = ctx.dsp.registers.call_stack.pop();
             }
         }
-        OP_JRCC => {
+        opcode::JRCC => {
             let branch_control = BranchControl::from(instr.cond());
             if branch_control.evaluate(&ctx.dsp) {
-                ctx.dsp.registers.nia = ctx.dsp.registers.read::<true>(instr.reg_8_10());
+                ctx.dsp.registers.nia = ctx.dsp.registers.read::<true>(instr.reg3());
             }
         }
-        OP_CALLRCC => {
+        opcode::CALLRCC => {
             let branch_control = BranchControl::from(instr.cond());
             if branch_control.evaluate(&ctx.dsp) {
                 ctx.dsp.registers.call_stack.push(ctx.dsp.registers.nia);
-                ctx.dsp.registers.nia = ctx.dsp.registers.read::<true>(instr.reg_8_10());
+                ctx.dsp.registers.nia = ctx.dsp.registers.read::<true>(instr.reg3());
             }
         }
         _ => unreachable!(),
@@ -458,78 +452,78 @@ pub fn control<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, 
 }
 
 #[inline(always)]
-pub fn imm_alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn imm_alu<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     match OP {
-        OP_ADDI => {
-            let d = instr.d_7_7();
+        opcode::ADDI => {
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
-            let b = (instr.imm_16_31() as i16 as i64) << 16;
+            let b = (instr.imm16() as i16 as i64) << 16;
             let result = a.wrapping_add(b);
             ctx.dsp.registers.set_ac(d, result);
             ctx.dsp.registers.update_flags_add(a, b, result);
         }
-        OP_XORI => {
-            let d = instr.d_7_7();
-            let result = ctx.dsp.registers.ac_mid(d) ^ instr.imm_16_31();
+        opcode::XORI => {
+            let d = instr.b7();
+            let result = ctx.dsp.registers.ac_mid(d) ^ instr.imm16();
             ctx.dsp.registers.write::<false>(reg::AC0M + d, result);
             let ac = ctx.dsp.registers.ac(d);
             ctx.dsp.registers.update_flags_logic(result, ac);
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_ANDI => {
-            let d = instr.d_7_7();
-            let result = ctx.dsp.registers.ac_mid(d) & instr.imm_16_31();
+        opcode::ANDI => {
+            let d = instr.b7();
+            let result = ctx.dsp.registers.ac_mid(d) & instr.imm16();
             ctx.dsp.registers.write::<false>(reg::AC0M + d, result);
             let ac = ctx.dsp.registers.ac(d);
             ctx.dsp.registers.update_flags_logic(result, ac);
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_ORI => {
-            let d = instr.d_7_7();
-            let result = ctx.dsp.registers.ac_mid(d) | instr.imm_16_31();
+        opcode::ORI => {
+            let d = instr.b7();
+            let result = ctx.dsp.registers.ac_mid(d) | instr.imm16();
             ctx.dsp.registers.write::<false>(reg::AC0M + d, result);
             let ac = ctx.dsp.registers.ac(d);
             ctx.dsp.registers.update_flags_logic(result, ac);
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_CMPI => {
-            let d = instr.d_7_7();
+        opcode::CMPI => {
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
-            let b = (instr.imm_16_31() as i16 as i64) << 16;
+            let b = (instr.imm16() as i16 as i64) << 16;
             let result = a.wrapping_sub(b);
             ctx.dsp.registers.update_flags_sub(a, b, result);
         }
-        OP_ANDF | OP_ANDCF => {
-            let imm = instr.imm_16_31();
-            let result = ctx.dsp.registers.ac_mid(instr.d_7_7()) & imm;
+        opcode::ANDF | opcode::ANDCF => {
+            let imm = instr.imm16();
+            let result = ctx.dsp.registers.ac_mid(instr.b7()) & imm;
             let lz = match OP {
-                OP_ANDF => result == 0,
-                OP_ANDCF => result == imm,
+                opcode::ANDF => result == 0,
+                opcode::ANDCF => result == imm,
                 _ => unreachable!(),
             };
             ctx.dsp.registers.status.set_lz(lz);
         }
-        OP_ADDIS => {
-            let d = instr.d_7_7();
+        opcode::ADDIS => {
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
-            let b = (instr.imm_8_15_i16() as i64) << 16;
+            let b = (instr.simm() as i64) << 16;
             let result = a.wrapping_add(b);
             ctx.dsp.registers.set_ac(d, result);
             ctx.dsp.registers.update_flags_add(a, b, result);
         }
-        OP_CMPIS => {
-            let d = instr.d_7_7();
+        opcode::CMPIS => {
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
-            let b = (instr.imm_8_15_i16() as i64) << 16;
+            let b = (instr.simm() as i64) << 16;
             let result = a.wrapping_sub(b);
             ctx.dsp.registers.update_flags_sub(a, b, result);
         }
-        OP_LRIS => {
-            let dst = reg::AX0L + instr.reg_5_7();
-            let imm = instr.imm_8_15_i16() as u16;
+        opcode::LRIS => {
+            let dst = reg::AX0L + instr.acsel3();
+            let imm = instr.simm() as u16;
             ctx.dsp.registers.write::<true>(dst, imm);
         }
         _ => unreachable!(),
@@ -537,45 +531,45 @@ pub fn imm_alu<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, 
 }
 
 #[inline(always)]
-pub fn inc_dec<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn inc_dec<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     match OP {
-        OP_INCM => {
-            let d = instr.d_7_7();
+        opcode::INCM => {
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
             let result = a.wrapping_add(0x10000);
             ctx.dsp.registers.set_ac(d, result);
             ctx.dsp.registers.update_flags_add(a, 0x10000, result);
         }
-        OP_INC => {
-            let d = instr.d_7_7();
+        opcode::INC => {
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
             let result = a.wrapping_add(1);
             ctx.dsp.registers.set_ac(d, result);
             ctx.dsp.registers.update_flags_add(a, 1, result);
         }
-        OP_DECM => {
-            let d = instr.d_7_7();
+        opcode::DECM => {
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
             let result = a.wrapping_sub(0x10000);
             ctx.dsp.registers.set_ac(d, result);
             ctx.dsp.registers.update_flags_sub(a, 0x10000, result);
         }
-        OP_DEC => {
-            let d = instr.d_7_7();
+        opcode::DEC => {
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
             let result = a.wrapping_sub(1);
             ctx.dsp.registers.set_ac(d, result);
             ctx.dsp.registers.update_flags_sub(a, 1, result);
         }
-        OP_NEG => {
-            let d = instr.d_7_7();
+        opcode::NEG => {
+            let d = instr.b7();
             let a = ctx.dsp.registers.ac(d);
             let result = 0i64.wrapping_sub(a);
             ctx.dsp.registers.set_ac(d, result);
             ctx.dsp.registers.update_flags_sub(0, a, result);
         }
-        OP_ABS_AC => {
-            let d = instr.d_4_4();
+        opcode::ABS_AC => {
+            let d = instr.b4();
             let a = ctx.dsp.registers.ac(d);
             let was_negative = a < 0;
             if was_negative {
@@ -595,37 +589,37 @@ pub fn inc_dec<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, 
 }
 
 #[inline(always)]
-pub fn load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn load_store<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     match OP {
-        OP_LRI => {
-            ctx.dsp.registers.write::<true>(instr.d_11_15(), instr.imm_16_31());
+        opcode::LRI => {
+            ctx.dsp.registers.write::<true>(instr.r5(), instr.imm16());
         }
-        OP_LR => {
-            let value = dsp::read_dmem(ctx, instr.imm_16_31());
-            ctx.dsp.registers.write::<true>(instr.d_11_15(), value);
+        opcode::LR => {
+            let value = dsp::read_dmem(ctx, instr.imm16());
+            ctx.dsp.registers.write::<true>(instr.r5(), value);
         }
-        OP_SR => {
-            let value = ctx.dsp.registers.read::<true>(instr.d_11_15());
-            dsp::write_dmem(ctx, instr.imm_16_31(), value);
+        opcode::SR => {
+            let value = ctx.dsp.registers.read::<true>(instr.r5());
+            dsp::write_dmem(ctx, instr.imm16(), value);
         }
-        OP_MRR => {
-            let value = ctx.dsp.registers.read::<true>(instr.src());
-            ctx.dsp.registers.write::<true>(instr.dst(), value);
+        opcode::MRR => {
+            let value = ctx.dsp.registers.read::<true>(instr.r5());
+            ctx.dsp.registers.write::<true>(instr.rdst(), value);
         }
-        OP_SI => {
-            let addr = 0xFF00 | (instr.mem_8_15_u16());
-            dsp::write_dmem(ctx, addr, instr.imm_16_31());
+        opcode::SI => {
+            let addr = 0xFF00 | (instr.mem() as u16);
+            dsp::write_dmem(ctx, addr, instr.imm16());
         }
-        OP_LRR | OP_LRRD | OP_LRRI | OP_LRRN => {
-            let s = instr.s_9_10() as usize;
-            let d = instr.d_11_15();
+        opcode::LRR | opcode::LRRD | opcode::LRRI | opcode::LRRN => {
+            let s = instr.ar2() as usize;
+            let d = instr.r5();
             let addr = ctx.dsp.registers.ar[s];
             let value = dsp::read_dmem(ctx, addr);
             // Compute new AR before the write (write may modify WR/IX used by AR increment)
             let new_ar = match OP {
-                OP_LRRD => Some(ctx.dsp.registers.decrement_ar(s)),
-                OP_LRRI => Some(ctx.dsp.registers.increment_ar(s)),
-                OP_LRRN => {
+                opcode::LRRD => Some(ctx.dsp.registers.decrement_ar(s)),
+                opcode::LRRI => Some(ctx.dsp.registers.increment_ar(s)),
+                opcode::LRRN => {
                     let ix = ctx.dsp.registers.ix[s] as i16;
                     Some(ctx.dsp.registers.increase_ar(s, ix))
                 }
@@ -639,14 +633,14 @@ pub fn load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM
                 }
             }
         }
-        OP_SRR | OP_SRRD | OP_SRRI | OP_SRRN => {
-            let d = instr.s_9_10() as usize;
-            let value = ctx.dsp.registers.read::<true>(instr.d_11_15());
+        opcode::SRR | opcode::SRRD | opcode::SRRI | opcode::SRRN => {
+            let d = instr.ar2() as usize;
+            let value = ctx.dsp.registers.read::<true>(instr.r5());
             // Compute new AR before the DMEM write
             let new_ar = match OP {
-                OP_SRRD => Some(ctx.dsp.registers.decrement_ar(d)),
-                OP_SRRI => Some(ctx.dsp.registers.increment_ar(d)),
-                OP_SRRN => {
+                opcode::SRRD => Some(ctx.dsp.registers.decrement_ar(d)),
+                opcode::SRRI => Some(ctx.dsp.registers.increment_ar(d)),
+                opcode::SRRN => {
                     let ix = ctx.dsp.registers.ix[d] as i16;
                     Some(ctx.dsp.registers.increase_ar(d, ix))
                 }
@@ -658,37 +652,37 @@ pub fn load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM
                 ctx.dsp.registers.ar[d] = ar;
             }
         }
-        OP_LRS => {
-            let dst = reg::AX0L + instr.reg_5_7();
-            let addr = (ctx.dsp.registers.config << 8) | instr.mem_8_15_u16();
+        opcode::LRS => {
+            let dst = reg::AX0L + instr.acsel3();
+            let addr = (ctx.dsp.registers.config << 8) | (instr.mem() as u16);
             let value = dsp::read_dmem(ctx, addr);
             ctx.dsp.registers.write::<true>(dst, value);
         }
-        OP_SRSH | OP_SRS => {
-            let addr = (ctx.dsp.registers.config << 8) | instr.mem_8_15_u16();
+        opcode::SRSH | opcode::SRS => {
+            let addr = (ctx.dsp.registers.config << 8) | (instr.mem() as u16);
             let src = match OP {
-                OP_SRSH => {
-                    if instr.s_7_7() != 0 {
+                opcode::SRSH => {
+                    if instr.b7() != 0 {
                         reg::AC1H
                     } else {
                         reg::AC0H
                     }
                 }
-                OP_SRS => reg::AC0L + instr.reg_6_7(),
+                opcode::SRS => reg::AC0L + instr.acsel2(),
                 _ => unreachable!(),
             };
             let value = ctx.dsp.registers.read::<true>(src);
             dsp::write_dmem(ctx, addr, value);
         }
-        OP_ILRR | OP_ILRRD | OP_ILRRI | OP_ILRRN => {
-            let src = instr.s_14_15() as usize;
-            let dst = if instr.d_7_7() != 0 { reg::AC1M } else { reg::AC0M };
+        opcode::ILRR | opcode::ILRRD | opcode::ILRRI | opcode::ILRRN => {
+            let src = instr.arn() as usize;
+            let dst = if instr.b7() != 0 { reg::AC1M } else { reg::AC0M };
             let value = ctx.dsp.read_imem(ctx.dsp.registers.ar[src]);
             ctx.dsp.registers.write::<true>(dst, value);
             match OP {
-                OP_ILRRD => ctx.dsp.registers.ar[src] = ctx.dsp.registers.decrement_ar(src),
-                OP_ILRRI => ctx.dsp.registers.ar[src] = ctx.dsp.registers.increment_ar(src),
-                OP_ILRRN => {
+                opcode::ILRRD => ctx.dsp.registers.ar[src] = ctx.dsp.registers.decrement_ar(src),
+                opcode::ILRRI => ctx.dsp.registers.ar[src] = ctx.dsp.registers.increment_ar(src),
+                opcode::ILRRN => {
                     let ix = ctx.dsp.registers.ix[src] as i16;
                     ctx.dsp.registers.ar[src] = ctx.dsp.registers.increase_ar(src, ix);
                 }
@@ -700,11 +694,11 @@ pub fn load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM
 }
 
 #[inline(always)]
-pub fn logic<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn logic<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     match OP {
-        OP_XORR => {
-            let s = instr.s_6_6() as usize;
-            let d = instr.d_7_7();
+        opcode::XORR => {
+            let s = instr.b6() as usize;
+            let d = instr.b7();
             let result = ctx.dsp.registers.ac_mid(d) ^ ctx.dsp.registers.axh[s];
             ctx.dsp.registers.write::<false>(reg::AC0M + d, result);
             let ac = ctx.dsp.registers.ac(d);
@@ -712,9 +706,9 @@ pub fn logic<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, in
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_ANDR => {
-            let s = instr.s_6_6() as usize;
-            let d = instr.d_7_7();
+        opcode::ANDR => {
+            let s = instr.b6() as usize;
+            let d = instr.b7();
             let result = ctx.dsp.registers.ac_mid(d) & ctx.dsp.registers.axh[s];
             ctx.dsp.registers.write::<false>(reg::AC0M + d, result);
             let ac = ctx.dsp.registers.ac(d);
@@ -722,9 +716,9 @@ pub fn logic<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, in
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_ORR => {
-            let s = instr.s_6_6() as usize;
-            let d = instr.d_7_7();
+        opcode::ORR => {
+            let s = instr.b6() as usize;
+            let d = instr.b7();
             let result = ctx.dsp.registers.ac_mid(d) | ctx.dsp.registers.axh[s];
             ctx.dsp.registers.write::<false>(reg::AC0M + d, result);
             let ac = ctx.dsp.registers.ac(d);
@@ -732,8 +726,8 @@ pub fn logic<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, in
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_ANDC => {
-            let d = instr.d_7_7();
+        opcode::ANDC => {
+            let d = instr.b7();
             let result = ctx.dsp.registers.ac_mid(d) & ctx.dsp.registers.ac_mid(1 - d);
             ctx.dsp.registers.write::<false>(reg::AC0M + d, result);
             let ac = ctx.dsp.registers.ac(d);
@@ -741,8 +735,8 @@ pub fn logic<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, in
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_ORC => {
-            let d = instr.d_7_7();
+        opcode::ORC => {
+            let d = instr.b7();
             let result = ctx.dsp.registers.ac_mid(d) | ctx.dsp.registers.ac_mid(1 - d);
             ctx.dsp.registers.write::<false>(reg::AC0M + d, result);
             let ac = ctx.dsp.registers.ac(d);
@@ -750,8 +744,8 @@ pub fn logic<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, in
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_XORC => {
-            let d = instr.d_7_7();
+        opcode::XORC => {
+            let d = instr.b7();
             let result = ctx.dsp.registers.ac_mid(d) ^ ctx.dsp.registers.ac_mid(1 - d);
             ctx.dsp.registers.write::<false>(reg::AC0M + d, result);
             let ac = ctx.dsp.registers.ac(d);
@@ -759,8 +753,8 @@ pub fn logic<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, in
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_NOT_AC => {
-            let d = instr.d_7_7();
+        opcode::NOT_AC => {
+            let d = instr.b7();
             let result = !ctx.dsp.registers.ac_mid(d);
             ctx.dsp.registers.write::<false>(reg::AC0M + d, result);
             let ac = ctx.dsp.registers.ac(d);
@@ -773,12 +767,12 @@ pub fn logic<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, in
 }
 
 #[inline(always)]
-pub fn loops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn loops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     match OP {
-        OP_LOOP_REG | OP_LOOPI => {
+        opcode::LOOP_REG | opcode::LOOPI => {
             let counter = match OP {
-                OP_LOOP_REG => ctx.dsp.registers.read::<true>(instr.reg_11_15()),
-                OP_LOOPI => instr.imm_8_15_u8() as u16,
+                opcode::LOOP_REG => ctx.dsp.registers.read::<true>(instr.r5()),
+                opcode::LOOPI => instr.imm8() as u16,
                 _ => unreachable!(),
             };
             let end_addr = ctx.dsp.registers.nia;
@@ -790,13 +784,13 @@ pub fn loops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, in
                 ctx.dsp.registers.nia = end_addr.wrapping_add(1);
             }
         }
-        OP_BLOOP | OP_BLOOPI => {
+        opcode::BLOOP | opcode::BLOOPI => {
             let counter = match OP {
-                OP_BLOOP => ctx.dsp.registers.read::<true>(instr.reg_11_15()),
-                OP_BLOOPI => instr.imm_8_15_u8() as u16,
+                opcode::BLOOP => ctx.dsp.registers.read::<true>(instr.r5()),
+                opcode::BLOOPI => instr.imm8() as u16,
                 _ => unreachable!(),
             };
-            let end_addr = instr.addr();
+            let end_addr = instr.imm16();
             if counter != 0 {
                 ctx.dsp.registers.call_stack.push(ctx.dsp.registers.nia);
                 ctx.dsp.registers.loop_addr.push(end_addr.wrapping_add(1));
@@ -810,44 +804,44 @@ pub fn loops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, in
 }
 
 #[inline(always)]
-pub fn move_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn move_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     match OP {
-        OP_MOVR => {
+        opcode::MOVR => {
             let ss = instr.ss();
-            let d = instr.d_7_7();
+            let d = instr.b7();
             let val = (ctx.dsp.registers.read::<true>(reg::AX0L + ss) as i16 as i64) << 16;
             ctx.dsp.registers.set_ac(d, val);
             ctx.dsp.registers.update_flags_ac(val);
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_MOVAX => {
-            let s = instr.s_6_6() as usize;
-            let d = instr.d_7_7();
+        opcode::MOVAX => {
+            let s = instr.b6() as usize;
+            let d = instr.b7();
             let val = ((ctx.dsp.registers.axh[s] as i16 as i64) << 16) | (ctx.dsp.registers.ax[s] as i64);
             ctx.dsp.registers.set_ac(d, val);
             ctx.dsp.registers.update_flags_ac(val);
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_MOV => {
-            let d = instr.d_7_7();
+        opcode::MOV => {
+            let d = instr.b7();
             let val = ctx.dsp.registers.ac(1 - d);
             ctx.dsp.registers.set_ac(d, val);
             ctx.dsp.registers.update_flags_ac(val);
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_MOVP => {
-            let d = instr.d_7_7();
+        opcode::MOVP => {
+            let d = instr.b7();
             move_prod_to_ac(ctx, d);
         }
-        OP_MOVPZ => {
-            let d = instr.d_7_7();
+        opcode::MOVPZ => {
+            let d = instr.b7();
             move_prod_to_ac_zero(ctx, d);
         }
-        OP_MOVNP => {
-            let d = instr.d_7_7();
+        opcode::MOVNP => {
+            let d = instr.b7();
             let prod = ctx.dsp.registers.product();
             let (carry, overflow) = ctx.dsp.registers.product_flags();
             let val = prod.wrapping_neg();
@@ -865,93 +859,93 @@ pub fn move_ops<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
 }
 
 #[inline(always)]
-pub fn mul<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn mul<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     match OP {
-        OP_MUL => {
-            let s = instr.r_4_4() as usize;
+        opcode::MUL => {
+            let s = instr.b4() as usize;
             let (a, b) = (ctx.dsp.registers.ax[s] as i16, ctx.dsp.registers.axh[s] as i16);
             multiply(&mut ctx.dsp.registers, a, b);
         }
-        OP_MULX => {
-            multiply_mulx(&mut ctx.dsp.registers, instr.s_3_3(), instr.t_4_4());
+        opcode::MULX => {
+            multiply_mulx(&mut ctx.dsp.registers, instr.b3(), instr.b4());
         }
-        OP_MULC => {
-            let (a, b) = mulc_operands(&ctx.dsp.registers, instr.s_3_3(), instr.t_4_4());
+        opcode::MULC => {
+            let (a, b) = mulc_operands(&ctx.dsp.registers, instr.b3(), instr.b4());
             multiply(&mut ctx.dsp.registers, a, b);
         }
-        OP_MULAXH => {
+        opcode::MULAXH => {
             let val = ctx.dsp.registers.axh[0] as i16;
             multiply(&mut ctx.dsp.registers, val, val);
         }
-        OP_MULMV => {
-            let s = instr.r_4_4() as usize;
+        opcode::MULMV => {
+            let s = instr.b4() as usize;
             let (a, b) = (ctx.dsp.registers.ax[s] as i16, ctx.dsp.registers.axh[s] as i16);
-            move_prod_to_ac(ctx, instr.r_7_7());
+            move_prod_to_ac(ctx, instr.b7());
             multiply(&mut ctx.dsp.registers, a, b);
         }
-        OP_MULMVZ => {
-            let s = instr.r_4_4() as usize;
+        opcode::MULMVZ => {
+            let s = instr.b4() as usize;
             let (a, b) = (ctx.dsp.registers.ax[s] as i16, ctx.dsp.registers.axh[s] as i16);
-            move_prod_to_ac_zero(ctx, instr.r_7_7());
+            move_prod_to_ac_zero(ctx, instr.b7());
             multiply(&mut ctx.dsp.registers, a, b);
         }
-        OP_MULAC => {
-            let s = instr.r_4_4() as usize;
+        opcode::MULAC => {
+            let s = instr.b4() as usize;
             let (a, b) = (ctx.dsp.registers.ax[s] as i16, ctx.dsp.registers.axh[s] as i16);
-            add_prod_to_ac(ctx, instr.r_7_7());
+            add_prod_to_ac(ctx, instr.b7());
             multiply(&mut ctx.dsp.registers, a, b);
         }
-        OP_MULXMV => {
-            let (s, t) = (instr.s_3_3(), instr.t_4_4());
-            move_prod_to_ac(ctx, instr.r_7_7());
+        opcode::MULXMV => {
+            let (s, t) = (instr.b3(), instr.b4());
+            move_prod_to_ac(ctx, instr.b7());
             multiply_mulx(&mut ctx.dsp.registers, s, t);
         }
-        OP_MULXMVZ => {
-            let (s, t) = (instr.s_3_3(), instr.t_4_4());
-            move_prod_to_ac_zero(ctx, instr.r_7_7());
+        opcode::MULXMVZ => {
+            let (s, t) = (instr.b3(), instr.b4());
+            move_prod_to_ac_zero(ctx, instr.b7());
             multiply_mulx(&mut ctx.dsp.registers, s, t);
         }
-        OP_MULXAC => {
-            let (s, t) = (instr.s_3_3(), instr.t_4_4());
-            add_prod_to_ac(ctx, instr.r_7_7());
+        opcode::MULXAC => {
+            let (s, t) = (instr.b3(), instr.b4());
+            add_prod_to_ac(ctx, instr.b7());
             multiply_mulx(&mut ctx.dsp.registers, s, t);
         }
-        OP_MULCMV => {
-            let (a, b) = mulc_operands(&ctx.dsp.registers, instr.s_3_3(), instr.t_4_4());
-            move_prod_to_ac(ctx, instr.r_7_7());
+        opcode::MULCMV => {
+            let (a, b) = mulc_operands(&ctx.dsp.registers, instr.b3(), instr.b4());
+            move_prod_to_ac(ctx, instr.b7());
             multiply(&mut ctx.dsp.registers, a, b);
         }
-        OP_MULCMVZ => {
-            let (a, b) = mulc_operands(&ctx.dsp.registers, instr.s_3_3(), instr.t_4_4());
-            move_prod_to_ac_zero(ctx, instr.r_7_7());
+        opcode::MULCMVZ => {
+            let (a, b) = mulc_operands(&ctx.dsp.registers, instr.b3(), instr.b4());
+            move_prod_to_ac_zero(ctx, instr.b7());
             multiply(&mut ctx.dsp.registers, a, b);
         }
-        OP_MULCAC => {
-            let (a, b) = mulc_operands(&ctx.dsp.registers, instr.s_3_3(), instr.t_4_4());
-            add_prod_to_ac(ctx, instr.r_7_7());
+        opcode::MULCAC => {
+            let (a, b) = mulc_operands(&ctx.dsp.registers, instr.b3(), instr.b4());
+            add_prod_to_ac(ctx, instr.b7());
             multiply(&mut ctx.dsp.registers, a, b);
         }
-        OP_MADD => {
-            let s = instr.s_7_7() as usize;
+        opcode::MADD => {
+            let s = instr.b7() as usize;
             let (a, b) = (ctx.dsp.registers.ax[s] as i16, ctx.dsp.registers.axh[s] as i16);
             multiply_accumulate::<true>(&mut ctx.dsp.registers, a, b);
         }
-        OP_MSUB => {
-            let s = instr.s_7_7() as usize;
+        opcode::MSUB => {
+            let s = instr.b7() as usize;
             let (a, b) = (ctx.dsp.registers.ax[s] as i16, ctx.dsp.registers.axh[s] as i16);
             multiply_accumulate::<false>(&mut ctx.dsp.registers, a, b);
         }
-        OP_MADDX | OP_MSUBX => {
-            let (a, b) = mulx_operands(&ctx.dsp.registers, instr.s_6_6(), instr.t_7_7());
-            if matches!(OP, OP_MADDX) {
+        opcode::MADDX | opcode::MSUBX => {
+            let (a, b) = mulx_operands(&ctx.dsp.registers, instr.b6(), instr.b7());
+            if matches!(OP, opcode::MADDX) {
                 multiply_accumulate::<true>(&mut ctx.dsp.registers, a as i16, b as i16);
             } else {
                 multiply_accumulate::<false>(&mut ctx.dsp.registers, a as i16, b as i16);
             }
         }
-        OP_MADDC | OP_MSUBC => {
-            let (a, b) = mulc_operands(&ctx.dsp.registers, instr.s_6_6(), instr.t_7_7());
-            if matches!(OP, OP_MADDC) {
+        opcode::MADDC | opcode::MSUBC => {
+            let (a, b) = mulc_operands(&ctx.dsp.registers, instr.b6(), instr.b7());
+            if matches!(OP, opcode::MADDC) {
                 multiply_accumulate::<true>(&mut ctx.dsp.registers, a, b);
             } else {
                 multiply_accumulate::<false>(&mut ctx.dsp.registers, a, b);
@@ -962,11 +956,11 @@ pub fn mul<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, inst
 }
 
 #[inline(always)]
-pub fn shifts<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn shifts<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     match OP {
-        OP_LSL | OP_ASL => {
-            let r = instr.r_7_7();
-            let i = instr.n() as u32;
+        opcode::LSL | opcode::ASL => {
+            let r = instr.b7();
+            let i = instr.shift() as u32;
             let ac = ((ctx.dsp.registers.ac(r) as u64 & 0xFF_FFFF_FFFF) << i) as i64;
             ctx.dsp.registers.set_ac(r, ac);
             let ac = ctx.dsp.registers.ac(r);
@@ -974,9 +968,9 @@ pub fn shifts<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_LSR => {
-            let r = instr.r_7_7();
-            let i = instr.n() as u32;
+        opcode::LSR => {
+            let r = instr.b7();
+            let i = instr.shift() as u32;
             if i != 0 {
                 let ac = (ctx.dsp.registers.ac(r) as u64 & 0xFF_FFFF_FFFF) >> (64 - i);
                 ctx.dsp.registers.set_ac(r, ac as i64);
@@ -986,9 +980,9 @@ pub fn shifts<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_ASR => {
-            let r = instr.r_7_7();
-            let i = instr.n() as u32;
+        opcode::ASR => {
+            let r = instr.b7();
+            let i = instr.shift() as u32;
             if i != 0 {
                 let ac = ctx.dsp.registers.ac(r) >> (64 - i);
                 ctx.dsp.registers.set_ac(r, ac);
@@ -998,8 +992,8 @@ pub fn shifts<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_LSL16 => {
-            let r = instr.r_7_7();
+        opcode::LSL16 => {
+            let r = instr.b7();
             let ac = ((ctx.dsp.registers.ac(r) as u64 & 0xFF_FFFF_FFFF) << 16) as i64;
             ctx.dsp.registers.set_ac(r, ac);
             let ac = ctx.dsp.registers.ac(r);
@@ -1007,8 +1001,8 @@ pub fn shifts<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_LSR16 => {
-            let r = instr.r_7_7();
+        opcode::LSR16 => {
+            let r = instr.b7();
             let ac = (ctx.dsp.registers.ac(r) as u64 & 0xFF_FFFF_FFFF) >> 16;
             ctx.dsp.registers.set_ac(r, ac as i64);
             let ac = ctx.dsp.registers.ac(r);
@@ -1016,8 +1010,8 @@ pub fn shifts<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_ASR16 => {
-            let r = instr.r_4_4();
+        opcode::ASR16 => {
+            let r = instr.b4();
             let ac = ctx.dsp.registers.ac(r) >> 16;
             ctx.dsp.registers.set_ac(r, ac);
             let ac = ctx.dsp.registers.ac(r);
@@ -1025,33 +1019,33 @@ pub fn shifts<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
             ctx.dsp.registers.status.set_o(false);
             ctx.dsp.registers.status.set_c(false);
         }
-        OP_LSRN => {
+        opcode::LSRN => {
             let sv = ctx.dsp.registers.ac1_mid as i16;
             dynamic_shift::<true, false>(&mut ctx.dsp.registers, 0, sv);
         }
-        OP_ASRN => {
+        opcode::ASRN => {
             let sv = ctx.dsp.registers.ac1_mid as i16;
             dynamic_shift::<false, false>(&mut ctx.dsp.registers, 0, sv);
         }
-        OP_LSRNRX => {
-            let s = instr.s_6_6() as usize;
-            let d = instr.d_7_7();
+        opcode::LSRNRX => {
+            let s = instr.b6() as usize;
+            let d = instr.b7();
             let sv = ctx.dsp.registers.axh[s] as i16;
             dynamic_shift::<true, true>(&mut ctx.dsp.registers, d, sv);
         }
-        OP_ASRNRX => {
-            let s = instr.s_6_6() as usize;
-            let d = instr.d_7_7();
+        opcode::ASRNRX => {
+            let s = instr.b6() as usize;
+            let d = instr.b7();
             let sv = ctx.dsp.registers.axh[s] as i16;
             dynamic_shift::<false, true>(&mut ctx.dsp.registers, d, sv);
         }
-        OP_LSRNR => {
-            let d = instr.d_7_7();
+        opcode::LSRNR => {
+            let d = instr.b7();
             let sv = ctx.dsp.registers.ac_mid(1 - d) as i16;
             dynamic_shift::<true, true>(&mut ctx.dsp.registers, d, sv);
         }
-        OP_ASRNR => {
-            let d = instr.d_7_7();
+        opcode::ASRNR => {
+            let d = instr.b7();
             let sv = ctx.dsp.registers.ac_mid(1 - d) as i16;
             dynamic_shift::<false, true>(&mut ctx.dsp.registers, d, sv);
         }
@@ -1060,36 +1054,36 @@ pub fn shifts<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
 }
 
 #[inline(always)]
-pub fn status<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn status<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
     match OP {
-        OP_SBCLR => {
-            let idx = 6 + instr.bit();
+        opcode::SBCLR => {
+            let idx = 6 + instr.bit3();
             if idx != 13 {
                 ctx.dsp.registers.status &= !(1u16 << idx);
             }
         }
-        OP_SBSET => {
-            let idx = 6 + instr.bit();
+        opcode::SBSET => {
+            let idx = 6 + instr.bit3();
             if idx != 13 && idx != 8 {
                 ctx.dsp.registers.status |= 1u16 << idx;
             }
         }
-        OP_M2 => {
+        opcode::M2 => {
             ctx.dsp.registers.status.set_am(false);
         }
-        OP_M0 => {
+        opcode::M0 => {
             ctx.dsp.registers.status.set_am(true);
         }
-        OP_CLR15 => {
+        opcode::CLR15 => {
             ctx.dsp.registers.status.set_su(false);
         }
-        OP_SET15 => {
+        opcode::SET15 => {
             ctx.dsp.registers.status.set_su(true);
         }
-        OP_SET16 => {
+        opcode::SET16 => {
             ctx.dsp.registers.status.set_sxm(SignExtensionMode::Bits16);
         }
-        OP_SET40 => {
+        opcode::SET40 => {
             ctx.dsp.registers.status.set_sxm(SignExtensionMode::Bits40);
         }
         _ => unreachable!(),
@@ -1101,12 +1095,12 @@ pub fn status<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
 pub fn ext_nop<const SYSTEM: SystemId>(_ctx: &mut System<SYSTEM>, _instr: GcDspExt) {}
 
 #[inline(always)]
-pub fn ext_addr<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: GcDspExt) {
+pub fn ext_addr<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: GcDspExt) {
     let r = instr.r_6_7() as usize;
     match OP {
-        OP_EXT_DR => ctx.dsp.registers.ar[r] = ctx.dsp.registers.decrement_ar(r),
-        OP_EXT_IR => ctx.dsp.registers.ar[r] = ctx.dsp.registers.increment_ar(r),
-        OP_EXT_NR => {
+        ext_opcode::DR => ctx.dsp.registers.ar[r] = ctx.dsp.registers.decrement_ar(r),
+        ext_opcode::IR => ctx.dsp.registers.ar[r] = ctx.dsp.registers.increment_ar(r),
+        ext_opcode::NR => {
             let ix = ctx.dsp.registers.ix[r] as i16;
             ctx.dsp.registers.ar[r] = ctx.dsp.registers.increase_ar(r, ix);
         }
@@ -1123,17 +1117,17 @@ pub fn ext_mv<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: GcDspExt)
 }
 
 #[inline(always)]
-pub fn ext_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: GcDspExt) {
+pub fn ext_store<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: GcDspExt) {
     let d = instr.d_6_7() as usize;
     let s = instr.s_3_4();
     let value = ctx.dsp.registers.ext_ac_cache[s as usize];
     let addr = ctx.dsp.registers.ar[d];
     dsp::write_dmem(ctx, addr, value);
     match OP {
-        OP_EXT_S => {
+        ext_opcode::S => {
             ctx.dsp.registers.ar[d] = ctx.dsp.registers.increment_ar(d);
         }
-        OP_EXT_SN => {
+        ext_opcode::SN => {
             let ix = ctx.dsp.registers.ix[d] as i16;
             ctx.dsp.registers.ar[d] = ctx.dsp.registers.increase_ar(d, ix);
         }
@@ -1142,17 +1136,17 @@ pub fn ext_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>
 }
 
 #[inline(always)]
-pub fn ext_load<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: GcDspExt) {
+pub fn ext_load<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: GcDspExt) {
     let d = instr.d_2_4();
     let s = instr.s_6_7() as usize;
     let addr = ctx.dsp.registers.ar[s];
     let value = dsp::read_dmem(ctx, addr);
     ctx.dsp.registers.write::<true>(reg::AX0L + d, value);
     match OP {
-        OP_EXT_L => {
+        ext_opcode::L => {
             ctx.dsp.registers.ar[s] = ctx.dsp.registers.increment_ar(s);
         }
-        OP_EXT_LN => {
+        ext_opcode::LN => {
             let ix = ctx.dsp.registers.ix[s] as i16;
             ctx.dsp.registers.ar[s] = ctx.dsp.registers.increase_ar(s, ix);
         }
@@ -1161,14 +1155,14 @@ pub fn ext_load<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
 }
 
 #[inline(always)]
-pub fn ext_load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: GcDspExt) {
+pub fn ext_load_store<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: GcDspExt) {
     let s = instr.s_7_7() as usize;
     let d = instr.d_2_3();
 
     // LS variants: Load from ar[0] to AX, Store ac[s].m to ar[3]
     // SL variants: Store ac[s].m to ar[0], Load from ar[3] to AX
     match OP {
-        OP_EXT_LS | OP_EXT_LSM | OP_EXT_LSN | OP_EXT_LSNM => {
+        ext_opcode::LS | ext_opcode::LSM | ext_opcode::LSN | ext_opcode::LSNM => {
             let load_addr = ctx.dsp.registers.ar[0];
             let load_value = dsp::read_dmem(ctx, load_addr);
             ctx.dsp.registers.write::<true>(reg::AX0L + d, load_value);
@@ -1191,21 +1185,21 @@ pub fn ext_load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SY
     // "" = ar[0]+=1, ar[3]+=1  "N" = ar[0]+=ix[0], ar[3]+=1
     // "M" = ar[0]+=1, ar[3]+=ix[3]  "NM" = ar[0]+=ix[0], ar[3]+=ix[3]
     match OP {
-        OP_EXT_LS | OP_EXT_SL => {
+        ext_opcode::LS | ext_opcode::SL => {
             ctx.dsp.registers.ar[0] = ctx.dsp.registers.increment_ar(0);
             ctx.dsp.registers.ar[3] = ctx.dsp.registers.increment_ar(3);
         }
-        OP_EXT_LSM | OP_EXT_SLM => {
+        ext_opcode::LSM | ext_opcode::SLM => {
             ctx.dsp.registers.ar[0] = ctx.dsp.registers.increment_ar(0);
             let ix3 = ctx.dsp.registers.ix[3] as i16;
             ctx.dsp.registers.ar[3] = ctx.dsp.registers.increase_ar(3, ix3);
         }
-        OP_EXT_LSN | OP_EXT_SLN => {
+        ext_opcode::LSN | ext_opcode::SLN => {
             let ix0 = ctx.dsp.registers.ix[0] as i16;
             ctx.dsp.registers.ar[0] = ctx.dsp.registers.increase_ar(0, ix0);
             ctx.dsp.registers.ar[3] = ctx.dsp.registers.increment_ar(3);
         }
-        OP_EXT_LSNM | OP_EXT_SLNM => {
+        ext_opcode::LSNM | ext_opcode::SLNM => {
             let ix0 = ctx.dsp.registers.ix[0] as i16;
             ctx.dsp.registers.ar[0] = ctx.dsp.registers.increase_ar(0, ix0);
             let ix3 = ctx.dsp.registers.ix[3] as i16;
@@ -1216,7 +1210,7 @@ pub fn ext_load_store<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SY
 }
 
 #[inline(always)]
-pub fn ext_ld<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: GcDspExt) {
+pub fn ext_ld<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: GcDspExt) {
     let d = instr.d_2_2();
     let r = instr.r_3_3();
     let s = instr.s_6_7() as usize;
@@ -1234,21 +1228,21 @@ pub fn ext_ld<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
 
     // AR increments: "" = +1/+1, "N" = +ix[s]/+1, "M" = +1/+ix[3], "NM" = +ix[s]/+ix[3]
     match OP {
-        OP_EXT_LD_00 => {
+        ext_opcode::LD_00 => {
             ctx.dsp.registers.ar[s] = ctx.dsp.registers.increment_ar(s);
             ctx.dsp.registers.ar[3] = ctx.dsp.registers.increment_ar(3);
         }
-        OP_EXT_LDN_01 => {
+        ext_opcode::LDN_01 => {
             let ixs = ctx.dsp.registers.ix[s] as i16;
             ctx.dsp.registers.ar[s] = ctx.dsp.registers.increase_ar(s, ixs);
             ctx.dsp.registers.ar[3] = ctx.dsp.registers.increment_ar(3);
         }
-        OP_EXT_LDM_10 => {
+        ext_opcode::LDM_10 => {
             ctx.dsp.registers.ar[s] = ctx.dsp.registers.increment_ar(s);
             let ix3 = ctx.dsp.registers.ix[3] as i16;
             ctx.dsp.registers.ar[3] = ctx.dsp.registers.increase_ar(3, ix3);
         }
-        OP_EXT_LDNM_11 => {
+        ext_opcode::LDNM_11 => {
             let ixs = ctx.dsp.registers.ix[s] as i16;
             ctx.dsp.registers.ar[s] = ctx.dsp.registers.increase_ar(s, ixs);
             let ix3 = ctx.dsp.registers.ix[3] as i16;
@@ -1259,7 +1253,7 @@ pub fn ext_ld<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, i
 }
 
 #[inline(always)]
-pub fn ext_ldax<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: GcDspExt) {
+pub fn ext_ldax<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: GcDspExt) {
     let s = instr.d_2_2() as usize;
     let r = instr.r_3_3() as usize;
 
@@ -1274,21 +1268,21 @@ pub fn ext_ldax<const OP: u32, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
 
     // AR increments
     match OP {
-        OP_EXT_LDAX => {
+        ext_opcode::LDAX => {
             ctx.dsp.registers.ar[s] = ctx.dsp.registers.increment_ar(s);
             ctx.dsp.registers.ar[3] = ctx.dsp.registers.increment_ar(3);
         }
-        OP_EXT_LDAXN => {
+        ext_opcode::LDAXN => {
             let ixs = ctx.dsp.registers.ix[s] as i16;
             ctx.dsp.registers.ar[s] = ctx.dsp.registers.increase_ar(s, ixs);
             ctx.dsp.registers.ar[3] = ctx.dsp.registers.increment_ar(3);
         }
-        OP_EXT_LDAXM => {
+        ext_opcode::LDAXM => {
             ctx.dsp.registers.ar[s] = ctx.dsp.registers.increment_ar(s);
             let ix3 = ctx.dsp.registers.ix[3] as i16;
             ctx.dsp.registers.ar[3] = ctx.dsp.registers.increase_ar(3, ix3);
         }
-        OP_EXT_LDAXNM => {
+        ext_opcode::LDAXNM => {
             let ixs = ctx.dsp.registers.ix[s] as i16;
             ctx.dsp.registers.ar[s] = ctx.dsp.registers.increase_ar(s, ixs);
             let ix3 = ctx.dsp.registers.ix[3] as i16;

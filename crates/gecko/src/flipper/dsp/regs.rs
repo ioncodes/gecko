@@ -2,15 +2,16 @@ use crate::flipper::{ai, dsp};
 use crate::mmio::traits::{MmioAccess, WriteMask};
 use crate::scheduler;
 use crate::system::{System, SystemId};
-use chapa::BitEnum;
 
 const MAILBOX_DRAIN_MAX_STEPS: u32 = 256 * 1024;
 
 // 0xCC00500A 2 [R/W] CSR - DSP Control/Status Register
 
-#[derive(BitEnum, Debug, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ResetVector {
     Low = 0,
+    #[fallback]
     High = 1,
 }
 
@@ -63,7 +64,7 @@ crate::mmio_reg!(ControlStatus: u16 @ 0xCC00500A);
 
 impl Default for ControlStatus {
     fn default() -> Self {
-        ControlStatus::new().with_halt(true)
+        ControlStatus::zeroed().with_halt(true)
     }
 }
 
@@ -104,6 +105,7 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for ControlStatus {
             let addr = self.reset_vector().address();
             tracing::debug!(reset_vector = ?self.reset_vector(), pc = format!("{addr:04X}"), "DSP reset, executing from reset vector");
             sys.dsp.registers.pc = addr;
+            sys.dsp.registers.wr.fill(u16::MAX);
             sys.dsp.pending_exceptions = 0;
         }
         csr = csr.with_reset(false);
@@ -286,7 +288,7 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for AramDmaMmioAddr {
     }
 
     fn write(self, sys: &mut System<SYSTEM>, _: WriteMask) {
-        sys.dsp.aram_dma_mmio_addr = Self::from_raw(self.raw() & ARAM_DMA_MASK);
+        sys.dsp.aram_dma_mmio_addr = self & ARAM_DMA_MASK;
     }
 }
 
@@ -303,7 +305,7 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for AramDmaAramAddr {
     }
 
     fn write(self, sys: &mut System<SYSTEM>, _: WriteMask) {
-        sys.dsp.aram_dma_aram_addr = Self::from_raw(self.raw() & ARAM_DMA_MASK);
+        sys.dsp.aram_dma_aram_addr = self & ARAM_DMA_MASK;
     }
 }
 
@@ -371,9 +373,11 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for AudioDmaBlocksLeft {
 
 // 0xCC005028 4 [R/W] ARAM DMA Count/Control
 
-#[derive(BitEnum, Debug, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum DmaDirection {
     RamToAram = 0,
+    #[fallback]
     AramToRam = 1,
 }
 
@@ -394,7 +398,7 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for AramDmaControl {
     }
 
     fn write(self, sys: &mut System<SYSTEM>, mask: WriteMask) {
-        sys.dsp.aram_dma_control = Self::from_raw(self.raw() & ARAM_DMA_CONTROL_MASK);
+        sys.dsp.aram_dma_control = self & ARAM_DMA_CONTROL_MASK;
         if !mask.any(2, 4) {
             return;
         }

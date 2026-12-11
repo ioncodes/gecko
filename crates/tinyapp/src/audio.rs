@@ -122,6 +122,11 @@ impl AudioSink for CpalAudioSink {
     fn should_throttle(&self) -> bool {
         self.producer.occupied_len() >= self.throttle_threshold
     }
+
+    #[inline]
+    fn has_buffered_audio(&self) -> bool {
+        self.producer.occupied_len() > 0
+    }
 }
 
 pub fn open(emulated_rate: u32) -> Result<CpalBackend, String> {

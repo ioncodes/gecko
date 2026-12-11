@@ -2,7 +2,7 @@ use crate::device::PortInput;
 use crate::mapping::{self, PointerSource, WiiProfile};
 use crate::motion;
 use gecko::HostInput;
-use gecko::hollywood::ipc::usb;
+use gecko::hollywood::starlet::hle::usb;
 
 const STICK_DPAD_THRESHOLD: f32 = 0.5;
 
@@ -72,6 +72,7 @@ pub fn map(port: &PortInput, profile: &WiiProfile, source: PointerSource) -> Hos
     let accel = port.caps.accel.then(|| motion::map_accel(state.accel));
 
     HostInput::Wii {
+        gamecube_pad: gecko::flipper::si::pad::PadStatus::default(),
         nunchuk_attached: profile.nunchuk_attached,
         sideways: profile.sideways,
         wiimote_buttons: buttons,

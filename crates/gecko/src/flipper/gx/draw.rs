@@ -1,5 +1,4 @@
 use super::regs::*;
-use chapa::BitEnum;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub enum Primitive {
@@ -81,7 +80,8 @@ pub struct Vertex {
     pub texcoords: [Option<[f32; 3]>; 8],
 }
 
-#[derive(BitEnum, Debug, PartialEq, Eq, Hash)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub enum TextureFormat {
     I4 = 0x0,
     I8 = 0x1,
@@ -93,6 +93,7 @@ pub enum TextureFormat {
     CI4 = 0x8,
     CI8 = 0x9,
     CI14 = 0xA,
+    #[fallback]
     CMPR = 0xE,
 }
 

@@ -13,21 +13,26 @@ use crate::flipper::si::SerialInterface;
 use crate::flipper::vi::VideoInterface;
 #[cfg(feature = "fps-counter")]
 use crate::fps::FpsCounter;
-use crate::gekko::Gekko;
+use crate::gekko::{Gekko, IPL_RESET_VECTOR};
 use crate::hollywood::Hollywood;
+use crate::hollywood::starlet::Starlet;
 #[cfg(feature = "hooks")]
 use crate::hooks::{HookFilters, HookFlags, HookState, Host};
 use crate::host::{EmptyRenderSink, RenderSink};
 use crate::input::InputSink;
-use crate::mmio::Mmio;
+use crate::mmio::constants::IPL_BASE;
+use crate::mmio::{Mmio, PHYS_MASK};
 use crate::scheduler::Scheduler;
-use crate::starlet::Starlet;
+use crate::sdcard::SdCard;
 use image::Executable;
 
 pub type SystemId = u8;
 
 pub const GC: SystemId = 0;
 pub const WII: SystemId = 1;
+
+// Interleave the CPUs often enough to service IPC notifications between firmware control writes.
+const STARLET_LLE_SLICE_CYCLES: u64 = 4096;
 
 /// This only matters if `jit` feature is enabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -45,16 +50,17 @@ struct GxStatsDumpState {
     render: crate::host::RenderStats,
 }
 
+#[repr(C)]
 pub struct System<const SYSTEM: SystemId> {
+    pub gekko: Gekko,
+    pub scheduler: Scheduler<SYSTEM>,
+    pub pi: ProcessorInterface,
+    pub mmio: Mmio<SYSTEM>,
     pub vsync_pending: bool,
     pub vi_present_seen_this_frame: bool,
     pub execution_mode: ExecutionMode,
-    pub gekko: Gekko,
-    pub scheduler: Scheduler<SYSTEM>,
-    pub mmio: Mmio<SYSTEM>,
     pub vi: VideoInterface,
     pub pe: PixelEngine,
-    pub pi: ProcessorInterface,
     pub dsp: Dsp,
     pub exi: ExternalInterface,
     pub gx: GraphicsProcessor,
@@ -67,6 +73,7 @@ pub struct System<const SYSTEM: SystemId> {
     // Wii stuff.
     pub starlet: Starlet,
     pub hollywood: Hollywood,
+    pub sd_card: SdCard,
 
     /// GX dispatches actions here.
     pub render_sink: Box<dyn RenderSink>,
@@ -84,26 +91,29 @@ pub struct System<const SYSTEM: SystemId> {
     #[cfg(feature = "hooks")]
     pub hook_filters: HookFilters,
 
-    #[cfg(feature = "jit")]
-    pub jit: Option<Box<crate::gekko::jit::JitEngine<SYSTEM>>>,
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
+    pub jit: Option<Box<crate::gekko::jit::GekkoJit<SYSTEM>>>,
+
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
+    pub dsp_jit: Option<Box<crate::flipper::dsp::jit::DspJit<SYSTEM>>>,
 
     #[cfg(feature = "fps-counter")]
     pub fps_counter: FpsCounter,
 
-    #[cfg(any(feature = "jit-stats", feature = "profile", feature = "gx-stats"))]
+    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
     pub heatmap: crate::profile::HeatmapConfig,
 
-    #[cfg(any(feature = "jit-stats", feature = "profile", feature = "gx-stats"))]
+    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
     pub vsync_count: u64,
 
     #[cfg(feature = "gx-stats")]
     gx_stats_dump_state: Option<GxStatsDumpState>,
-
-    #[cfg(feature = "profile")]
-    pub pprof_config: Option<crate::profile::PprofConfig>,
-
-    #[cfg(feature = "profile")]
-    pub pprof_session: Option<crate::profile::IpSampler>,
 }
 
 impl<const SYSTEM: SystemId> System<SYSTEM> {
@@ -129,6 +139,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
             starlet: Starlet::new(),
             hollywood: Hollywood::new(),
+            sd_card: SdCard::default(),
 
             render_sink: Box::new(EmptyRenderSink::default()),
             audio_sink: Box::new(EmptyAudioSink),
@@ -141,26 +152,29 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             #[cfg(feature = "hooks")]
             hook_filters: HookFilters::default(),
 
-            #[cfg(feature = "jit")]
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
             jit: None,
+
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
+            dsp_jit: None,
 
             #[cfg(feature = "fps-counter")]
             fps_counter: FpsCounter::new(),
 
-            #[cfg(any(feature = "jit-stats", feature = "profile", feature = "gx-stats"))]
+            #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
             heatmap: crate::profile::HeatmapConfig::default(),
 
-            #[cfg(any(feature = "jit-stats", feature = "profile", feature = "gx-stats"))]
+            #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
             vsync_count: 0,
 
             #[cfg(feature = "gx-stats")]
             gx_stats_dump_state: None,
-
-            #[cfg(feature = "profile")]
-            pprof_config: None,
-
-            #[cfg(feature = "profile")]
-            pprof_session: None,
         }
     }
 
@@ -261,22 +275,67 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
     pub fn run_until_vsync(&mut self) {
         self.prepare_frame();
+        let starlet_lle = self.starlet.is_lle();
         while !self.vsync_pending {
             self.scheduler.refresh_deadline();
-            #[cfg(feature = "jit")]
-            if self.execution_mode == ExecutionMode::Jit {
-                self.run_until_deadline_jit();
-            } else {
-                self.run_until_deadline_interp();
+            let start = self.scheduler.cycles;
+            if starlet_lle {
+                self.scheduler.next_deadline = self.scheduler.next_deadline.min(start + STARLET_LLE_SLICE_CYCLES);
             }
-            #[cfg(not(feature = "jit"))]
-            self.run_until_deadline_interp();
+
+            if self.starlet.broadway_reset_held() {
+                self.scheduler.cycles = self.scheduler.next_deadline;
+            } else {
+                #[cfg(feature = "frame-timings")]
+                let _timer = crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::PpcRun);
+                self.run_until_deadline();
+            }
+
+            {
+                #[cfg(feature = "frame-timings")]
+                let _timer = crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::StarletRun);
+                crate::hollywood::starlet::run(self, self.scheduler.cycles - start);
+            }
+            if let Some(code) = self.starlet.take_broadway_boot() {
+                self.boot_broadway(&code);
+            }
+
             // Drain all events that are now due
             self.drain_events();
         }
 
-        #[cfg(any(feature = "jit-stats", feature = "profile", feature = "gx-stats"))]
+        #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
         self.on_vsync_boundary();
+    }
+
+    pub(crate) fn boot_broadway(&mut self, code: &[u8]) {
+        let offset = ((IPL_RESET_VECTOR & PHYS_MASK) - IPL_BASE) as usize;
+        self.mmio.ipl.resize(offset, 0);
+        self.mmio.ipl.extend_from_slice(code);
+
+        self.gekko = Gekko::new(IPL_RESET_VECTOR);
+        self.mmio.configure_instruction_cache(false, true);
+        self.mmio.configure_data_cache(false, true);
+        self.gekko.msr.set_ip(true);
+
+        self.invalidate_code();
+    }
+
+    pub(crate) fn invalidate_code(&mut self) {
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
+        match self.jit.as_mut() {
+            Some(jit) => jit.flush_with_refcount(&mut self.mmio),
+            None => self.mmio.clear_code_refcount(),
+        }
+
+        #[cfg(not(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        )))]
+        self.mmio.clear_code_refcount();
     }
 
     #[cfg(feature = "jit")]
@@ -285,55 +344,46 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             return (0, 0, 0, 0, 0, 0);
         }
 
-        let mut ppc_compiled = 0;
-        let mut ppc_skipped = 0;
         let mut dsp_compiled = 0;
         let mut dsp_skipped = 0;
         let mut vtx_compiled = 0;
-        let mut vtx_skipped = 0;
+        let vtx_skipped = 0;
 
-        let ppc_path = crate::jit::cache::ppc_cache_path(game_id);
-        if let Ok(blocks) = crate::jit::cache::load_ppc_blocks(&ppc_path) {
-            tracing::info!(count = blocks.len(), "loaded PPC JIT block cache");
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
+        let (ppc_compiled, ppc_skipped) = {
+            let ppc_path = crate::jit::cache::ppc_cache_path(game_id);
+            if let Ok(blocks) = crate::jit::cache::load_ppc_blocks(&ppc_path) {
+                tracing::info!(count = blocks.len(), "loaded PPC JIT block cache");
 
-            if self.jit.is_none() {
-                self.jit = Some(Box::new(crate::gekko::jit::JitEngine::<SYSTEM>::new()));
+                let mut jit = self
+                    .jit
+                    .take()
+                    .unwrap_or_else(|| Box::new(crate::gekko::jit::GekkoJit::<SYSTEM>::new()));
+                let (c, s) = jit.precompile_blocks(self, &blocks);
+
+                self.jit = Some(jit);
+                (c, s)
+            } else {
+                (0, 0)
             }
+        };
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")))]
+        let (ppc_compiled, ppc_skipped) = (0, 0);
 
-            let mut jit = self.jit.take().unwrap();
-            let (c, s) = jit.precompile_blocks(self, &blocks);
-            ppc_compiled = c;
-            ppc_skipped = s;
-
-            self.jit = Some(jit);
-        }
-
-        let dsp_path = crate::jit::cache::dsp_cache_path(game_id);
-        if let Ok(blocks) = crate::jit::cache::load_dsp_blocks(&dsp_path) {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
+        if let Ok(blocks) = crate::jit::cache::load_dsp_blocks(&crate::jit::cache::dsp_cache_path(game_id)) {
             tracing::info!(count = blocks.len(), "loaded DSP JIT block cache");
 
-            if self.dsp.jit.is_none() {
-                self.dsp.jit = Some(Box::new(crate::flipper::dsp::jit::JitEngine::<SYSTEM>::new()));
-            }
-
-            let iram_ptr = self.dsp.iram.as_ptr();
-            let irom_ptr = self.dsp.irom.as_ptr();
-            let iram_len = self.dsp.iram.len();
-            let irom_len = self.dsp.irom.len();
-            let iram = unsafe { ::core::slice::from_raw_parts(iram_ptr, iram_len) };
-            let irom = unsafe { ::core::slice::from_raw_parts(irom_ptr, irom_len) };
-
-            let (c, s) = self.dsp.jit.as_mut().unwrap().precompile_blocks(iram, irom, &blocks);
-            dsp_compiled = c;
-            dsp_skipped = s;
+            let jit = self
+                .dsp_jit
+                .get_or_insert_with(|| Box::new(crate::flipper::dsp::jit::DspJit::new()));
+            (dsp_compiled, dsp_skipped) = jit.precompile_blocks(&mut self.dsp, &blocks);
         }
 
-        let vtx_path = crate::jit::cache::vtx_cache_path(game_id);
-        if let Ok(keys) = crate::jit::cache::load_vtx_keys(&vtx_path) {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
+        if let Ok(keys) = crate::jit::cache::load_vtx_keys(&crate::jit::cache::vtx_cache_path(game_id)) {
             tracing::info!(count = keys.len(), "loaded vertex JIT key cache");
-            let (c, s) = self.gx.jit_vtx.precompile_keys(&keys);
-            vtx_compiled = c;
-            vtx_skipped = s;
+            vtx_compiled = self.gx.jit_vtx.precompile_keys(&keys);
         }
 
         (
@@ -354,29 +404,39 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             crate::jit::cache::CachedSystem::Gc
         };
 
-        let mut ppc_count = 0;
         let mut dsp_count = 0;
 
-        if let Some(jit) = self.jit.as_ref() {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
+        let ppc_count = if let Some(jit) = self.jit.as_ref() {
             let blocks = jit.cached_blocks();
-            ppc_count = blocks.len();
             crate::jit::cache::save_ppc_blocks(&crate::jit::cache::ppc_cache_path(game_id), cached_system, &blocks)?;
-        }
+            blocks.len()
+        } else {
+            0
+        };
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")))]
+        let ppc_count = 0;
 
-        if let Some(jit) = self.dsp.jit.as_ref() {
-            let blocks = jit.cached_blocks();
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
+        if let Some(jit) = self.dsp_jit.as_ref() {
+            let blocks = jit.cached_blocks(&self.dsp);
             dsp_count = blocks.len();
             crate::jit::cache::save_dsp_blocks(&crate::jit::cache::dsp_cache_path(game_id), cached_system, &blocks)?;
         }
 
-        let keys = self.gx.jit_vtx.cached_keys();
-        let vtx_count = keys.len();
-        crate::jit::cache::save_vtx_keys(&crate::jit::cache::vtx_cache_path(game_id), cached_system, &keys)?;
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
+        let vtx_count = {
+            let keys = self.gx.jit_vtx.cached_keys();
+            crate::jit::cache::save_vtx_keys(&crate::jit::cache::vtx_cache_path(game_id), cached_system, &keys)?;
+            keys.len()
+        };
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")))]
+        let vtx_count = 0;
 
         Ok((ppc_count, dsp_count, vtx_count))
     }
 
-    #[cfg(any(feature = "jit-stats", feature = "profile", feature = "gx-stats"))]
+    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
     fn on_vsync_boundary(&mut self) {
         self.vsync_count = self.vsync_count.wrapping_add(1);
 
@@ -385,9 +445,6 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         #[cfg(feature = "gx-stats")]
         self.dump_gx_stats_if_due();
-
-        #[cfg(feature = "profile")]
-        self.tick_pprof_session();
     }
 
     #[cfg(feature = "gx-stats")]
@@ -595,16 +652,28 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             return;
         }
 
-        #[cfg(feature = "jit")]
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
         if let Some(jit) = self.jit.as_ref() {
             if let Err(err) = jit.dump_hot_blocks_csv(self.heatmap.top_k, &self.heatmap.ppc_csv_path()) {
                 tracing::warn!(?err, "ppc heatmap dump failed");
             }
         }
 
-        if let Some(jit) = self.dsp.jit.as_ref() {
-            if let Err(err) = jit.dump_hot_blocks_csv(self.heatmap.top_k, &self.heatmap.dsp_csv_path()) {
-                tracing::warn!(?err, "dsp heatmap dump failed");
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
+        if let Some(jit) = self.jit.as_mut() {
+            let directory = self
+                .heatmap
+                .out_dir
+                .join(format!("ppc-listings/vsync-{:06}", self.vsync_count));
+
+            if let Err(err) = jit.dump_hot_block_listings(&self.mmio, self.heatmap.top_k, 3, &directory) {
+                tracing::warn!(?err, "ppc listing dump failed");
             }
         }
 
@@ -617,8 +686,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         use std::io::Write;
         use std::sync::atomic::Ordering;
 
-        let calls = crate::gekko::jit::runtime::IDLE_SKIP_CALLS.load(Ordering::Relaxed);
-        let cycles = crate::gekko::jit::runtime::IDLE_SKIP_CYCLES_ADVANCED.load(Ordering::Relaxed);
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
+        let (calls, cycles) = self.jit.as_ref().map_or((0, 0), |jit| jit.idle_counts());
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")))]
+        let (calls, cycles) = (0, 0);
         let avg = if calls > 0 { cycles as f64 / calls as f64 } else { 0.0 };
         let dsp_suspends = crate::flipper::dsp::DSP_SUSPEND_COUNT.load(Ordering::Relaxed);
         let dsp_wakes = crate::flipper::dsp::DSP_WAKE_COUNT.load(Ordering::Relaxed);
@@ -657,6 +728,12 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         };
 
         let event_breakdown = self.event_breakdown_top_n(20);
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
+        let faults = self.jit.as_ref().map(|jit| jit.fault_statistics()).unwrap_or_default();
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")))]
+        let faults = crate::jit_backend::FaultStatistics::default();
+        let ram_callbacks = crate::gekko::jit::engine::RAM_CALLBACKS.load(Ordering::Relaxed);
+        let other_callbacks = crate::gekko::jit::engine::OTHER_CALLBACKS.load(Ordering::Relaxed);
 
         let path = self.heatmap.out_dir.join("idle-skip.txt");
         let result = crate::profile::write_file_atomic(&path, |f| {
@@ -693,6 +770,12 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 batch_ns_per_step
             )?;
 
+            writeln!(
+                f,
+                "fastmem_faults_redirected={}\nfastmem_sites_patched_call={}\nfastmem_sites_stubbed={}\nfastmem_stub_inline_patched={}\nram_callbacks={ram_callbacks}\nother_callbacks={other_callbacks}",
+                faults.redirected, faults.patched_calls, faults.stubs, faults.stub_calls
+            )?;
+
             writeln!(f, "\n--- top scheduler events by fire count ---")?;
 
             for (name, count) in &event_breakdown {
@@ -719,36 +802,18 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         entries
     }
 
-    #[cfg(feature = "profile")]
-    fn tick_pprof_session(&mut self) {
-        if self.pprof_session.is_none() {
-            if let Some(cfg) = self.pprof_config.as_ref() {
-                if self.vsync_count >= cfg.delay_vsyncs as u64 {
-                    let cfg = self.pprof_config.take().unwrap();
-                    match crate::profile::IpSampler::start_for_current_thread(cfg.hz, cfg.secs, cfg.out.clone()) {
-                        Ok(s) => {
-                            tracing::info!(
-                                hz = cfg.hz,
-                                secs = cfg.secs,
-                                out = %cfg.out.display(),
-                                "pprof: sampling started",
-                            );
-                            self.pprof_session = Some(s);
-                        }
-                        Err(err) => tracing::warn!(?err, "failed to start pprof sampler"),
-                    }
-                }
-            }
+    #[inline(always)]
+    fn run_until_deadline(&mut self) {
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
+        if self.execution_mode == ExecutionMode::Jit {
+            self.run_until_deadline_jit();
+            return;
         }
 
-        let expired = self.pprof_session.as_ref().is_some_and(|s| s.expired());
-        if expired {
-            let session = self.pprof_session.take().unwrap();
-            match session.finish() {
-                Ok(path) => tracing::info!("pprof samples written to {}", path.display()),
-                Err(err) => tracing::warn!(?err, "pprof sample dump failed"),
-            }
-        }
+        self.run_until_deadline_interp();
     }
 
     #[inline(always)]
@@ -759,16 +824,32 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
     }
 
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
+    pub(crate) fn request_jit_exit_if_needed(&mut self) {
+        let interrupt = self.gekko.msr.external_interrupt_enable()
+            && (self.pi.interrupt_pending() || self.gekko.dec.interrupt_pending());
+
+        if interrupt || self.mmio.jit_dirty != 0 {
+            self.scheduler.request_exit();
+        }
+    }
+
     /// JIT inner loop: runs compiled blocks back-to-back until
     /// `scheduler.cycles >= next_deadline`. Interrupts are checked at block
     /// boundaries.
-    #[cfg(feature = "jit")]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
     fn run_until_deadline_jit(&mut self) {
-        let mut jit = match self.jit.take() {
-            Some(jit) => jit,
-            None => Box::new(crate::gekko::jit::JitEngine::<SYSTEM>::new()),
-        };
+        let mut jit = self
+            .jit
+            .take()
+            .unwrap_or_else(|| Box::new(crate::gekko::jit::GekkoJit::<SYSTEM>::new()));
 
         while self.scheduler.cycles < self.scheduler.next_deadline() {
             if self.gekko.msr.external_interrupt_enable() {
@@ -785,14 +866,23 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 }
             }
 
-            jit.run_block(self);
-
             if self.mmio.jit_dirty != 0 {
-                jit.drain_scratch.extend(self.mmio.pending_icbi.drain());
-                while let Some(line) = jit.drain_scratch.pop() {
-                    jit.invalidate_line(&mut self.mmio, line);
+                if self.mmio.jit_invalidate_all {
+                    jit.flush_with_refcount(&mut self.mmio);
+                } else {
+                    jit.drain_scratch.extend(self.mmio.pending_icbi.drain());
+                    while let Some(line) = jit.drain_scratch.pop() {
+                        jit.invalidate_line(&mut self.mmio, line);
+                    }
+                    self.mmio.jit_dirty = 0;
                 }
-                self.mmio.jit_dirty = 0;
+            }
+
+            jit.run_block(self);
+            self.scheduler.resume_after_exit();
+
+            if self.gekko.jit_exception != 0 {
+                self.cause_pending_jit_exception();
             }
         }
 
@@ -830,10 +920,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     pub fn apply_host_input(&mut self, input: &HostInput) {
         match input {
-            HostInput::Gc(pad) if SYSTEM == GC => {
+            HostInput::Gc(pad) => {
                 self.si.pad_state[0] = *pad;
             }
             HostInput::Wii {
+                gamecube_pad,
                 nunchuk_attached,
                 sideways,
                 wiimote_buttons,
@@ -844,6 +935,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 ir_pointer,
                 accel,
             } if SYSTEM == WII => {
+                self.si.pad_state[0] = *gamecube_pad;
                 self.starlet.set_wiimote_options(*nunchuk_attached, *sideways);
                 self.starlet.set_wiimote_buttons(*wiimote_buttons);
                 self.starlet.set_wiimote_shake(*wiimote_shake);

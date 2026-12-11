@@ -32,6 +32,10 @@ pub trait AudioSink: Send {
     fn should_throttle(&self) -> bool {
         false
     }
+
+    fn has_buffered_audio(&self) -> bool {
+        false
+    }
 }
 
 /// No-op sink. The default `System::audio_sink` so headless tools (dspemu,
@@ -85,6 +89,10 @@ impl AudioSink for MultiplexAudioSink {
 
     fn should_throttle(&self) -> bool {
         self.inner.iter().any(|s| s.should_throttle())
+    }
+
+    fn has_buffered_audio(&self) -> bool {
+        self.inner.iter().any(|s| s.has_buffered_audio())
     }
 }
 

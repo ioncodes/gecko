@@ -34,16 +34,15 @@ unsafe impl std::alloc::GlobalAlloc for DefaultMiMalloc {
 static GLOBAL: hotpath::CountingAllocator<DefaultMiMalloc> = hotpath::CountingAllocator::new();
 
 use backend_wgpu::sink::TargetAspect;
-use clap::Parser;
-use gecko::HostInput;
-#[cfg(feature = "audio-wav-dump")]
-use gecko::audio::WavAudioSink;
-use gecko::audio::{AudioSink, EmptyAudioSink, MultiplexAudioSink};
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
+use gecko::audio::{EmptyAudioSink, MultiplexAudioSink};
 use gecko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
 use gecko::gamecube::GameCube;
-use gecko::hollywood::ipc::usb as wiimote;
+use gecko::hollywood::starlet::hle::usb as wiimote;
 use gecko::system::{self, System, SystemId};
 use gecko::wii::Wii;
+use gecko::{ConsoleFiles, HostInput};
 use image::Dol;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -63,6 +62,33 @@ pub enum UserEvent {
     after_help = "Repository: https://github.com/ioncodes/gecko"
 )]
 struct Args {
+    /// Boot BootMii's armboot.bin with an SD card folder.
+    #[arg(
+        long,
+        requires = "sd_card",
+        requires = "console_files",
+        conflicts_with_all = ["system_menu", "dol", "ipl", "dvd"]
+    )]
+    bootmii: Option<String>,
+
+    /// Folder to import into an in-memory FAT SD card.
+    #[arg(long, value_name = "FOLDER")]
+    sd_card: Option<std::path::PathBuf>,
+
+    /// Boot the Wii System Menu from NAND using Starlet LLE. Allows --dvd.
+    #[arg(long, requires = "console_files", conflicts_with_all = ["dol", "ipl"])]
+    system_menu: bool,
+    #[arg(
+        long,
+        default_value_t = false,
+        requires = "console_files",
+        help = "Use Starlet LLE instead of HLE"
+    )]
+    starlet_lle: bool,
+
+    #[command(flatten)]
+    console: Option<ConsoleFiles>,
+
     /// Path to the DOL file (GameCube homebrew by default)
     #[arg(long)]
     dol: Option<String>,
@@ -130,51 +156,8 @@ struct Args {
     #[arg(long)]
     no_cap: bool,
 
-    /// Enable periodic profiling dumps.
-    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
-    #[arg(long)]
-    heatmap: bool,
-
-    /// Frames between heatmap CSV writes
-    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
-    #[arg(long, default_value_t = 60)]
-    heatmap_interval_frames: u32,
-
-    /// Output directory for heatmap CSV files
-    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
-    #[arg(long, default_value = "./profile-dumps")]
-    heatmap_out: String,
-
-    /// Top-K rows per heatmap CSV
-    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
-    #[arg(long, default_value_t = 64)]
-    heatmap_top_k: usize,
-
-    /// Run an in-process pprof sampling profile for N seconds, then write a
-    /// flamegraph SVG (requires --features profile)
-    #[cfg(feature = "profile")]
-    #[arg(long)]
-    pprof_secs: Option<u32>,
-
-    /// Sampling rate (Hz) for pprof
-    #[cfg(feature = "profile")]
-    #[arg(long, default_value_t = 997)]
-    pprof_hz: u32,
-
-    /// Output path for the pprof samples CSV (rank,samples,pct,symbol)
-    #[cfg(feature = "profile")]
-    #[arg(long, default_value = "./profile-dumps/pprof-samples.csv")]
-    pprof_out: String,
-
-    /// Delay starting pprof for N emulated vsyncs (e.g. 3600 = 60s of in-game vsyncs)
-    #[cfg(feature = "profile")]
-    #[arg(long, default_value_t = 0)]
-    pprof_delay: u32,
-
-    /// Append per-second emu FPS samples to a CSV at this path (requires --features fps-counter)
-    #[cfg(feature = "fps-counter")]
-    #[arg(long)]
-    fps_log: Option<String>,
+    #[command(flatten)]
+    debug: gecko::debug::DebugOptions,
 
     /// Show a small centered window and block until space is pressed before booting
     #[arg(long)]
@@ -217,11 +200,15 @@ struct Args {
     /// JIT caches.
     #[arg(long)]
     load_state: Option<String>,
+
+    #[arg(long, help = "Disable loading and saving disk JIT caches")]
+    no_jit_cache: bool,
 }
 
 pub struct SavestateRequests {
     pub save: AtomicBool,
     pub load: AtomicBool,
+    pub status: Mutex<Option<String>>,
 }
 
 fn main() {
@@ -242,10 +229,6 @@ fn main() {
     if tracing::level_filters::STATIC_MAX_LEVEL != tracing::level_filters::LevelFilter::OFF {
         let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"))
-            .add_directive("cranelift_jit=warn".parse().unwrap())
-            .add_directive("cranelift_codegen=warn".parse().unwrap())
-            .add_directive("cranelift_frontend=warn".parse().unwrap())
-            .add_directive("regalloc2=warn".parse().unwrap())
             .add_directive("wgpu_core=warn".parse().unwrap())
             .add_directive("wgpu_hal=warn".parse().unwrap())
             .add_directive("naga=warn".parse().unwrap());
@@ -261,12 +244,34 @@ fn main() {
     //   --dol           : GameCube homebrew (with_image), or Wii if --wii
     //   --ipl [+ --dvd] : GameCube real IPL boot (with_ipl)
     //   --dvd <path>    : autodetect Wii vs GC, HLE boot via apploader
-    if let Some(ref dol) = args.dol {
+    //   --system-menu [+ --dvd] or no boot input: Wii System Menu from NAND
+    let sd_card = args
+        .sd_card
+        .as_ref()
+        .map_or_else(gecko::sdcard::SdCard::default, |path| {
+            gecko::sdcard::SdCard::from_folder(path)
+                .unwrap_or_else(|err| panic!("failed to create SD card from {}: {err}", path.display()))
+        });
+
+    if let Some(armboot) = &args.bootmii {
+        let armboot = std::fs::read(armboot).expect("failed to read BootMii ARM image");
+
+        let mut emulator = Wii::boot_bootmii(args.required_console(), armboot, sd_card);
+        configure(&mut emulator, &args);
+        run(emulator, present_mode, &args, Some("BootMii".to_string()));
+    } else if args.system_menu || (args.dol.is_none() && args.ipl.is_none() && args.dvd.is_none()) {
+        let mut emulator = Wii::boot_system_menu(args.required_console(), sd_card);
+        if let Some(ref dvd_path) = args.dvd {
+            emulator.insert_dvd(load_dvd(dvd_path));
+        }
+        configure(&mut emulator, &args);
+        run(emulator, present_mode, &args, Some("SystemMenu".to_string()));
+    } else if let Some(ref dol) = args.dol {
         let data = std::fs::read(dol).expect("failed to read DOL");
         let game_id = gecko::jit::cache::dol_cache_id(&data);
         let dol = Dol::parse(data);
         if args.wii {
-            let mut emulator = Wii::with_image(&dol);
+            let mut emulator = Wii::with_image_and_starlet_lle(&dol, args.starlet_lle_console(), sd_card);
             configure(&mut emulator, &args);
             run(emulator, present_mode, &args, Some(game_id));
         } else {
@@ -278,8 +283,7 @@ fn main() {
         let ipl_data = std::fs::read(ipl_path).expect("failed to read IPL");
         let mut emulator = GameCube::with_ipl(&ipl_data, args.skip_ipl);
         let game_id = if let Some(ref dvd_path) = args.dvd {
-            let dvd_data = std::fs::read(dvd_path).expect("failed to read DVD");
-            let dvd = image::load_dvd(dvd_data);
+            let dvd = load_dvd(dvd_path);
             let game_id = dvd.header().game_id();
             emulator.insert_dvd(dvd);
             Some(game_id)
@@ -289,12 +293,13 @@ fn main() {
         configure(&mut emulator, &args);
         run(emulator, present_mode, &args, game_id);
     } else if let Some(ref dvd_path) = args.dvd {
-        let dvd_data = std::fs::read(dvd_path).expect("failed to read DVD");
-        let dvd = image::load_dvd(dvd_data);
+        let dvd = load_dvd(dvd_path);
         let game_id = dvd.header().game_id();
         if dvd.header().is_wii() {
             tracing::info!("Detected Wii disc, booting via apploader HLE");
-            let builder = Wii::apploader_hle(dvd);
+            let builder = Wii::apploader_hle(dvd)
+                .starlet_lle(args.starlet_lle_console().cloned())
+                .sd_card(sd_card);
             #[cfg(feature = "scripting")]
             let builder = if let Some(ref path) = args.script {
                 let host = scripting::LuaHost::from_file(path).expect("failed to load script");
@@ -311,9 +316,32 @@ fn main() {
             configure(&mut emulator, &args);
             run(emulator, present_mode, &args, Some(game_id));
         }
-    } else {
-        panic!("provide one of --dol, --ipl, or --dvd");
     }
+}
+
+impl Args {
+    fn required_console(&self) -> &ConsoleFiles {
+        self.console.as_ref().unwrap_or_else(|| {
+            Self::command()
+                .error(
+                    ErrorKind::MissingRequiredArgument,
+                    "Starlet LLE requires --boot0, --otp and --nand",
+                )
+                .exit()
+        })
+    }
+
+    fn starlet_lle_console(&self) -> Option<&ConsoleFiles> {
+        self.console.as_ref().filter(|_| self.starlet_lle)
+    }
+}
+
+fn load_dvd(path: &str) -> Box<dyn image::Dvd> {
+    image::load_dvd(std::fs::read(path).expect("failed to read DVD"))
+}
+
+fn initial_input<const SYSTEM: SystemId>(args: &Args) -> HostInput {
+    HostInput::neutral_for(SYSTEM).with_wii_options(!args.no_nunchuk, args.sideways)
 }
 
 fn configure<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, args: &Args) {
@@ -358,27 +386,9 @@ fn configure<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, args: &Args)
         }
     }
 
-    emulator.apply_host_input(&HostInput::neutral_for(SYSTEM).with_wii_options(!args.no_nunchuk, args.sideways));
+    emulator.apply_host_input(&initial_input::<SYSTEM>(args));
 
-    #[cfg(any(feature = "jit-stats", feature = "gx-stats"))]
-    {
-        emulator.heatmap = gecko::profile::HeatmapConfig {
-            enabled: args.heatmap,
-            interval_frames: args.heatmap_interval_frames,
-            out_dir: std::path::PathBuf::from(&args.heatmap_out),
-            top_k: args.heatmap_top_k,
-        };
-    }
-
-    #[cfg(feature = "profile")]
-    if let Some(secs) = args.pprof_secs {
-        emulator.pprof_config = Some(gecko::profile::PprofConfig {
-            hz: args.pprof_hz,
-            secs,
-            out: std::path::PathBuf::from(&args.pprof_out),
-            delay_vsyncs: args.pprof_delay,
-        });
-    }
+    args.debug.apply(emulator);
 }
 
 fn run<const SYSTEM: SystemId>(
@@ -426,17 +436,9 @@ fn run<const SYSTEM: SystemId>(
 
     let audio_stream = install_audio_sink(args, &mut emulator);
 
-    #[cfg(feature = "fps-counter")]
     let fps_shared = emulator.fps_counter.shared();
-    #[cfg(feature = "fps-counter")]
-    if let Some(ref path) = args.fps_log {
-        emulator.fps_counter.log_path = Some(std::path::PathBuf::from(path));
-        let _ = std::fs::write(path, "wall_secs,fps,native_pct,vsyncs\n");
-    }
 
-    let input = Arc::new(Mutex::new(
-        HostInput::neutral_for(SYSTEM).with_wii_options(!args.no_nunchuk, args.sideways),
-    ));
+    let input = Arc::new(Mutex::new(initial_input::<SYSTEM>(args)));
 
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap();
     let proxy = event_loop.create_proxy();
@@ -473,8 +475,10 @@ fn run<const SYSTEM: SystemId>(
     let savestate_requests = Arc::new(SavestateRequests {
         save: AtomicBool::new(false),
         load: AtomicBool::new(false),
+        status: Mutex::new(None),
     });
     let savestate_path = gecko::savestate::state_path(game_id.as_deref());
+    let cache_game_id = game_id.filter(|_| !args.no_jit_cache);
 
     if let Some(ref path) = args.load_state {
         match emulator.load_state_from_file(std::path::Path::new(path)) {
@@ -483,7 +487,7 @@ fn run<const SYSTEM: SystemId>(
         }
     }
 
-    if let Some(ref id) = game_id {
+    if let Some(ref id) = cache_game_id {
         let (ppc_c, ppc_s, dsp_c, dsp_s, vtx_c, vtx_s) = emulator.load_jit_cache(id);
         if ppc_c > 0 || dsp_c > 0 || vtx_c > 0 || ppc_s > 0 || dsp_s > 0 || vtx_s > 0 {
             tracing::info!(
@@ -519,7 +523,7 @@ fn run<const SYSTEM: SystemId>(
                 emulator,
                 emu_input,
                 input_config,
-                game_id,
+                cache_game_id,
                 throttle,
                 emu_start_gate,
                 emu_shutdown,
@@ -532,7 +536,7 @@ fn run<const SYSTEM: SystemId>(
 
     let mut app = app::App {
         input,
-        wii_notice: None,
+        notice: None,
         window: None,
         state: None,
         present_mode,
@@ -548,7 +552,6 @@ fn run<const SYSTEM: SystemId>(
         shutdown_requested,
         start_gate,
         savestate_requests,
-        #[cfg(feature = "fps-counter")]
         fps_shared,
     };
     event_loop.run_app(&mut app).unwrap();
@@ -563,7 +566,7 @@ fn run<const SYSTEM: SystemId>(
 fn install_audio_sink<const SYSTEM: SystemId>(args: &Args, emulator: &mut System<SYSTEM>) -> Option<cpal::Stream> {
     let emulated_rate = emulator.ai.control.aid_sample_rate_hz();
 
-    let mut sinks: Vec<Box<dyn AudioSink>> = Vec::new();
+    let mut sinks = args.debug.audio_sinks(emulated_rate);
     let mut stream: Option<cpal::Stream> = None;
 
     if !args.no_audio {
@@ -577,9 +580,6 @@ fn install_audio_sink<const SYSTEM: SystemId>(args: &Args, emulator: &mut System
             }
         }
     }
-
-    #[cfg(feature = "audio-wav-dump")]
-    sinks.push(Box::new(WavAudioSink::create("dump.wav", emulated_rate)));
 
     emulator.audio_sink = match sinks.len() {
         0 => Box::new(EmptyAudioSink),

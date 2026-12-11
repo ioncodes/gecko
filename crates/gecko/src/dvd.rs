@@ -1,12 +1,31 @@
 pub mod regs;
 
+use crate::flipper::pi::{InterruptFlag, ProcessorInterface};
 use crate::system::{System, SystemId};
+
+pub(crate) const DRIVE_INFO: [u8; 0x20] = [0x69; 0x20]; // TODO: Drive Info?
+
+const ERROR_NONE: u32 = 0;
+const ERROR_MEDIUM_NOT_PRESENT: u32 = 0x023A00;
+const DRIVE_READY: u32 = 0;
+const DRIVE_COVER_OPEN: u32 = 1;
+const DRIVE_NO_MEDIUM: u32 = 3;
+
+#[chapa::bitfield(u32, order = lsb0)]
+#[derive(Copy, Clone)]
+struct DriveErrorResponse {
+    #[bits(0..=23)]
+    error: u32,
+    #[bits(24..=31)]
+    state: u32,
+}
 
 pub enum Command {
     DriveInfo,
     ReadDiskId,
     ReadSectorData,
     AudioToggle(bool),
+    RequestError,
 }
 
 pub struct DvdInterface {
@@ -21,6 +40,8 @@ pub struct DvdInterface {
     pub cmdbuf2: u32,
     pub immbuf: u32,
     pub dvd: Option<Box<dyn image::Dvd>>,
+    pub(crate) drive_error: u32,
+    pub(crate) pending_device_error: bool,
 }
 
 impl DvdInterface {
@@ -37,40 +58,49 @@ impl DvdInterface {
             cmdbuf2: 0,
             immbuf: 0,
             dvd: None,
+            drive_error: ERROR_NONE,
+            pending_device_error: false,
         }
     }
 
     #[inline(always)]
     pub fn interrupt_active(&self) -> bool {
-        (self.status.break_complete() && self.status.break_complete_mask())
-            || (self.status.device_error() && self.status.device_error_mask())
-            || (self.status.transfer_complete() && self.status.transfer_complete_mask())
-            || (self.cover.cover_interrupt() && self.cover.cover_interrupt_mask())
+        self.status.interrupt_pending() || self.cover.interrupt_pending()
     }
 
     #[inline(always)]
-    fn resolve_command(&self) -> Option<Command> {
-        let cmd = self.cmdbuf0 >> 24;
-        let sub1 = (self.cmdbuf0 >> 16) & 0xFF;
-        let sub2 = self.cmdbuf0 & 0xFFFF;
+    pub(crate) fn refresh_interrupt(&self, pi: &mut ProcessorInterface) {
+        if self.interrupt_active() {
+            pi.assert_interrupt(InterruptFlag::Di);
+        } else {
+            pi.clear_interrupt(InterruptFlag::Di);
+        }
+    }
+}
 
-        match (cmd, sub1, sub2) {
-            (0x12, 0x00, 0x0000) => Some(Command::DriveInfo),
-            (0xA8, _, 0x0000) => Some(Command::ReadSectorData),
-            (0xA8, _, 0x0040) => Some(Command::ReadDiskId),
-            (0xE4, 0x00, _) => Some(Command::AudioToggle(false)),
-            (0xE4, 0x01, _) => Some(Command::AudioToggle(true)),
-            _ => {
-                tracing::error!(
-                    cmd = format!("{cmd:02X}"),
-                    sub1 = format!("{sub1:02X}"),
-                    sub2 = format!("{sub2:04X}"),
-                    cmdbuf1 = format!("{:08X}", self.cmdbuf1),
-                    cmdbuf2 = format!("{:08X}", self.cmdbuf2),
-                    "Unknown DI command"
-                );
-                None
-            }
+#[inline(always)]
+pub(crate) fn resolve_command([cmdbuf0, cmdbuf1, cmdbuf2]: [u32; 3]) -> Option<Command> {
+    let cmd = cmdbuf0 >> 24;
+    let sub1 = (cmdbuf0 >> 16) & 0xFF;
+    let sub2 = cmdbuf0 & 0xFFFF;
+
+    match (cmd, sub1, sub2) {
+        (0x12, 0x00, 0x0000) => Some(Command::DriveInfo),
+        (0xA8, _, 0x0000) => Some(Command::ReadSectorData),
+        (0xA8, _, 0x0040) => Some(Command::ReadDiskId),
+        (0xE4, 0x00, _) => Some(Command::AudioToggle(false)),
+        (0xE4, 0x01, _) => Some(Command::AudioToggle(true)),
+        (0xE0, 0x00, 0x0000) => Some(Command::RequestError),
+        _ => {
+            tracing::error!(
+                cmd = format!("{cmd:02X}"),
+                sub1 = format!("{sub1:02X}"),
+                sub2 = format!("{sub2:04X}"),
+                cmdbuf1 = format!("{cmdbuf1:08X}"),
+                cmdbuf2 = format!("{cmdbuf2:08X}"),
+                "Unknown DI command"
+            );
+            None
         }
     }
 }
@@ -94,28 +124,18 @@ crate::mmio_device_dispatch! {
 
 #[inline(always)]
 pub fn refresh_interrupts<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
-    use crate::flipper::pi::InterruptFlag;
-
-    if sys.di.interrupt_active() {
-        sys.pi.assert_interrupt(InterruptFlag::Di);
-    } else {
-        sys.pi.clear_interrupt(InterruptFlag::Di);
-    }
+    sys.di.refresh_interrupt(&mut sys.pi);
 }
 
 pub fn start_transfer<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
-    let Some(dvd) = sys.di.dvd.take() else {
-        // TODO: Setting this causes unrecoverable error when there is no DVD
-        //sys.di.status.set_device_error(true);
-        sys.di.control.set_tstart(false);
-        return;
-    };
+    let dvd = sys.di.dvd.take();
+    sys.di.pending_device_error = false;
 
-    if let Some(cmd) = sys.di.resolve_command() {
-        self::process_dvd_command(sys, cmd, &dvd);
+    if let Some(cmd) = self::resolve_command([sys.di.cmdbuf0, sys.di.cmdbuf1, sys.di.cmdbuf2]) {
+        self::process_dvd_command(sys, cmd, dvd.as_deref());
     }
 
-    sys.di.dvd = Some(dvd);
+    sys.di.dvd = dvd;
 
     // The interrupt must not fire until some time!!
     // This is important as it will break the IPL if we immediately raise it...
@@ -133,24 +153,33 @@ pub fn start_transfer<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
 
 pub fn transfer_done_handler<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     sys.di.control.set_tstart(false);
-    // DMA length tracks the progress of the transfer, so when it hits 0, the
-    // transfer is complete. On failure, this would denote how many bytes were
-    // not transferred, but we close our eyes and just hope nothing depends on
-    // that!
-    sys.di.dma_length = regs::DiDmaLengthRegister::from_raw(0);
-    sys.di.status.set_transfer_complete(true);
+    if sys.di.pending_device_error {
+        sys.di.status.set_device_error(true);
+    } else {
+        sys.di.dma_length = regs::DiDmaLengthRegister::from_raw(0);
+        sys.di.status.set_transfer_complete(true);
+    }
+    sys.di.pending_device_error = false;
     self::refresh_interrupts(sys);
 }
 
 #[inline(always)]
-fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Command, dvd: &dyn image::Dvd) {
+fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Command, dvd: Option<&dyn image::Dvd>) {
+    if !matches!(cmd, Command::RequestError) {
+        sys.di.drive_error = ERROR_NONE;
+    }
+    if matches!(cmd, Command::ReadSectorData | Command::ReadDiskId) && (dvd.is_none() || sys.di.cover.cover_status()) {
+        sys.di.drive_error = ERROR_MEDIUM_NOT_PRESENT;
+        sys.di.pending_device_error = true;
+        return;
+    }
     match cmd {
         Command::DriveInfo => {
             let dst = sys.di.dma_address.address();
-            let buffer = sys.mmio.phys_slice_mut(dst, 0x20);
-            buffer.copy_from_slice(&[0x69; 0x20]); // TODO: Drive Info?
+            let buffer = sys.mmio.phys_slice_mut(dst, DRIVE_INFO.len());
+            buffer.copy_from_slice(&DRIVE_INFO);
             #[cfg(feature = "jit")]
-            sys.mmio.queue_icbi_for_range(dst, 0x20);
+            sys.mmio.queue_icbi_for_range(dst, DRIVE_INFO.len() as u32);
         }
         Command::ReadSectorData => {
             let src = sys.di.cmdbuf1 << 2;
@@ -159,7 +188,7 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
             assert!(len == sys.di.dma_length.length() as usize, "DMA length mismatch");
 
             let buffer = sys.mmio.phys_slice_mut(dst, len);
-            dvd.read_disc_into(src as usize, buffer);
+            dvd.unwrap().read_disc_into(src as usize, buffer);
             #[cfg(feature = "jit")]
             sys.mmio.queue_icbi_for_range(dst, len as u32);
 
@@ -176,7 +205,7 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
             let len = sys.di.dma_length.length() as usize;
 
             let buffer = sys.mmio.phys_slice_mut(dst, len);
-            dvd.read_disc_into(0, buffer);
+            dvd.unwrap().read_disc_into(0, buffer);
             #[cfg(feature = "jit")]
             sys.mmio.queue_icbi_for_range(dst, len as u32);
 
@@ -190,6 +219,21 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
         Command::AudioToggle(enable) => {
             tracing::warn!(enable, "AudioToggle stubbed");
             sys.di.immbuf = 0;
+        }
+        Command::RequestError => {
+            let state = if sys.di.cover.cover_status() {
+                DRIVE_COVER_OPEN
+            } else if dvd.is_none() {
+                DRIVE_NO_MEDIUM
+            } else {
+                DRIVE_READY
+            };
+            sys.di.immbuf = DriveErrorResponse::from_raw(0)
+                .with_state(state)
+                .with_error(sys.di.drive_error)
+                .raw();
+            sys.di.drive_error = ERROR_NONE;
+            tracing::debug!(response = format!("{:08X}", sys.di.immbuf), "RequestError command");
         }
     }
 }

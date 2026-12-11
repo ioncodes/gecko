@@ -1,7 +1,6 @@
 use crate::flipper::vi;
 use crate::mmio::traits::{MmioAccess, WriteMask};
 use crate::system::{System, SystemId};
-use chapa::BitEnum;
 
 // 0xCC002000	2	R/W	VTR (Vertical Timing Register)
 
@@ -43,11 +42,13 @@ impl RefreshRate {
     }
 }
 
-#[derive(Debug, BitEnum, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum VideoFormat {
     Ntsc = 0,
     Pal = 1,
     Mpal = 2,
+    #[fallback]
     Debug = 3,
 }
 

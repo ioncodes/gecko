@@ -11,7 +11,7 @@ impl<const N: usize> Default for DspStack<N> {
 }
 
 impl<const N: usize> DspStack<N> {
-    const MASK: u8 = (N - 1) as u8;
+    pub const MASK: u8 = (N - 1) as u8;
 
     pub const fn data_offset() -> usize {
         core::mem::offset_of!(Self, data)

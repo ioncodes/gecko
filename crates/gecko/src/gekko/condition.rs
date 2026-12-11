@@ -72,6 +72,18 @@ pub struct ConditionField {
     pub so: bool,
 }
 
+pub fn field_mask(fields: u8) -> u32 {
+    let mut mask = 0;
+
+    for field in 0..8u32 {
+        if fields & (0x80 >> field) != 0 {
+            mask |= 0xF << (28 - field * 4);
+        }
+    }
+
+    mask
+}
+
 #[chapa::bitfield(u32, order = msb0)]
 #[derive(Clone, Copy)]
 pub struct ConditionRegister {
@@ -117,16 +129,15 @@ impl ConditionRegister {
     #[inline(always)]
     pub fn set_bit(&mut self, bit: u8, val: bool) {
         let mask = 1u32 << (31 - bit);
-        let raw = if val { self.raw() | mask } else { self.raw() & !mask };
-        *self = Self::from(raw);
+        *self = if val { *self | mask } else { *self & !mask };
     }
 
     #[inline(always)]
     pub fn field_from_ord(ord: std::cmp::Ordering) -> ConditionField {
         match ord {
-            std::cmp::Ordering::Less => ConditionField::new().with_lt(true),
-            std::cmp::Ordering::Equal => ConditionField::new().with_eq(true),
-            std::cmp::Ordering::Greater => ConditionField::new().with_gt(true),
+            std::cmp::Ordering::Less => ConditionField::zeroed().with_lt(true),
+            std::cmp::Ordering::Equal => ConditionField::zeroed().with_eq(true),
+            std::cmp::Ordering::Greater => ConditionField::zeroed().with_gt(true),
         }
     }
 

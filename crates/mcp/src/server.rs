@@ -256,6 +256,7 @@ impl McpServer {
                 self.shared.device.clone(),
                 self.shared.queue.clone(),
                 self.shared.introspect.clone(),
+                self.shared.starlet_lle.as_ref(),
             )
         }))
         .map_err(|_| McpError::internal_error("emulator boot panicked", None))?;
@@ -443,8 +444,8 @@ impl McpServer {
         for i in 0..count {
             let addr = args.addr.wrapping_add(i.wrapping_mul(4));
             let raw = read_u32(backend, addr, virt)?;
-            let text = disasm::gekko::GekkoInstruction::decode(&raw.to_be_bytes())
-                .map(|(insn, _)| insn.to_string())
+            let text = disasm::decode_gekko(raw)
+                .map(|insn| insn.to_string())
                 .unwrap_or_else(|| format!(".word {:#010X}", raw));
             lines.push(DisasmLine { addr, raw, text });
         }
@@ -590,6 +591,7 @@ impl McpServer {
     async fn set_wiimote(&self, Parameters(args): Parameters<SetWiimoteArgs>) -> Result<CallToolResult, McpError> {
         require_loaded(&self.shared)?;
         let input = gecko::HostInput::Wii {
+            gamecube_pad: gecko::flipper::si::pad::PadStatus::default(),
             nunchuk_attached: true,
             sideways: false,
             wiimote_buttons: args.buttons.unwrap_or(0),
@@ -597,10 +599,10 @@ impl McpServer {
             nunchuk_buttons: args.nunchuk_buttons.unwrap_or(0),
             nunchuk_stick_x: args
                 .nunchuk_stick_x
-                .unwrap_or(gecko::hollywood::ipc::usb::NUNCHUK_STICK_CENTER),
+                .unwrap_or(gecko::hollywood::starlet::hle::usb::NUNCHUK_STICK_CENTER),
             nunchuk_stick_y: args
                 .nunchuk_stick_y
-                .unwrap_or(gecko::hollywood::ipc::usb::NUNCHUK_STICK_CENTER),
+                .unwrap_or(gecko::hollywood::starlet::hle::usb::NUNCHUK_STICK_CENTER),
             ir_pointer: args.ir_x.zip(args.ir_y),
             accel: None,
         };

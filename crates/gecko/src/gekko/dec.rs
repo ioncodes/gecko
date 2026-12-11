@@ -11,6 +11,16 @@ pub struct Decrementer {
 }
 
 #[inline(always)]
+pub const fn start_cycle_offset() -> usize {
+    core::mem::offset_of!(Decrementer, start_cycle)
+}
+
+#[inline(always)]
+pub const fn start_value_offset() -> usize {
+    core::mem::offset_of!(Decrementer, start_value)
+}
+
+#[inline(always)]
 pub const fn interrupt_pending_offset() -> usize {
     core::mem::offset_of!(Decrementer, interrupt_pending)
 }

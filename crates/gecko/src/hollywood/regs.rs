@@ -1,3 +1,4 @@
+use crate::hollywood::ipc;
 use crate::mmio::traits::{MmioAccess, WriteMask};
 use crate::{System, SystemId};
 
@@ -20,13 +21,14 @@ pub struct PpcCtrl {
     /// X1: PPC writes 1 to launch a command. Self-clearing once Starlet consumes.
     #[bits(0, alias = "x1")] pub execute: bool,
 
-    /// Y2: Starlet sets to confirm transaction complete. W1C from PPC.
+    /// Y2: Starlet acknowledges request receipt or signals IOS startup. W1C from PPC.
     #[bits(1, alias = "y2")] pub arm_post_ack: bool,
 
     /// Y1: Starlet sets to deliver the main response (with data). W1C from PPC.
     #[bits(2, alias = "y1")] pub arm_response: bool,
 
     /// X2: PPC writes 1 to acknowledge the Y1 response.
+    /// Writing 0 leaves this flag unchanged.
     #[bits(3, alias = "x2")] pub ack_response: bool,
 
     /// IY1: enable IRQ when Y1 (arm_response) is set.
@@ -49,9 +51,7 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for PpcCtrl {
         let current = sys.hollywood.ipc.ppcctrl;
 
         // these are write 1 to clear
-        sys.hollywood.ipc.ppcctrl = incoming
-            .with_arm_post_ack(current.arm_post_ack() && !incoming.arm_post_ack())
-            .with_arm_response(current.arm_response() && !incoming.arm_response());
+        sys.hollywood.ipc.write_ppc_control(incoming);
 
         tracing::debug!(
             incoming = format!("{:#010X}", incoming.raw()),
@@ -60,13 +60,14 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for PpcCtrl {
             "PPCCTRL write"
         );
 
+        if sys.starlet.is_lle() {
+            ipc::refresh_interrupt(sys);
+            return;
+        }
+
         // dispatch via starlet
         if sys.hollywood.ipc.ppcctrl.execute() {
-            let cmd_paddr = sys.hollywood.ipc.ppcmsg.raw();
-            sys.hollywood.ipc.ppcctrl = sys.hollywood.ipc.ppcctrl.with_execute(false);
-            tracing::debug!(cmd_paddr = format!("{cmd_paddr:#010X}"), "PPC launched IPC command");
-
-            crate::starlet::dispatch_command(sys, cmd_paddr);
+            crate::hollywood::starlet::on_ppc_request(sys);
         }
 
         // PPC just ACKed a pending reply
@@ -79,7 +80,7 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for PpcCtrl {
                 "PPC acked"
             );
             crate::hollywood::irq::ack_ipc(sys);
-            crate::starlet::schedule_drain(sys);
+            crate::hollywood::starlet::on_ppc_ack(sys);
         }
     }
 }
@@ -99,12 +100,40 @@ crate::mmio_default_access!(ArmMsg => System.hollywood.ipc.armmsg);
 #[chapa::bitfield(u32, order = lsb0)]
 #[derive(Copy, Clone, Debug)]
 pub struct ArmCtrl {
-    #[bits(0..=31)]
-    pub value: u32,
+    #[bits(0)]
+    pub reply: bool,
+    #[bits(1)]
+    pub ppc_response_ack: bool,
+    #[bits(2)]
+    pub ppc_request: bool,
+    #[bits(3)]
+    pub ack_request: bool,
+    #[bits(4)]
+    pub irq_ppc_request: bool,
+    #[bits(5)]
+    pub irq_ppc_response_ack: bool,
 }
 
 crate::mmio_reg!(ArmCtrl: u32 @ 0x0D00_000C);
-crate::mmio_default_access!(ArmCtrl => System.hollywood.ipc.armctrl);
+
+impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for ArmCtrl {
+    fn read(sys: &mut System<SYSTEM>) -> Self {
+        if sys.starlet.is_lle() {
+            sys.hollywood.ipc.arm_control()
+        } else {
+            sys.hollywood.ipc.armctrl
+        }
+    }
+
+    fn write(self, sys: &mut System<SYSTEM>, _: WriteMask) {
+        if sys.starlet.is_lle() {
+            sys.hollywood.ipc.write_arm_control(self);
+            ipc::refresh_interrupt(sys);
+        } else {
+            sys.hollywood.ipc.armctrl = self;
+        }
+    }
+}
 
 // 0x0D00_0030 HW_IRQ_CAUSE
 #[chapa::bitfield(u32, order = lsb0)]
@@ -124,9 +153,12 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for Cause {
 
     #[inline(always)]
     fn write(self, sys: &mut System<SYSTEM>, _: WriteMask) {
-        let cleared = sys.hollywood.irq.cause.raw() & !self.raw();
-        sys.hollywood.irq.cause = Cause::from_raw(cleared);
-        crate::hollywood::irq::route_to_pi(sys);
+        sys.hollywood.irq.acknowledge(self);
+        if sys.starlet.is_lle() {
+            ipc::refresh_interrupt(sys);
+        } else {
+            crate::hollywood::irq::route_to_pi(sys);
+        }
     }
 }
 

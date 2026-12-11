@@ -96,6 +96,39 @@ impl VideoInterface {
         }
     }
 
+    pub fn preset_ipl_display(&mut self, format: regs::VideoFormat) {
+        self.vtr = self.vtr.with_equalization_pulse(6).with_active_video(0);
+        self.htr0 = self
+            .htr0
+            .with_halfline_width(429)
+            .with_horizontal_sync_end(105)
+            .with_horizontal_sync_start(71);
+        self.htr1 = self
+            .htr1
+            .with_horizontal_sync_width(64)
+            .with_horizontal_blank_end(162)
+            .with_horizontal_blank_start(373);
+        self.vto = self
+            .vto
+            .with_pre_blanking_in_half_lines(502)
+            .with_post_blanking_in_half_lines(5);
+        self.vte = self
+            .vte
+            .with_pre_blanking_in_half_lines(503)
+            .with_post_blanking_in_half_lines(4);
+        self.di0 = self
+            .di0
+            .with_horizontal_count(430)
+            .with_vertical_count(263)
+            .with_enable(true);
+        self.di1 = self
+            .di1
+            .with_horizontal_count(1)
+            .with_vertical_count(1)
+            .with_enable(true);
+        self.dcr = self.dcr.with_video_format(format).with_enable(true);
+    }
+
     pub fn ticks_per_sample(&self, system: SystemId) -> u64 {
         let clock_idx = self.viclk.clock_select() as usize & 1;
         2 * scheduler::cpu_clock(system) / CLOCK_FREQUENCIES[clock_idx]
@@ -223,6 +256,24 @@ impl VideoInterface {
             active_lines
         };
         (if width == 0 { 640 } else { width }, height)
+    }
+
+    pub fn latched_field_base(&self, stride: u32) -> u32 {
+        let odd_pre_blanking = self.vto.pre_blanking_in_half_lines();
+        let even_pre_blanking = self.vte.pre_blanking_in_half_lines();
+        let starts_on_second_row = if self.latched_even_field {
+            even_pre_blanking == odd_pre_blanking + 1
+        } else {
+            odd_pre_blanking == even_pre_blanking + 1
+        };
+
+        // The field with one extra half-line of pre-blanking starts on the
+        // second framebuffer row. Either field can have that offset.
+        if self.dcr.interlaced() && starts_on_second_row {
+            self.latched_xfb_base.saturating_sub(stride)
+        } else {
+            self.latched_xfb_base
+        }
     }
 
     pub fn xfb_addr(&self) -> u32 {

@@ -1,5 +1,4 @@
 use clap::Parser;
-use disasm::dsp::GcDspInstruction;
 use gecko::gamecube::GameCube;
 
 #[derive(Parser)]
@@ -103,8 +102,7 @@ fn main() {
         if args.trace {
             let w0 = emu.dsp.read_imem(pc);
             let w1 = emu.dsp.read_imem(pc.wrapping_add(1));
-            let bytes = [(w0 >> 8) as u8, w0 as u8, (w1 >> 8) as u8, w1 as u8];
-            if let Some((insn, _)) = GcDspInstruction::decode(&bytes) {
+            if let Some((insn, _)) = disasm::decode_dsp(w0, w1) {
                 println!("{pc:04X}  {insn}");
             } else {
                 println!("{pc:04X}  .word {w0:#06x}");

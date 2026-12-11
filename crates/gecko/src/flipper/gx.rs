@@ -4,7 +4,10 @@ pub mod depth;
 mod diagnostics;
 pub mod draw;
 pub mod fifo;
-#[cfg(feature = "jit")]
+#[cfg(all(
+    feature = "jit",
+    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+))]
 pub mod jit;
 pub mod math;
 pub mod recorder;
@@ -109,13 +112,25 @@ pub struct GraphicsProcessor {
     pub xfb_fields_since_emit: u32,
     pub xfb_last_emit_gen: u64,
 
-    #[cfg(feature = "jit")]
-    pub jit_vtx: jit::JitVertexEngine,
-    #[cfg(feature = "jit")]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
+    pub jit_vtx: jit::VertexJit,
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     pub jit_vtx_arrays: jit::ResolvedArrays,
-    #[cfg(feature = "jit")]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     pub jit_vtx_arrays_key: Option<jit::VtxKey>,
-    #[cfg(feature = "jit")]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     pub jit_vtx_arrays_ok: bool,
     #[cfg(feature = "vtx-jit-validate")]
     pub jit_vtx_validator: jit::validate::VertexJitValidator,
@@ -164,11 +179,32 @@ impl XfbRegion {
             Self::hash_ram(ram, base, self.stride, self.width, self.height).is_some_and(|now| now != prev)
         })
     }
+
+    pub fn overlaps(&self, base: u32, range_base: u32, range_len: u64) -> bool {
+        let end = u64::from(base) + Self::ram_len(self.stride, self.width, self.height) as u64;
+        let range_end = u64::from(range_base) + range_len;
+
+        u64::from(base) < range_end && u64::from(range_base) < end
+    }
 }
 
 // Drop regions that haven't been re-copied for a few frames so dead layouts
 // don't composite over fresh ones.
 const XFB_REGION_MAX_AGE_PRESENTS: u64 = 8;
+
+fn cpu_written_xfb_base(
+    regions: &FxHashMap<u32, XfbRegion>,
+    ram: &RamView<'_>,
+    frame_base: u32,
+    frame_size: u64,
+) -> Option<u32> {
+    // A newer overlapping GPU copy supersedes RAM changes to an old buffer layout.
+    regions
+        .iter()
+        .filter(|&(&base, region)| region.overlaps(base, frame_base, frame_size))
+        .max_by_key(|(_, region)| region.copy_seq)
+        .and_then(|(&base, region)| region.cpu_written(ram, base).then_some(base))
+}
 
 #[cfg(feature = "gx-stats")]
 #[derive(Default, Clone)]
@@ -254,13 +290,25 @@ impl GraphicsProcessor {
             xfb_flip_interval: 1,
             xfb_fields_since_emit: 0,
             xfb_last_emit_gen: 0,
-            #[cfg(feature = "jit")]
-            jit_vtx: jit::JitVertexEngine::new(),
-            #[cfg(feature = "jit")]
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
+            jit_vtx: jit::VertexJit::new(),
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
             jit_vtx_arrays: jit::ResolvedArrays::default(),
-            #[cfg(feature = "jit")]
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
             jit_vtx_arrays_key: None,
-            #[cfg(feature = "jit")]
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
             jit_vtx_arrays_ok: false,
             #[cfg(feature = "vtx-jit-validate")]
             jit_vtx_validator: jit::validate::VertexJitValidator::new(),
@@ -295,9 +343,17 @@ pub fn present_xfb<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
 
     let (frame_w, frame_h) = sys.vi.frame_dimensions();
 
-    if sys.gx.xfb_copy_seq == 0 {
-        let base = sys.vi.latched_xfb_base;
-        self::present_raw_xfb(sys, base, frame_w, frame_h, frame_w * 2, frame_w, frame_h);
+    let raw_stride = frame_w * 2;
+    let raw_base = sys.vi.latched_field_base(raw_stride);
+    let raw_len = u64::from(raw_stride) * u64::from(frame_h);
+    let has_gpu_copy = sys
+        .gx
+        .xfb_regions
+        .iter()
+        .any(|(&base, region)| region.overlaps(base, raw_base, raw_len));
+
+    if !has_gpu_copy {
+        self::present_raw_xfb(sys, raw_base, frame_w, frame_h, raw_stride, frame_w, frame_h);
         return;
     }
 
@@ -318,26 +374,12 @@ pub fn present_xfb<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     let xfb_bytes = bytes_per_row * frame_h as u64;
     let stride_in_pixels = (bytes_per_row / 2) as u32;
 
-    let vi_base = sys.vi.latched_xfb_base;
-    let frame_base = if sys.vi.dcr.interlaced() && sys.vi.latched_even_field {
-        vi_base.saturating_sub(bytes_per_row as u32)
-    } else {
-        vi_base
-    };
+    let frame_base = sys.vi.latched_field_base(bytes_per_row as u32);
 
-    if let Some(region) = sys.gx.xfb_regions.get(&frame_base).copied() {
-        if region.cpu_written(&sys.mmio.ram_view(), frame_base) {
-            self::present_raw_xfb(
-                sys,
-                frame_base,
-                frame_w,
-                frame_h,
-                region.stride,
-                region.width,
-                region.height,
-            );
-            return;
-        }
+    let cpu_written_base = cpu_written_xfb_base(&sys.gx.xfb_regions, &sys.mmio.ram_view(), frame_base, xfb_bytes);
+    if let Some(base) = cpu_written_base {
+        self::present_raw_xfb(sys, base, frame_w, frame_h, bytes_per_row as u32, frame_w, frame_h);
+        return;
     }
 
     // Measure the page-flip cadence. Emission is paced to it further down.
@@ -753,7 +795,10 @@ impl GraphicsProcessor {
         self.skip_filter_entries.clear();
         self.draw_segments_scratch.clear();
         self.texture_hashes.clear();
-        #[cfg(feature = "jit")]
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
         {
             self.jit_vtx_arrays_key = None;
             self.jit_vtx_arrays_ok = false;

@@ -119,8 +119,8 @@ pub fn show_cpu<const SYSTEM: SystemId>(
                                     }
 
                                     let raw = mmio.virt_read_u32(addr);
-                                    let text = disasm::gekko::GekkoInstruction::decode(&raw.to_be_bytes())
-                                        .map(|(insn, _)| insn.to_string())
+                                    let text = disasm::decode_gekko(raw)
+                                        .map(|insn| insn.to_string())
                                         .unwrap_or_else(|| format!(".word {:#010X}", raw));
 
                                     let is_pc = addr == pc;

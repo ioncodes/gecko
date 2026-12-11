@@ -5,33 +5,56 @@ pub mod core;
 #[allow(dead_code, unused_variables, non_upper_case_globals, clippy::all)]
 pub mod instruction;
 pub mod interpreter;
-#[cfg(feature = "jit")]
+#[cfg(all(
+    feature = "jit",
+    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+))]
 pub mod jit;
 pub mod regs;
+mod wait;
 
 // Dolphin's DSP IROM/coefficient replacement, used until a real dump is loaded
 // (see submodules/dolphin/docs/DSP/free_dsp_rom).
 pub static FREE_IROM: &[u8] = include_bytes!("../../../../submodules/dolphin/Data/Sys/GC/dsp_rom.bin");
 pub static FREE_COEF: &[u8] = include_bytes!("../../../../submodules/dolphin/Data/Sys/GC/dsp_coef.bin");
 
-#[allow(dead_code, unused_variables, non_upper_case_globals, clippy::all)]
-pub mod lut {
-    include!(concat!(env!("OUT_DIR"), "/dsp_lut.rs"));
-}
+pub struct Lut<const SYSTEM: SystemId>;
 
-#[allow(dead_code, unused_variables, non_upper_case_globals, clippy::all)]
-pub mod lut_wii {
-    include!(concat!(env!("OUT_DIR"), "/dsp_lut_wii.rs"));
+impl<const SYSTEM: SystemId> Lut<SYSTEM> {
+    pub const TABLE: &[instruction::Handler<System<SYSTEM>>; instruction::OPCODE_COUNT] = crate::handler_table!(
+        crate::flipper::dsp::instruction, instruction::Handler<System<SYSTEM>>, SYSTEM, crate::flipper::dsp::interpreter;
+        groups {
+        control { NOP HALT IFCC JCC CALLCC RETCC RTICC JRCC CALLRCC }
+        loops { LOOP_REG BLOOP LOOPI BLOOPI }
+        addr_reg { DAR IAR SUBARN ADDARN }
+        load_store { LRI LR SR MRR SI LRR LRRD LRRI LRRN SRR SRRD SRRI SRRN LRS SRSH SRS ILRR ILRRD ILRRI ILRRN }
+        imm_alu { ADDI XORI ANDI ORI CMPI ANDF ANDCF ADDIS CMPIS LRIS }
+        add_sub { ADDR_ ADDAX ADD ADDP SUBR SUBAX SUB SUBP ADDAXL ADDPAXZ }
+        move_ops { MOVR MOVAX MOV MOVP MOVPZ MOVNP }
+        inc_dec { INCM INC DECM DEC NEG ABS_AC }
+        cmp_test { CMP CMPAXH TST TSTPROD TSTAXH NX_0 NX_1 CLR CLRP CLRL }
+        logic { XORR ANDR ORR ANDC ORC XORC NOT_AC }
+        shifts { LSL LSR ASL ASR LSL16 LSR16 ASR16 LSRN ASRN LSRNRX ASRNRX LSRNR ASRNR }
+        status { SBCLR SBSET M2 M0 CLR15 SET15 SET16 SET40 }
+        mul { MUL MULX MULC MULAXH MULMV MULMVZ MULAC MULXMV MULXMVZ MULXAC MULCMV MULCMVZ MULCAC MADD MSUB MADDX MSUBX MADDC MSUBC }
+        }
+        singles {}
+    );
+    pub const EXT_TABLE: &[instruction::ExtHandler<System<SYSTEM>>; 256] = crate::ext_table!(
+        instruction::ExtHandler<System<SYSTEM>>,
+        SYSTEM,
+        crate::flipper::dsp::interpreter
+    );
 }
 
 use crate::flipper::dsp::instruction::Instruction;
 use crate::mmio::Mmio;
-#[cfg(feature = "jit")]
+#[cfg(all(
+    feature = "jit",
+    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+))]
 use crate::system::ExecutionMode;
 use crate::system::{System, SystemId};
-
-#[cfg(feature = "jit")]
-pub const DSP_JIT_CHAIN_BUDGET: u32 = 64;
 
 #[derive(Clone, Copy)]
 enum WaitCondition {
@@ -39,6 +62,7 @@ enum WaitCondition {
     CpuMailbox,
     DspMailbox,
     InterruptZero { addr: u16 },
+    InterruptNonzero { addr: u16 },
     InterruptComparison { lhs: u16, rhs: u16 },
 }
 
@@ -76,14 +100,17 @@ pub struct Dsp {
 
     pub accelerator: accelerator::Accelerator,
 
-    #[cfg(feature = "jit")]
-    pub jit: Option<Box<dyn DspJitHandle + Send>>,
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
+    pub jit_remaining: i32,
 
-    #[cfg(feature = "jit")]
-    pub chain_budget: u32,
-
-    #[cfg(feature = "jit")]
-    pub instr_count: u32,
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
+    pub jit_stale: bool,
 
     wait_table: Box<[WaitCondition]>,
 
@@ -147,19 +174,23 @@ impl Dsp {
             aram_dma_control: regs::AramDmaControl::from_raw(0),
             audio_dma_start_addr: regs::AudioDmaStartAddr::from_raw(0),
             audio_dma_control: regs::AudioDmaControl::from_raw(0),
-            dma_control: core::regs::DspDmaControl::new(),
+            dma_control: core::regs::DspDmaControl::zeroed(),
             dma_length: 0,
             dma_dsp_addr: 0,
             dma_ram_addr_hi: 0,
             dma_ram_addr_lo: 0,
             accelerator: accelerator::Accelerator::new(),
 
-            #[cfg(feature = "jit")]
-            jit: None,
-            #[cfg(feature = "jit")]
-            chain_budget: 0,
-            #[cfg(feature = "jit")]
-            instr_count: 0,
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
+            jit_remaining: 0,
+            #[cfg(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            ))]
+            jit_stale: true,
             wait_table: vec![WaitCondition::None; 0x10000].into_boxed_slice(),
             scheduler_suspended: false,
             pending_exceptions: 0,
@@ -196,10 +227,11 @@ impl Dsp {
             WaitCondition::InterruptZero { addr } => {
                 self.registers.loop_addr.is_empty() && read_word(&self.dram[..], addr) == 0
             }
+            WaitCondition::InterruptNonzero { addr } => {
+                !self.hw_loop_ends_within(6) && read_word(&self.dram[..], addr) != 0
+            }
             WaitCondition::InterruptComparison { lhs, rhs } => {
-                if !self.registers.loop_addr.is_empty()
-                    && self.registers.loop_addr.top().wrapping_sub(self.registers.pc) <= 9
-                {
+                if self.hw_loop_ends_within(9) {
                     return false;
                 }
 
@@ -213,6 +245,11 @@ impl Dsp {
                 }
             }
         }
+    }
+
+    #[inline(always)]
+    fn hw_loop_ends_within(&self, len: u16) -> bool {
+        !self.registers.loop_addr.is_empty() && self.registers.loop_addr.top().wrapping_sub(self.registers.pc) <= len
     }
 
     pub fn rebuild_wait_table(&mut self) {
@@ -235,8 +272,16 @@ impl Dsp {
             } else if dsp {
                 WaitCondition::DspMailbox
             } else {
-                self.interrupt_wait_at(pc)
+                wait::interrupt_wait_at(pc, |addr| self.read_imem(addr))
             };
+        }
+
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
+        {
+            self.jit_stale = true;
         }
     }
 
@@ -267,54 +312,8 @@ impl Dsp {
         words == [0x8100, 0x8900, 0x26FE, 0x02C0, 0x8000, 0x029C, start]
     }
 
-    fn interrupt_wait_at(&self, pc: u16) -> WaitCondition {
-        let words = self.read_imem_window::<9>(pc);
-
-        if let [0x8100, 0x8900, 0x00DF, rhs, 0x00DE, lhs, 0x8200, 0x0293, target] = words
-            && lhs < 0x1000
-            && rhs < 0x1000
-            && target == pc
-        {
-            return WaitCondition::InterruptComparison { lhs, rhs };
-        }
-
-        let start = if words[0] == 0x029F { words[1] } else { pc };
-        let [
-            0x00C0,
-            pointer_addr,
-            0x0088,
-            0x002F,
-            0x00DA,
-            addr,
-            0x8600,
-            0x0295,
-            target,
-        ] = self.read_imem_window::<9>(start)
-        else {
-            return WaitCondition::None;
-        };
-
-        if pointer_addr >= 0x1000 || addr >= 0x1000 {
-            return WaitCondition::None;
-        }
-
-        let [0x0088, 0xFFFF, 0x029F, back] = self.read_imem_window::<4>(target) else {
-            return WaitCondition::None;
-        };
-
-        if back != start && self.read_imem_window::<2>(back) != [0x029F, start] {
-            return WaitCondition::None;
-        }
-
-        WaitCondition::InterruptZero { addr }
-    }
-
     fn read_imem_window<const N: usize>(&self, start: u16) -> [u16; N] {
-        let mut out = [0u16; N];
-        for i in 0..N {
-            out[i] = self.read_imem(start.wrapping_add(i as u16));
-        }
-        out
+        wait::window(|addr| self.read_imem(addr), start)
     }
 
     pub fn process_aram_dma<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>) {
@@ -367,11 +366,6 @@ impl Dsp {
         self.csr.set_dsp_interrupt(true);
 
         self.rebuild_wait_table();
-
-        #[cfg(feature = "jit")]
-        if let Some(jit) = self.jit.as_mut() {
-            jit.flush();
-        }
     }
 
     pub fn process_dsp_dma<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>) {
@@ -417,10 +411,6 @@ impl Dsp {
             )
         ) {
             self.rebuild_wait_table();
-            #[cfg(feature = "jit")]
-            if let Some(jit) = self.jit.as_mut() {
-                jit.flush();
-            }
         }
 
         self.dma_length = 0;
@@ -439,10 +429,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let pc = self.dsp.registers.pc as usize;
         let w0 = self.dsp.read_imem(pc as u16);
         let w1 = self.dsp.read_imem((pc as u16).wrapping_add(1));
-        let buf = [(w0 >> 8) as u8, w0 as u8, (w1 >> 8) as u8, w1 as u8];
-        let instr = Instruction::from_be_bytes(&buf);
+        let instr = Instruction::from_words(w0, w1);
         self.dsp.registers.cia = self.dsp.registers.pc;
-        let natural_nia = self.dsp.registers.cia.wrapping_add(lut::instr_size(instr) as u16);
+        let natural_nia = self.dsp.registers.cia.wrapping_add(instr.size());
         self.dsp.registers.nia = natural_nia;
 
         let ext_op = instr.ext_opcode();
@@ -477,7 +466,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     pub fn execute_dsp_batch(&mut self) {
         #[cfg(feature = "frame-timings")]
         let _timer = crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::DspRun);
-        #[cfg(feature = "jit")]
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
         if self.execution_mode == ExecutionMode::Jit {
             self.execute_dsp_batch_jit();
             return;
@@ -488,7 +480,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     pub fn drain_dsp_synchronous(&mut self, max_steps: u32) {
         #[cfg(feature = "frame-timings")]
         let _timer = crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::DspRun);
-        #[cfg(feature = "jit")]
+        #[cfg(all(
+            feature = "jit",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        ))]
         if self.execution_mode == ExecutionMode::Jit {
             self.drain_dsp_synchronous_jit(max_steps);
             return;
@@ -496,29 +491,23 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         self.drain_dsp_synchronous_interp(max_steps);
     }
 
-    #[cfg(feature = "jit")]
-    fn dsp_jit_step(&mut self, iram: &[u8], irom: &[u8]) -> u64 {
-        let ctx_ptr = self as *mut crate::system::System<SYSTEM> as *mut ::core::ffi::c_void;
-
-        self.dsp.check_exceptions();
-
-        let start_pc = self.dsp.registers.pc;
-        self.dsp.chain_budget = DSP_JIT_CHAIN_BUDGET;
-        self.dsp.instr_count = 0;
-
-        let next_pc = self.dsp.jit.as_mut().unwrap().run_block(ctx_ptr, iram, irom, start_pc);
-        self.dsp.registers.pc = next_pc;
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
+    fn dsp_jit_step(&mut self, jit: &mut jit::DspJit<SYSTEM>, budget: u64) -> u64 {
+        let consumed = jit.run(self, budget.min(i32::MAX as u64) as i32);
 
         #[cfg(feature = "jit-stats")]
-        {
-            let chain_depth = DSP_JIT_CHAIN_BUDGET - self.dsp.chain_budget;
-            self.dsp.jit.as_mut().unwrap().record_chain_depth(chain_depth);
-        }
+        DSP_EXECUTED_STEPS.fetch_add(consumed, std::sync::atomic::Ordering::Relaxed);
 
-        (self.dsp.instr_count as u64).max(1)
+        consumed
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     #[cfg_attr(feature = "hotpath", hotpath::measure(label = "dsp_batch"))]
     fn execute_dsp_batch_jit(&mut self) {
         #[cfg(feature = "jit-stats")]
@@ -529,16 +518,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             return;
         }
 
-        if self.dsp.jit.is_none() {
-            self.dsp.jit = Some(Box::new(jit::JitEngine::<SYSTEM>::new()));
-        }
-
-        let iram_ptr = self.dsp.iram.as_ptr();
-        let irom_ptr = self.dsp.irom.as_ptr();
-        let iram_len = self.dsp.iram.len();
-        let irom_len = self.dsp.irom.len();
-        let iram = unsafe { ::core::slice::from_raw_parts(iram_ptr, iram_len) };
-        let irom = unsafe { ::core::slice::from_raw_parts(irom_ptr, irom_len) };
+        let mut jit = self.dsp_jit.take().unwrap_or_else(|| Box::new(jit::DspJit::new()));
 
         let mut budget = crate::scheduler::DSP_BATCH_SIZE as u64;
         while budget > 0 {
@@ -550,7 +530,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 break;
             }
 
-            let consumed = self.dsp_jit_step(iram, irom);
+            let consumed = self.dsp_jit_step(&mut jit, budget);
             budget = budget.saturating_sub(consumed);
         }
 
@@ -563,6 +543,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             DSP_BATCH_NANOS.fetch_add(batch_start.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
 
+        self.dsp_jit = Some(jit);
         self::refresh_interrupts(self);
     }
 
@@ -576,7 +557,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         self::refresh_interrupts(self);
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(all(
+        feature = "jit",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    ))]
     #[cfg_attr(feature = "hotpath", hotpath::measure(label = "dsp_drain"))]
     fn drain_dsp_synchronous_jit(&mut self, max_steps: u32) {
         #[cfg(feature = "jit-stats")]
@@ -595,16 +579,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             return;
         }
 
-        if self.dsp.jit.is_none() {
-            self.dsp.jit = Some(Box::new(jit::JitEngine::<SYSTEM>::new()));
-        }
-
-        let iram_ptr = self.dsp.iram.as_ptr();
-        let irom_ptr = self.dsp.irom.as_ptr();
-        let iram_len = self.dsp.iram.len();
-        let irom_len = self.dsp.irom.len();
-        let iram = unsafe { ::core::slice::from_raw_parts(iram_ptr, iram_len) };
-        let irom = unsafe { ::core::slice::from_raw_parts(irom_ptr, irom_len) };
+        let mut jit = self.dsp_jit.take().unwrap_or_else(|| Box::new(jit::DspJit::new()));
 
         let mut budget = max_steps as u64;
 
@@ -624,7 +599,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 break;
             }
 
-            let consumed = self.dsp_jit_step(iram, irom);
+            let consumed = self.dsp_jit_step(&mut jit, budget);
             budget = budget.saturating_sub(consumed);
 
             #[cfg(feature = "jit-stats")]
@@ -654,6 +629,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             exit.fetch_add(1, Ordering::Relaxed);
         }
 
+        self.dsp_jit = Some(jit);
         self::refresh_interrupts(self);
     }
 
@@ -769,6 +745,8 @@ pub static DSP_DRAIN_EXIT_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atom
 pub static DSP_BATCH_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "jit-stats")]
 pub static DSP_BATCH_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "jit-stats")]
+pub static DSP_EXECUTED_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "jit-stats")]
 pub static DSP_BATCH_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -946,101 +924,12 @@ fn write_word(mem: &mut [u8], word_addr: u16, value: u16) {
 
 #[inline(always)]
 pub fn dispatch<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
-    if SYSTEM == crate::system::GC {
-        let ctx: &mut crate::gamecube::GameCube = unsafe { ::core::mem::transmute(ctx) };
-        self::lut::dispatch(ctx, instr);
-    } else {
-        let ctx: &mut crate::wii::Wii = unsafe { ::core::mem::transmute(ctx) };
-        self::lut_wii::dispatch(ctx, instr);
-    }
+    instruction::dispatch(Lut::<SYSTEM>::TABLE, ctx, instr);
 }
 
 #[inline(always)]
 pub fn dispatch_gc_dsp_ext<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: instruction::GcDspExt) {
-    if SYSTEM == crate::system::GC {
-        let ctx: &mut crate::gamecube::GameCube = unsafe { ::core::mem::transmute(ctx) };
-        self::lut::dispatch_gc_dsp_ext(ctx, instr);
-    } else {
-        let ctx: &mut crate::wii::Wii = unsafe { ::core::mem::transmute(ctx) };
-        self::lut_wii::dispatch_gc_dsp_ext(ctx, instr);
-    }
-}
-
-#[cfg(feature = "jit")]
-pub trait DspJitHandle {
-    fn run_block(&mut self, ctx_ptr: *mut ::core::ffi::c_void, iram: &[u8], irom: &[u8], start_pc: u16) -> u16;
-    fn record_chain_depth(&mut self, depth: u32);
-    fn flush(&mut self);
-    fn dump_hot_blocks(&self, top_k: usize);
-    fn dump_hot_blocks_csv(&self, top_k: usize, path: &std::path::Path) -> std::io::Result<()>;
-    fn dump_top_clif(&mut self, top_k: usize, iram: &[u8], irom: &[u8]);
-    fn cached_blocks(&self) -> Vec<crate::jit::cache::CachedBlockDsp>;
-    fn precompile_blocks(
-        &mut self,
-        iram: &[u8],
-        irom: &[u8],
-        blocks: &[crate::jit::cache::CachedBlockDsp],
-    ) -> (usize, usize);
-}
-
-#[cfg(feature = "jit")]
-impl<const SYSTEM: SystemId> DspJitHandle for jit::JitEngine<SYSTEM> {
-    fn run_block(&mut self, ctx_ptr: *mut ::core::ffi::c_void, iram: &[u8], irom: &[u8], start_pc: u16) -> u16 {
-        let entry = match self.lookup_block_fast(start_pc) {
-            Some(entry) => entry,
-            None => self.lookup_or_compile(iram, irom, start_pc),
-        };
-        Self::run_block(self, ctx_ptr, entry)
-    }
-
-    fn record_chain_depth(&mut self, depth: u32) {
-        Self::record_chain_depth(self, depth);
-    }
-
-    fn flush(&mut self) {
-        Self::flush(self);
-    }
-
-    fn dump_hot_blocks(&self, _top_k: usize) {
-        #[cfg(feature = "jit-stats")]
-        Self::dump_hot_blocks(self, _top_k);
-        #[cfg(not(feature = "jit-stats"))]
-        tracing::warn!("feature `jit-stats` is not enabled. Rebuild with `--features jit-stats`.");
-    }
-
-    fn dump_hot_blocks_csv(&self, _top_k: usize, _path: &std::path::Path) -> std::io::Result<()> {
-        #[cfg(feature = "jit-stats")]
-        return Self::dump_hot_blocks_csv(self, _top_k, _path);
-        #[cfg(not(feature = "jit-stats"))]
-        Ok(())
-    }
-
-    fn cached_blocks(&self) -> Vec<crate::jit::cache::CachedBlockDsp> {
-        Self::cached_blocks(self)
-    }
-
-    fn precompile_blocks(
-        &mut self,
-        iram: &[u8],
-        irom: &[u8],
-        blocks: &[crate::jit::cache::CachedBlockDsp],
-    ) -> (usize, usize) {
-        Self::precompile_blocks(self, iram, irom, blocks)
-    }
-
-    fn dump_top_clif(&mut self, _top_k: usize, _iram: &[u8], _irom: &[u8]) {
-        #[cfg(feature = "jit-stats")]
-        {
-            let mut pcs: Vec<(u16, u64)> = self.hits.iter().map(|(&pc, &n)| (pc, n)).collect();
-            pcs.sort_by(|a, b| b.1.cmp(&a.1));
-            for (pc, hits) in pcs.into_iter().take(_top_k) {
-                tracing::info!("hits={hits} pc={pc:04X}");
-                self.dump_block_clif(pc, _iram, _irom);
-            }
-        }
-        #[cfg(not(feature = "jit-stats"))]
-        tracing::warn!("feature `jit-stats` is not enabled. Rebuild with `--features jit-stats`.");
-    }
+    Lut::<SYSTEM>::EXT_TABLE[instr.0 as usize](ctx, instr);
 }
 
 impl Dsp {
@@ -1084,8 +973,21 @@ impl Dsp {
     ) -> Result<(), crate::savestate::StateError> {
         self.registers = r.pod()?;
 
-        r.bytes_into(&mut *self.iram)?;
-        r.bytes_into(&mut *self.irom)?;
+        let iram = r.bytes()?;
+        let irom = r.bytes()?;
+
+        if iram.len() != self.iram.len() || irom.len() != self.irom.len() {
+            return Err(crate::savestate::StateError::Corrupt(
+                "DSP instruction memory size mismatch",
+            ));
+        }
+
+        if iram != &self.iram[..] || irom != &self.irom[..] {
+            self.iram.copy_from_slice(iram);
+            self.irom.copy_from_slice(irom);
+            self.rebuild_wait_table();
+        }
+
         r.bytes_into(&mut *self.dram)?;
         r.bytes_into(&mut *self.coef)?;
         r.bytes_into(&mut *self.ifx)?;
@@ -1102,9 +1004,9 @@ impl Dsp {
         let aram_dma_mmio_addr: regs::AramDmaMmioAddr = r.pod()?;
         let aram_dma_aram_addr: regs::AramDmaAramAddr = r.pod()?;
         let aram_dma_control: regs::AramDmaControl = r.pod()?;
-        self.aram_dma_mmio_addr = regs::AramDmaMmioAddr::from_raw(aram_dma_mmio_addr.raw() & regs::ARAM_DMA_MASK);
-        self.aram_dma_aram_addr = regs::AramDmaAramAddr::from_raw(aram_dma_aram_addr.raw() & regs::ARAM_DMA_MASK);
-        self.aram_dma_control = regs::AramDmaControl::from_raw(aram_dma_control.raw() & regs::ARAM_DMA_CONTROL_MASK);
+        self.aram_dma_mmio_addr = aram_dma_mmio_addr & regs::ARAM_DMA_MASK;
+        self.aram_dma_aram_addr = aram_dma_aram_addr & regs::ARAM_DMA_MASK;
+        self.aram_dma_control = aram_dma_control & regs::ARAM_DMA_CONTROL_MASK;
         self.audio_dma_start_addr = r.pod()?;
         self.audio_dma_control = r.pod()?;
 
@@ -1116,17 +1018,6 @@ impl Dsp {
 
         self.accelerator = r.pod()?;
         self.scheduler_suspended = r.bool()?;
-
-        self.rebuild_wait_table();
-
-        #[cfg(feature = "jit")]
-        {
-            if let Some(jit) = self.jit.as_mut() {
-                jit.flush();
-            }
-            self.chain_budget = 0;
-            self.instr_count = 0;
-        }
 
         Ok(())
     }

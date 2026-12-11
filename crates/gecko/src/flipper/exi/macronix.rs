@@ -2,7 +2,6 @@
 // Macronix device according to yagcd, TODO: update name
 // - Address 0x000000..0x1FFFFF: Mask ROM (2 MB)
 // - Address 0x800004..0x800043: SRAM (64 bytes; 0x800000..0x800003 is the RTC counter)
-// - Address 0x840000: RTC (seconds since 2000-01-01?)
 
 const IPL_START: u32 = 0x000000;
 const IPL_END: u32 = 0x1FFFFF;
@@ -11,8 +10,8 @@ const SRAM_START: u32 = 0x800004;
 const SRAM_END: u32 = 0x800043;
 const SRAM_SIZE: usize = 64;
 
-const RTC_START: u32 = 0x840000;
-const RTC_END: u32 = 0x840004;
+const RTC_START: u32 = 0x800000;
+const RTC_END: u32 = 0x800003;
 
 pub struct ExiMacronix {
     rom: Vec<u8>,
@@ -22,6 +21,8 @@ pub struct ExiMacronix {
     command: u32,
     bytes_received: usize,
     cursor: usize,
+    rtc_base: u32,
+    rtc: u32,
 }
 
 impl ExiMacronix {
@@ -29,6 +30,7 @@ impl ExiMacronix {
     pub const DEVICE: usize = 1;
 
     pub fn new(rom: Vec<u8>) -> Self {
+        let rtc = Self::rtc_seconds();
         Self {
             rom,
             sram: Sram::ntsc_default(),
@@ -37,7 +39,18 @@ impl ExiMacronix {
             command: 0,
             bytes_received: 0,
             cursor: 0,
+            rtc_base: rtc,
+            rtc,
         }
+    }
+
+    pub(crate) fn set_counter_bias(&mut self, bias: u32) {
+        self.rtc_base = self.rtc_base.wrapping_sub(bias);
+        self.rtc = self.rtc_base;
+    }
+
+    pub(super) fn update_clock(&mut self, elapsed_seconds: u64) {
+        self.rtc = self.rtc_base.wrapping_add(elapsed_seconds as u32);
     }
 
     /// Back the SRAM with a file: load it now if present and persist any
@@ -63,12 +76,11 @@ impl ExiMacronix {
     }
 
     fn rtc_seconds() -> u32 {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        const GC_EPOCH_OFFSET: u64 = 946_684_800;
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| (d.as_secs() - GC_EPOCH_OFFSET) as u32)
-            .unwrap_or(0)
+        let epoch = chrono::NaiveDate::from_ymd_opt(2000, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        (chrono::Local::now().naive_local() - epoch).num_seconds() as u32
     }
 }
 
@@ -125,7 +137,7 @@ impl super::device::ExiDevice for ExiMacronix {
             }
             RTC_START..=RTC_END => {
                 if !self.is_write() {
-                    let rtc = Self::rtc_seconds().to_be_bytes();
+                    let rtc = self.rtc.to_be_bytes();
                     *byte = rtc[self.cursor % 4];
                     tracing::debug!(
                         addr = format!("{:06X}", addr),
@@ -174,7 +186,7 @@ impl super::device::ExiDevice for ExiMacronix {
                 );
             }
             RTC_START..=RTC_END => {
-                let rtc = Self::rtc_seconds();
+                let rtc = self.rtc;
                 let rtc_bytes = rtc.to_be_bytes();
                 for (i, b) in buf.iter_mut().enumerate() {
                     *b = rtc_bytes[i % 4];
@@ -223,6 +235,8 @@ impl super::device::ExiDevice for ExiMacronix {
         w.u32(self.command);
         w.u64(self.bytes_received as u64);
         w.u64(self.cursor as u64);
+        w.u32(self.rtc_base);
+        w.u32(self.rtc);
     }
 
     fn load_state(&mut self, r: &mut crate::savestate::StateReader<'_>) -> Result<(), crate::savestate::StateError> {
@@ -231,6 +245,10 @@ impl super::device::ExiDevice for ExiMacronix {
         self.command = r.u32()?;
         self.bytes_received = r.u64()? as usize;
         self.cursor = r.u64()? as usize;
+        if r.remaining() != 0 {
+            self.rtc_base = r.u32()?;
+            self.rtc = r.u32()?;
+        }
 
         self.flush_sram();
         Ok(())

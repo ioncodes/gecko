@@ -219,7 +219,7 @@ impl EfbClear {
     /// shares one persistent encoder.
     pub fn clear_region_masked(
         &self,
-        queue: &wgpu::Queue,
+        belt: &mut wgpu::util::StagingBelt,
         encoder: &mut wgpu::CommandEncoder,
         msaa_color_view: &wgpu::TextureView,
         resolve_color_view: &wgpu::TextureView,
@@ -271,7 +271,7 @@ impl EfbClear {
             depth: 1.0 - depth,
             _pad: [0.0; 3],
         };
-        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+        crate::stage_buffer_write(belt, encoder, &self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
         let group_label = format!(
             "EFB Clear rect=({},{} {}x{}) masks={}",

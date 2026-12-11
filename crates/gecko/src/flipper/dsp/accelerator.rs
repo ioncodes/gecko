@@ -1,5 +1,3 @@
-use chapa::BitEnum;
-
 use crate::flipper::dsp::Dsp;
 use crate::mmio::{RamView, RamViewMut};
 use crate::system::{SystemId, WII};
@@ -11,19 +9,23 @@ const CURRENT_ADDRESS_MASK: u32 = 0xBFFF_FFFF;
 
 const IFX_COEFS_BASE: u16 = 0xFFA0;
 
-#[derive(BitEnum, Debug, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum SampleSize {
     Bits4 = 0,
     Bits8 = 1,
     Bits16 = 2,
+    #[fallback]
     Invalid = 3,
 }
 
-#[derive(BitEnum, Debug, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum SampleMode {
     Adpcm = 0,
     MmioPcmNoInc = 1,
     Pcm = 2,
+    #[fallback]
     MmioPcmInc = 3,
 }
 

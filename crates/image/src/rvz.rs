@@ -1,3 +1,4 @@
+use crate::ChunkedData;
 use crate::dvd::{Apploader, DVD_APPLOADER_OFFSET, DVD_APPLOADER_SIZE, DVD_HEADER_OFFSET, DVD_HEADER_SIZE, Header};
 use zerocopy::FromBytes;
 
@@ -82,65 +83,70 @@ pub struct Rvz {
     groups: Vec<GroupEntry>,
     partitions: Vec<WiiPartition>,
     data_partition: Option<usize>,
-    file_data: Vec<u8>,
+    file_data: ChunkedData,
 }
 
 impl Rvz {
-    pub fn parse(data: Vec<u8>) -> Self {
-        assert!(data.len() >= H1_SIZE, "RVZ file too small for header");
-        assert_eq!(&data[0..4], &RVZ_MAGIC, "not an RVZ file (bad magic)");
+    pub fn parse(data: impl Into<ChunkedData>) -> Self {
+        let data = data.into();
+        assert!(
+            data.len() >= H1_SIZE + H2_GROUPS_SIZE + 4,
+            "RVZ file too small for header"
+        );
+        assert!(data.starts_with(&RVZ_MAGIC), "not an RVZ file (bad magic)");
+        let header = data.slice(0..H1_SIZE + H2_GROUPS_SIZE + 4);
 
-        let iso_size = self::be64(&data, H1_ISO_FILE_SIZE);
+        let iso_size = self::be64(&header, H1_ISO_FILE_SIZE);
         let h2 = H1_SIZE;
 
-        let disc_type = self::be32(&data, h2 + H2_DISC_TYPE);
+        let disc_type = self::be32(&header, h2 + H2_DISC_TYPE);
         assert!(
             disc_type == 1 || disc_type == 2,
             "unsupported RVZ disc_type={disc_type} (1=GameCube, 2=Wii)"
         );
 
-        let compression = match self::be32(&data, h2 + H2_COMPRESSION_TYPE) {
+        let compression = match self::be32(&header, h2 + H2_COMPRESSION_TYPE) {
             0 => Compression::None,
             5 => Compression::Zstd,
             other => panic!("unsupported RVZ compression type {other} (only None/Zstd supported)"),
         };
-        let chunk_size = self::be32(&data, h2 + H2_CHUNK_SIZE);
+        let chunk_size = self::be32(&header, h2 + H2_CHUNK_SIZE);
 
         let mut disc_header = [0u8; DISC_HEADER_SIZE];
-        disc_header.copy_from_slice(&data[h2 + H2_DISC_HEADER..h2 + H2_DISC_HEADER + DISC_HEADER_SIZE]);
+        disc_header.copy_from_slice(&header[h2 + H2_DISC_HEADER..h2 + H2_DISC_HEADER + DISC_HEADER_SIZE]);
 
-        let num_raw_data = self::be32(&data, h2 + H2_NUM_RAW_DATA);
-        let raw_data_off = self::be64(&data, h2 + H2_RAW_DATA_OFFSET);
-        let raw_data_compressed_size = self::be32(&data, h2 + H2_RAW_DATA_SIZE);
-        let num_groups = self::be32(&data, h2 + H2_NUM_GROUPS);
-        let groups_off = self::be64(&data, h2 + H2_GROUPS_OFFSET);
-        let groups_compressed_size = self::be32(&data, h2 + H2_GROUPS_SIZE);
+        let num_raw_data = self::be32(&header, h2 + H2_NUM_RAW_DATA);
+        let raw_data_off = self::be64(&header, h2 + H2_RAW_DATA_OFFSET);
+        let raw_data_compressed_size = self::be32(&header, h2 + H2_RAW_DATA_SIZE);
+        let num_groups = self::be32(&header, h2 + H2_NUM_GROUPS);
+        let groups_off = self::be64(&header, h2 + H2_GROUPS_OFFSET);
+        let groups_compressed_size = self::be32(&header, h2 + H2_GROUPS_SIZE);
 
         let raw_data_blob = self::decompress_metadata(
-            &data[raw_data_off as usize..raw_data_off as usize + raw_data_compressed_size as usize],
+            &data.slice(raw_data_off as usize..raw_data_off as usize + raw_data_compressed_size as usize),
             compression,
             (num_raw_data as usize) * RAW_DATA_ENTRY_SIZE,
         );
         let raw_data = self::parse_raw_data(&raw_data_blob, num_raw_data);
 
         let groups_blob = self::decompress_metadata(
-            &data[groups_off as usize..groups_off as usize + groups_compressed_size as usize],
+            &data.slice(groups_off as usize..groups_off as usize + groups_compressed_size as usize),
             compression,
             (num_groups as usize) * RVZ_GROUP_ENTRY_SIZE,
         );
         let groups = self::parse_groups(&groups_blob, num_groups);
 
         let (partitions, data_partition) = if disc_type == 2 {
-            let num_partitions = self::be32(&data, h2 + H2_NUM_PARTITIONS);
-            let partition_entry_size = self::be32(&data, h2 + H2_PARTITION_ENTRY_SIZE) as usize;
-            let partition_entries_off = self::be64(&data, h2 + H2_PARTITION_ENTRIES_OFFSET) as usize;
+            let num_partitions = self::be32(&header, h2 + H2_NUM_PARTITIONS);
+            let partition_entry_size = self::be32(&header, h2 + H2_PARTITION_ENTRY_SIZE) as usize;
+            let partition_entries_off = self::be64(&header, h2 + H2_PARTITION_ENTRIES_OFFSET) as usize;
             assert!(
                 partition_entry_size >= RVZ_PARTITION_ENTRY_SIZE,
                 "RVZ partition_entry_size {partition_entry_size} smaller than expected baseline {RVZ_PARTITION_ENTRY_SIZE}"
             );
-            let partitions_blob =
-                &data[partition_entries_off..partition_entries_off + (num_partitions as usize) * partition_entry_size];
-            let partitions = self::parse_partitions(partitions_blob, num_partitions, partition_entry_size);
+            let partitions_blob = data
+                .slice(partition_entries_off..partition_entries_off + (num_partitions as usize) * partition_entry_size);
+            let partitions = self::parse_partitions(&partitions_blob, num_partitions, partition_entry_size);
             assert!(!partitions.is_empty(), "Wii RVZ has no partitions");
 
             let data_idx = self::pick_data_partition(
@@ -154,12 +160,12 @@ impl Rvz {
             );
             (partitions, Some(data_idx))
         } else {
-            let num_partitions = self::be32(&data, h2 + H2_NUM_PARTITIONS);
+            let num_partitions = self::be32(&header, h2 + H2_NUM_PARTITIONS);
             assert_eq!(num_partitions, 0, "GameCube RVZ should have no partitions");
             (Vec::new(), None)
         };
 
-        let (header, apploader, iso_size) = match data_partition {
+        let (header, apploader) = match data_partition {
             None => {
                 let mut header_bytes = [0u8; DVD_HEADER_SIZE];
                 self::read_into(
@@ -187,12 +193,10 @@ impl Rvz {
                 );
                 let apploader = Apploader::read_from_bytes(&apploader_bytes).expect("invalid apploader");
 
-                (header, apploader, iso_size)
+                (header, apploader)
             }
             Some(idx) => {
                 let partition = &partitions[idx];
-                let partition_iso_size = self::partition_user_size(partition);
-
                 let mut header_bytes = [0u8; DVD_HEADER_SIZE];
                 self::read_partition_decrypted(
                     &data,
@@ -218,7 +222,7 @@ impl Rvz {
                 );
                 let apploader = Apploader::read_from_bytes(&apploader_bytes).expect("invalid apploader");
 
-                (header, apploader, partition_iso_size)
+                (header, apploader)
             }
         };
 
@@ -235,6 +239,24 @@ impl Rvz {
             data_partition,
             file_data: data,
         }
+    }
+
+    fn find_partition(&self, partition_offset: u64) -> Option<&WiiPartition> {
+        self.partitions
+            .iter()
+            .find(|partition| self::partition_offset(partition) == partition_offset)
+    }
+
+    fn read_decrypted(&self, partition: &WiiPartition, offset: u64, buf: &mut [u8]) {
+        self::read_partition_decrypted(
+            &self.file_data,
+            self.chunk_size,
+            self.compression,
+            &self.groups,
+            partition,
+            offset,
+            buf,
+        );
     }
 }
 
@@ -298,7 +320,7 @@ fn decompress_metadata(payload: &[u8], compression: Compression, expected: usize
 }
 
 fn read_into(
-    file: &[u8],
+    file: &ChunkedData,
     disc_header: &[u8; 0x80],
     chunk_size: u32,
     compression: Compression,
@@ -346,7 +368,7 @@ fn read_into(
 }
 
 fn decompress_group(
-    file: &[u8],
+    file: &ChunkedData,
     group: &GroupEntry,
     this_chunk_size: usize,
     file_compression: Compression,
@@ -358,7 +380,7 @@ fn decompress_group(
 
     let start = group.file_offset as usize;
     let end = start + group.stored_size as usize;
-    let payload = &file[start..end];
+    let payload = file.slice(start..end);
 
     let effective = if group.is_compressed {
         file_compression
@@ -447,7 +469,7 @@ fn parse_partitions(blob: &[u8], count: u32, entry_size: usize) -> Vec<WiiPartit
 }
 
 fn pick_data_partition(
-    file: &[u8],
+    file: &ChunkedData,
     disc_header: &[u8; 0x80],
     chunk_size: u32,
     compression: Compression,
@@ -506,6 +528,10 @@ fn pick_data_partition(
     panic!("Wii RVZ has no data partition (type=0) matching any RVZ partition entry");
 }
 
+fn partition_offset(partition: &WiiPartition) -> u64 {
+    u64::from(partition.data[0].first_sector) * WII_BLOCK_TOTAL_SIZE - WII_PARTITION_DATA_OFFSET
+}
+
 fn partition_user_size(partition: &WiiPartition) -> u64 {
     partition
         .data
@@ -515,7 +541,7 @@ fn partition_user_size(partition: &WiiPartition) -> u64 {
 }
 
 fn read_partition_decrypted(
-    file: &[u8],
+    file: &ChunkedData,
     chunk_size: u32,
     compression: Compression,
     groups: &[GroupEntry],
@@ -576,7 +602,7 @@ fn read_partition_decrypted(
 }
 
 fn decompress_partition_chunk(
-    file: &[u8],
+    file: &ChunkedData,
     group: &GroupEntry,
     this_chunk_user_size: usize,
     file_compression: Compression,
@@ -588,7 +614,7 @@ fn decompress_partition_chunk(
 
     let start = group.file_offset as usize;
     let end = start + group.stored_size as usize;
-    let payload = &file[start..end];
+    let payload = file.slice(start..end);
 
     let effective = if group.is_compressed {
         file_compression
@@ -719,6 +745,23 @@ impl Lfg {
 }
 
 impl crate::Dvd for Rvz {
+    fn disc_size(&self) -> u64 {
+        self.iso_size
+    }
+
+    fn has_partition(&self, partition_offset: u64) -> bool {
+        self.find_partition(partition_offset).is_some()
+    }
+
+    fn read_partition_into(&self, partition_offset: u64, offset: usize, buf: &mut [u8]) {
+        let partition = self.find_partition(partition_offset).expect("RVZ partition not found");
+        assert!(
+            offset as u64 + buf.len() as u64 <= self::partition_user_size(partition),
+            "read past end of RVZ partition"
+        );
+        self.read_decrypted(partition, offset as u64, buf);
+    }
+
     fn header(&self) -> &Header {
         &self.header
     }
@@ -728,8 +771,11 @@ impl crate::Dvd for Rvz {
     }
 
     fn read_disc_into(&self, offset: usize, buf: &mut [u8]) {
+        let read_size = self
+            .data_partition
+            .map_or(self.iso_size, |idx| self::partition_user_size(&self.partitions[idx]));
         assert!(
-            (offset as u64) + (buf.len() as u64) <= self.iso_size,
+            (offset as u64) + (buf.len() as u64) <= read_size,
             "read past end of disc image"
         );
 
@@ -744,23 +790,13 @@ impl crate::Dvd for Rvz {
                 offset as u64,
                 buf,
             ),
-            Some(idx) => self::read_partition_decrypted(
-                &self.file_data,
-                self.chunk_size,
-                self.compression,
-                &self.groups,
-                &self.partitions[idx],
-                offset as u64,
-                buf,
-            ),
+            Some(idx) => self.read_decrypted(&self.partitions[idx], offset as u64, buf),
         }
     }
 
     fn data_partition_offset(&self) -> u64 {
         match self.data_partition {
-            Some(idx) => {
-                (self.partitions[idx].data[0].first_sector as u64) * WII_BLOCK_TOTAL_SIZE - WII_PARTITION_DATA_OFFSET
-            }
+            Some(idx) => self::partition_offset(&self.partitions[idx]),
             None => 0,
         }
     }
@@ -768,7 +804,9 @@ impl crate::Dvd for Rvz {
     fn read_raw_disc(&self, offset: usize, buf: &mut [u8]) {
         assert!(
             (offset as u64) + (buf.len() as u64) <= self.iso_size,
-            "read past end of disc image"
+            "read past end of disc image: offset={offset:#X}, length={:#X}, disc size={:#X}",
+            buf.len(),
+            self.iso_size,
         );
 
         self::read_into(

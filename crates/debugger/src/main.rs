@@ -8,12 +8,12 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-use gecko::HostInput;
 use gecko::audio::{EmptyAudioSink, WavAudioSink};
 use gecko::flipper::si::pad::{self, PadStatus, STICK_CENTER, STICK_MAX, STICK_MIN, TRIGGER_MAX, TRIGGER_MIN};
 use gecko::gamecube::GameCube;
-use gecko::hollywood::ipc::usb as wiimote;
+use gecko::hollywood::starlet::hle::usb as wiimote;
 use gecko::wii::Wii;
+use gecko::{ConsoleFiles, HostInput};
 use image::Dol;
 
 #[derive(Debug, Clone, Copy)]
@@ -392,6 +392,17 @@ impl ApplicationHandler<UserEvent> for App {
     after_help = "Repository: https://github.com/ioncodes/gecko"
 )]
 struct Args {
+    #[arg(
+        long,
+        default_value_t = false,
+        requires = "console_files",
+        help = "Use Starlet LLE instead of HLE"
+    )]
+    starlet_lle: bool,
+
+    #[command(flatten)]
+    console: Option<ConsoleFiles>,
+
     /// Path to the DOL file (GameCube homebrew by default)
     #[arg(long)]
     dol: Option<String>,
@@ -469,10 +480,6 @@ fn initial_window_size(target_aspect: TargetAspect) -> (u32, u32) {
 fn main() {
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
-        .add_directive("cranelift_jit=warn".parse().unwrap())
-        .add_directive("cranelift_codegen=warn".parse().unwrap())
-        .add_directive("cranelift_frontend=warn".parse().unwrap())
-        .add_directive("regalloc2=warn".parse().unwrap())
         .add_directive("wgpu_core=warn".parse().unwrap())
         .add_directive("wgpu_hal=warn".parse().unwrap())
         .add_directive("naga=warn".parse().unwrap());
@@ -496,7 +503,11 @@ fn main() {
         game_id = Some(gecko::jit::cache::dol_cache_id(&data));
         let dol = Dol::parse(data);
         if args.wii {
-            EmulatorVariant::Wii(Wii::with_image(&dol))
+            EmulatorVariant::Wii(Wii::with_image_and_starlet_lle(
+                &dol,
+                args.console.as_ref().filter(|_| args.starlet_lle),
+                gecko::sdcard::SdCard::default(),
+            ))
         } else {
             EmulatorVariant::Gc(GameCube::with_image(&dol))
         }
@@ -512,7 +523,8 @@ fn main() {
         game_id = Some(dvd.header().game_id());
         if dvd.header().is_wii() {
             eprintln!("Detected Wii disc, booting via apploader HLE");
-            EmulatorVariant::Wii(Wii::apploader_hle(dvd).build())
+            let console = args.console.clone().filter(|_| args.starlet_lle);
+            EmulatorVariant::Wii(Wii::apploader_hle(dvd).starlet_lle(console).build())
         } else {
             eprintln!("Detected GameCube disc, booting via IPL HLE");
             EmulatorVariant::Gc(GameCube::with_ipl_hle(dvd))

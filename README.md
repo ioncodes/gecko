@@ -28,8 +28,7 @@ Gecko is developed with homebrew development and reverse engineering in mind, bu
 
 - Cross-platform: Windows, Linux and macOS
   - x86 and ARM supported on each platform
-  - More platforms supported if compiling yourself
-- Cranelift based JITs
+- [A custom low latency JIT](https://github.com/ioncodes/jitastic)
   - PowerPC, DSP, vertex decoder
 - Upscaling 1x - 4x
 - Texture packs
@@ -37,7 +36,9 @@ Gecko is developed with homebrew development and reverse engineering in mind, bu
 - Controller support
   - Xbox, Steam, etc.
   - PS5 DualSense Wiimote motion control
-- Starlet HLE
+- Starlet HLE and [experimental LLE](https://www.youtube.com/watch?v=pKlK5kBDxMQ)
+  - Run Wii firmware from console dumps
+  - Supports System Menu, BootMii and more!
 - IPL skip patches for NTSC and PAL
 - `wgpu` based renderer backend
   - Supports all major platforms
@@ -47,7 +48,6 @@ Gecko is developed with homebrew development and reverse engineering in mind, bu
   - Compatible with Dolphin
 - GameCube memory cards
 - Savestates
-- Frame pacing
 - Modular audio backend, defaults to `cpal`
   - Supports mixing audio sinks
   - Supports dumping to .wav files
@@ -81,7 +81,7 @@ On first launch, a guided setup popup asks for an optional DSP ROM (`dsp_rom.bin
 
 Enable **Settings -> Boot -> IPL HLE (GameCube)** to boot GameCube discs using [Hazel's](https://codeberg.org/hazelwiss) built-in IPL replacement, even if a real IPL is installed. The setting is saved as `ipl_hle = true` in `config.toml` and applies the next time you launch a game. Guided setup enables HLE automatically if you leave the IPL file empty. Disable HLE to use your real IPL. **Skip IPL (GameCube)** then controls whether its boot animation is skipped. Either boot method uses Dolphin's DSP ROM unless real DSP dumps are configured.
 
-You can also import an optional Wii NAND folder containing `title/` and `shared2/`. The wizard copies it into `fs/` (or `GECKO_FS_ROOT`) only if that destination does not already exist, preserving existing saves. Otherwise, leave NAND unselected to keep existing storage or generate it on first boot.
+For Starlet HLE you can also import an optional Wii NAND folder containing `title/` and `shared2/`. The wizard copies it into `fs/` (or `GECKO_FS_ROOT`) only if that destination does not already exist, preserving existing saves. Otherwise, leave NAND unselected to keep existing storage or generate it on first boot. Starlet LLE uses a raw NAND image instead. Click **Show advanced** in guided setup to import the [LLE console files](#starlet-lle) into `system/starlet/`. Choose either a BootMii `keys.bin` for the OTP and SEEPROM or separate `otp.bin` and `seeprom.bin` dumps. Setup copies the NAND image and never overwrites an existing `system/starlet/nand.bin`. Once imported, **File -> Boot Wii System Menu** boots the System Menu from NAND. Enable **Settings -> Boot -> Starlet LLE (Wii)** to run Wii discs and DOLs on Starlet LLE as well.
 
 The launcher scans the configured GameCube and Wii folders for `.iso`, `.rvz` and `.zip` files. Double-clicking on a row opens a dedicated player window for that game. For manual setup, place optional DSP dumps and, if using real IPL boot, a decoded GameCube IPL inside `system` using the names below. Data paths are relative to the working directory or `GECKO_DATA_DIR` when set:
 
@@ -95,7 +95,12 @@ The launcher scans the configured GameCube and Wii folders for `.iso`, `.rvz` an
     IPL.bin                  # GameCube real IPL boot only (must be decoded! see multitool)
     dsp_rom.bin              # optional, GameCube and Wii
     dsp_coef.bin             # optional, GameCube and Wii
-  fs/                        # Wii NAND, auto-generated if missing (or drop in a Dolphin/real dump)
+    starlet/                 # Starlet LLE console files, copied by guided setup
+      boot0.bin
+      otp.bin
+      seeprom.bin            # optional
+      nand.bin               # written to by the emulated console
+  fs/                        # Wii HLE NAND folder, auto-generated if missing
 ```
 
 If you're a developer you may want to use `tinyapp` or `debugger` instead, the quickest way to boot up a game is:
@@ -110,6 +115,50 @@ If you're a developer you may want to use `tinyapp` or `debugger` instead, the q
 # Launch a Wii game with real DSP dumps (optional)
 ./tinyapp --dsp dsp_rom.bin --coef dsp_coef.bin --dvd YourGame.rvz
 ```
+
+### Starlet LLE (experimental)
+
+I recommend watching [this YouTube video](https://www.youtube.com/watch?v=pKlK5kBDxMQ) showcasing a full run using a fresh NAND. The video shows the full bootchain incl. installation of BootMii via [The Haxx Bearers](https://github.com/ioncodes/wii-exploits):
+1. boot0, boot1, boot2
+2. IOS, System Menu
+3. Launching Final Fantasy via System Menu
+4. Exploiting the game using The Haxx Bearers
+5. Installing BootMii and The Homebrew Channel
+6. Booting into BootMii
+7. Playing homebrew from The Homebrew Channel
+
+Wii disc and DOL launches use Starlet high-level emulation (HLE) by default. Low-level emulation (LLE) runs the Starlet firmware from your console dumps. Enable it with `--starlet-lle` in `tinyapp`, `debugger` or the `gecko` launcher. The launcher can also use the files imported by guided setup, see [Usage](#usage). LLE is still in development and does not support savestates.
+
+Supply the [required console files](#starlet-lle) with each launch. These examples keep NAND changes in memory with `--nand-read-only`. Omit that option to save changes directly to the NAND image.
+
+```sh
+# Boot the System Menu from NAND
+tinyapp --system-menu --boot0 boot0.bin --otp otp.bin --seeprom seeprom.bin --nand nand.bin --nand-read-only
+
+# Launch a Wii disc with Starlet LLE
+tinyapp --starlet-lle --dvd YourGame.rvz --boot0 boot0.bin --otp otp.bin --seeprom seeprom.bin --nand nand.bin --nand-read-only
+
+# Launch a Wii homebrew DOL with Starlet LLE
+tinyapp --starlet-lle --wii --dol homebrew.dol --boot0 boot0.bin --otp otp.bin --seeprom seeprom.bin --nand nand.bin --nand-read-only
+```
+
+`--system-menu` selects LLE automatically and is available in `tinyapp`. Add `--dvd YourGame.rvz` to start with a disc inserted. The direct disc and DOL examples also work with `debugger`.
+
+`--sd-card <folder>` imports a folder into an in-memory FAT32 SD card. SD files are written back when the frontend closes.
+
+#### Are we fully LLE yet?
+
+LLE still uses HLE in a few places:
+* Bluetooth/Wiimote requests
+* A handful of disc ioctls are answered by the HLE devices
+* The WL/Wi-Fi microcode is fully HLEd
+* Connection Test and some GameSpy related services are stubbed
+
+Perhaps in the future we will fully LLE everything, but for now we're focusing on LLEing the most important parts and getting those right! It was a matter of user experience vs performance vs accuracy, for example: to fully LLE disc interface I'd have to reencrypt sectors for RVZ based images, so the solution would be to either accept that performance tradeoff or forcing users to supply WBFS which would suck from a user experience perspective.
+
+#### Does CTGP-R work?
+
+[While we did manage to get online multiplayer to work](https://www.youtube.com/watch?v=2uZQxYdRkTY), publishing it would enable people to cheat in multiplayer lobbies which is something we're strictly against. Either way, in terms of LLE you're not missing out on anything. The important accuracy improvements are already built in, anything beyond that would just hurt performance, competetive integrity and would simply not even matter outside of extreme edge cases.
 
 ### Controls
 
@@ -251,6 +300,8 @@ toggle replacements. In tinyapp, use `--no-texture-packs` to disable them or
 
 ### Savestates
 
+Wii savestates are supported with Starlet HLE only. Do not use the save/load actions or `--load-state` in an LLE session.
+
 `tinyapp`, `debugger` and the `gecko` player support saving and loading GameCube and Wii emulation state with `F5` and `F7`. The debugger also provides Save State and Load State menu actions. In `gecko`, these hotkeys are configurable under `Settings > Keyboard Bindings`; requests made while paused are processed after emulation resumes.
 
 Each game has one state slot at `<data dir>/cache/<game ID>/state.gkst`; saving again overwrites it. The data directory defaults to the executable's directory and can be overridden with `GECKO_DATA_DIR`. Sessions without a game ID use `cache/default/state.gkst`.
@@ -303,12 +354,28 @@ multitool ipl --action decode private/IPL.bin private/IPL.decoded.bin
 ```
 
 ### Wii
-A NAND is generated on boot whenever `fs/` is missing. The folder can be overriden using the `GECKO_FS_ROOT` environment variable.
+
+#### Starlet HLE
+
+A NAND filesystem folder is generated on boot whenever `fs/` is missing. The folder can be overridden using the `GECKO_FS_ROOT` environment variable.
 
 ```sh
 # optional!
 GECKO_FS_ROOT=/path/to/dolphin-nand tinyapp --dvd wii_game.rvz # ... and other arguments
 ```
+
+#### Starlet LLE
+
+LLE requires console dumps. The generated HLE filesystem and extracted NAND folders cannot be used as `--nand` images.
+
+| Option             | File                                                                                             |
+| ------------------ | ------------------------------------------------------------------------------------------------ |
+| `--boot0 <file>`   | 8 KiB Starlet boot ROM                                                                           |
+| `--otp <file>`     | 128 byte OTP dump matching the NAND image                                                        |
+| `--nand <file>`    | Raw NAND image including the spare data after each page                                          |
+| `--seeprom <file>` | Optional 256 byte SEEPROM dump from the same console. Defaults to zero-filled data when omitted. |
+
+NAND writes modify the supplied image by default. Use a working copy of your dump or pass `--nand-read-only` to retain writes only for the current session.
 
 ## Examples
 Examples you might find useful:
@@ -361,7 +428,13 @@ wasm-pack build crates/web --target web --out-dir pkg --release  # web version
 
 ### Features
 
-Features below are listed based on the frontend crate that supports them. Most of them are simply forwarded into the core `gecko` and `backend-wgpu` crates, so the underlying flag of the same name is what actually toggles the behavior. These can be useful when debugging the emulator itself and when investigating various issues (example: performance bugs in games).
+Debug features live in the core `gecko` and `backend-wgpu` crates. Frontends only declare features that their own code uses, so enable core features directly with the `crate/feature` syntax. These can be useful when debugging the emulator itself and when investigating various issues (example: performance bugs in games).
+
+```sh
+cargo run -p tinyapp --features gecko/jit-stats,backend-wgpu/gx-stats -- --heatmap --dvd game.rvz
+```
+
+Runtime options for core debug features (`--heatmap*`, `--fps-log`, `--wav-dump`) are defined once in `gecko::debug::DebugOptions`. They appear in a frontend's `--help` only when the matching feature is enabled.
 
 <details>
 
@@ -369,43 +442,42 @@ Features below are listed based on the frontend crate that supports them. Most o
 
 #### `tinyapp`
 
-| Flag                  | Default | Description                                                                                                     |
-| --------------------- | :-----: | --------------------------------------------------------------------------------------------------------------- |
-| `fps-counter`         |   on    | Emulator-core driven FPS counter (forwards `gecko/fps-counter`).                                                |
-| `scripting`           |   off   | Enables Lua scripting support and the `--script` CLI option (pulls in `gecko/hooks` + the `scripting` crate).   |
-| `scripting-mut-traps` |   off   | Implies `scripting`: lets scripted hooks re-register themselves at runtime (`gecko/hooks-mut-traps`).           |
-| `audio-wav-dump`      |   off   | Forwards `gecko/audio-wav-dump`: write all emulated audio to a `.wav` sink while running.                       |
-| `renderdoc-capture`   |   off   | Forwards `backend-wgpu/renderdoc-capture`: load the RenderDoc in-app API and emit debug markers.                |
-| `jit-stats`           |   off   | Forwards `gecko/jit-stats`: per-block PPC JIT stats, block-frequency CSV dumps and more.                        |
-| `gx-stats`            |   off   | Forwards `gecko/gx-stats`: GX submission and draw-call counters surfaced by the core.                           |
-| `profile`             |   off   | Forwards `gecko/profile`: in-process profiler (Windows-only kernel IP sampler).                                 |
-| `hotpath`             |   off   | Compiles `hotpath::measure` instrumentation into the core and the wgpu backend; reports on shutdown.            |
-| `hotpath-alloc`       |   off   | Implies `hotpath`: swaps the global allocator for a counting allocator that attributes allocs to hot functions. |
-| `hotpath-cpu`         |   off   | Implies `hotpath`: samples CPU time per measured function via `hotpath/hotpath-cpu`.                            |
-| `hotpath-tui`         |   off   | Implies `hotpath`: renders the live `hotpath` TUI instead of dumping a report on exit.                          |
+`tinyapp` always builds with `gecko/fps-counter`.
+
+| Flag                  | Default | Description                                                                                                      |
+| --------------------- | :-----: | ---------------------------------------------------------------------------------------------------------------- |
+| `scripting`           |   off   | Enables Lua scripting support and the `--script` CLI option (pulls in `gecko/hooks` + the `scripting` crate).    |
+| `scripting-mut-traps` |   off   | Implies `scripting`: lets scripted hooks re-register themselves at runtime (`scripting/hooks-mut-traps`).        |
+| `renderdoc-capture`   |   off   | Enables `backend-wgpu/renderdoc-capture`. With this enabled, F10 triggers a RenderDoc capture of the next frame. |
+| `hotpath`             |   off   | Compiles `hotpath::measure` instrumentation into the core and the wgpu backend; reports on shutdown.             |
+| `hotpath-alloc`       |   off   | Implies `hotpath`: swaps the global allocator for a counting allocator that attributes allocs to hot functions.  |
+| `hotpath-cpu`         |   off   | Implies `hotpath`: samples CPU time per measured function via `hotpath/hotpath-cpu`.                             |
+| `hotpath-tui`         |   off   | Implies `hotpath`: renders the live `hotpath` TUI instead of dumping a report on exit.                           |
 
 #### `debugger`
 
 `debugger` always builds with `gecko/hooks`, `gecko/audio-wav-dump`, `image/symbols` (ELF/IDA symbol parsing), and the full `scripting` crate enabled.
 
-| Flag                  | Default | Description                                                                                                       |
-| --------------------- | :-----: | ----------------------------------------------------------------------------------------------------------------- |
-| `scripting-mut-traps` |   off   | Same as in `tinyapp`: re-registerable scripted hooks (`gecko/hooks-mut-traps` + `scripting/hooks-mut-traps`).     |
-| `renderdoc-capture`   |   off   | Forwards `backend-wgpu/renderdoc-capture`. With this enabled, F10 triggers a RenderDoc capture of the next frame. |
+| Flag                | Default | Description                                                                                                      |
+| ------------------- | :-----: | ---------------------------------------------------------------------------------------------------------------- |
+| `renderdoc-capture` |   off   | Enables `backend-wgpu/renderdoc-capture`. With this enabled, F10 triggers a RenderDoc capture of the next frame. |
+
+Use `--features scripting/hooks-mut-traps` for re-registerable scripted hooks.
 
 #### `gecko`
 
 | Flag                  | Default | Description                                                                                                            |
 | --------------------- | :-----: | ---------------------------------------------------------------------------------------------------------------------- |
-| `jit`                 |   on    | Cranelift-backed JIT for Gekko, DSP, and GX vertex decode. Without it the core falls back to interpreters.             |
+| `jit`                 |   on    | jitastic JIT for Gekko, Starlet, DSP and GX vertex decode. Without it the core falls back to interpreters.             |
 | `hooks`               |   off   | Memory/instruction trap hook surface used by `scripting`, the `debugger`, and tooling like `dsptestrunner`.            |
 | `hooks-mut-traps`     |   off   | Implies `hooks`: allows hooks to mutate trap state.                                                                    |
 | `audio-wav-dump`      |   off   | Compiles the `hound`-backed `.wav` audio sink.                                                                         |
 | `fps-counter`         |   off   | Compiles the core FPS counter for more accurate measurements.                                                          |
 | `jit-stats`           |   off   | Implies `jit`: per-block JIT hit counts, idle-skip stats, CSV dumps (pulls in `backtrace`).                            |
+| `jit-map`             |   off   | Implies `jit`: writes a perf-style symbol map of all emitted JIT code to `cache/jit.map` in the data directory.        |
+| `no-fastmem`          |   off   | Uses the software page LUT instead of host fastmem mappings.                                                           |
 | `gx-stats`            |   off   | GX command-processor / BP / XF submission counters.                                                                    |
 | `vtx-jit-validate`    |   off   | Implies `jit` + `gx-stats`. Runs both the GX vertex JIT and interpreter for every draw and reports drift between them. |
-| `profile`             |   off   | Per-block PPC/DSP heatmap profiler; on Windows it also enables a kernel-IP sampler via `windows-sys`.                  |
 | `rendersink-blackbox` |   off   | Wraps `EmptyRenderSink::exec` in `std::hint::black_box`. Useful for benchmarking.                                      |
 | `hotpath`             |   off   | Compiles `hotpath::measure` instrumentation across the core hot loops.                                                 |
 
@@ -424,15 +496,16 @@ Features below are listed based on the frontend crate that supports them. Most o
 
 #### `tinybench`
 
-| Flag        | Default | Description                                                                                       |
-| ----------- | :-----: | ------------------------------------------------------------------------------------------------- |
-| _(default)_ |    —    | Forwards `gecko/rendersink-blackbox` so the renderless benchmark loop doesn't get optimized away. |
-| `jit-stats` |   off   | Forwards `gecko/jit-stats` for benchmarking.                                                      |
+`tinybench` always builds with `gecko/rendersink-blackbox` so the renderless benchmark loop doesn't get optimized away.
+
+| Flag        | Default | Description                                                    |
+| ----------- | :-----: | -------------------------------------------------------------- |
+| `jit-bench` |   off   | Builds the `jit_bench` binary (enables `gecko/frame-timings`). |
 
 </details>
 
 ## Why?
-Why do we get a new Wii emulator? Well, it all started a few years ago. I wanted to do something nostalgic and as a kid I spent countless hours playing one Wii game in particular: *Final Fantasy Crystal Chronicles: The Crystal Bearers*. I think it wasn't a well received game, but I loved it so much that I named the username I usually go by, "Layle", after its main protagonist. I figured it would be cool to spend a few years learning about emulator development, with the goal of eventually running the game in my own emulator!
+Why are we getting a new Wii emulator? Well, it all started a few years ago. I wanted to do something nostalgic and as a kid I spent countless hours playing one Wii game in particular: *Final Fantasy Crystal Chronicles: The Crystal Bearers*. I think it wasn't a well received game, but I loved it so much that I named the username I usually go by, "Layle", after its main protagonist. I figured it would be cool to spend a few years learning about emulator development, with the goal of eventually running the game in my own emulator!
 
 ## Sister Projects
 Gecko is being developed alongside other amazing emulators that shaped how Gecko came to be. Without them, Gecko wouldn't exist!

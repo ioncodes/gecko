@@ -3,6 +3,7 @@ use iced::window::Window;
 #[derive(Default)]
 pub struct MouseCapture {
     active: bool,
+    last: Option<(i32, i32)>,
     #[cfg(target_os = "linux")]
     wayland: Option<wayland::Capture>,
 }
@@ -16,6 +17,9 @@ impl MouseCapture {
         }
 
         self.confine(window, capture)?;
+        if self.active != capture {
+            self.last = None;
+        }
         self.active = capture;
 
         Ok(())
@@ -26,6 +30,26 @@ impl MouseCapture {
         if let Some(capture) = &mut self.wayland {
             capture.poll();
         }
+    }
+
+    pub fn take_motion(&mut self, window: &dyn Window) -> anyhow::Result<(i32, i32)> {
+        if !self.active {
+            return Ok((0, 0));
+        }
+
+        let (cursor, size) = self.cursor(window)?;
+        let center = (size.0 / 2, size.1 / 2);
+        let delta = self.last.map_or((0, 0), |last| (cursor.0 - last.0, cursor.1 - last.1));
+
+        let strayed = (cursor.0 - center.0).abs() > size.0 / 4 || (cursor.1 - center.1).abs() > size.1 / 4;
+        self.last = Some(if strayed {
+            self.warp(window, center)?;
+            center
+        } else {
+            cursor
+        });
+
+        Ok(delta)
     }
 }
 
@@ -46,20 +70,67 @@ impl MouseCapture {
 
                 Ok(())
             }
-            RawWindowHandle::Xlib(handle) => self::confine_x11(window, handle.window, capture),
+            RawWindowHandle::Xlib(_) => self::confine_x11(window, capture),
             _ => anyhow::bail!("mouse confinement is unsupported on this window system"),
         }
+    }
+
+    fn cursor(&self, window: &dyn Window) -> anyhow::Result<((i32, i32), (i32, i32))> {
+        let (xlib, display, target) = self::x11(window)?;
+
+        unsafe {
+            let mut attributes = std::mem::zeroed::<xlib::XWindowAttributes>();
+            anyhow::ensure!(
+                (xlib.XGetWindowAttributes)(display, target, &mut attributes) != 0,
+                "XGetWindowAttributes failed"
+            );
+
+            let (mut root, mut child) = (0, 0);
+            let (mut root_x, mut root_y, mut x, mut y, mut mask) = (0, 0, 0, 0, 0);
+            anyhow::ensure!(
+                (xlib.XQueryPointer)(
+                    display,
+                    target,
+                    &mut root,
+                    &mut child,
+                    &mut root_x,
+                    &mut root_y,
+                    &mut x,
+                    &mut y,
+                    &mut mask,
+                ) != 0,
+                "XQueryPointer failed"
+            );
+
+            Ok(((x, y), (attributes.width, attributes.height)))
+        }
+    }
+
+    fn warp(&self, window: &dyn Window, position: (i32, i32)) -> anyhow::Result<()> {
+        let (xlib, display, target) = self::x11(window)?;
+
+        unsafe {
+            (xlib.XWarpPointer)(display, 0, target, 0, 0, 0, 0, position.0, position.1);
+            (xlib.XFlush)(display);
+        }
+
+        Ok(())
     }
 }
 
 #[cfg(target_os = "linux")]
-fn confine_x11(window: &dyn Window, target: u64, capture: bool) -> anyhow::Result<()> {
-    use iced::window::raw_window_handle::RawDisplayHandle;
+use x11_dl::xlib;
+
+#[cfg(target_os = "linux")]
+fn x11(window: &dyn Window) -> anyhow::Result<(&'static xlib::Xlib, *mut xlib::Display, u64)> {
+    use iced::window::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
     use std::sync::OnceLock;
-    use x11_dl::xlib;
 
     static XLIB: OnceLock<Result<xlib::Xlib, String>> = OnceLock::new();
 
+    let RawWindowHandle::Xlib(handle) = window.window_handle()?.as_raw() else {
+        anyhow::bail!("unsupported window system");
+    };
     let RawDisplayHandle::Xlib(display) = window.display_handle()?.as_raw() else {
         anyhow::bail!("missing X11 display");
     };
@@ -70,13 +141,20 @@ fn confine_x11(window: &dyn Window, target: u64, capture: bool) -> anyhow::Resul
         .as_ref()
         .map_err(|error| anyhow::anyhow!("{error}"))?;
 
+    Ok((xlib, display.as_ptr().cast(), handle.window))
+}
+
+#[cfg(target_os = "linux")]
+fn confine_x11(window: &dyn Window, capture: bool) -> anyhow::Result<()> {
+    let (xlib, display, target) = self::x11(window)?;
+
     // SAFETY: iced lends live Xlib handles on the window's event thread.
     unsafe {
-        (xlib.XUngrabPointer)(display.as_ptr().cast(), xlib::CurrentTime);
+        (xlib.XUngrabPointer)(display, xlib::CurrentTime);
 
         if capture {
             let result = (xlib.XGrabPointer)(
-                display.as_ptr().cast(),
+                display,
                 target,
                 xlib::True,
                 (xlib::ButtonPressMask
@@ -93,7 +171,7 @@ fn confine_x11(window: &dyn Window, target: u64, capture: bool) -> anyhow::Resul
             anyhow::ensure!(result == xlib::GrabSuccess, "X11 mouse capture failed: {result}");
         }
 
-        (xlib.XFlush)(display.as_ptr().cast());
+        (xlib.XFlush)(display);
     }
 
     Ok(())
@@ -136,12 +214,69 @@ impl MouseCapture {
 
         Ok(())
     }
+
+    fn cursor(&self, window: &dyn Window) -> anyhow::Result<((i32, i32), (i32, i32))> {
+        use iced::window::raw_window_handle::RawWindowHandle;
+        use windows_sys::Win32::Foundation::{POINT, RECT};
+        use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos};
+
+        let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
+            anyhow::bail!("unsupported window system");
+        };
+
+        unsafe {
+            let hwnd = handle.hwnd.get() as _;
+
+            let mut cursor = POINT::default();
+            anyhow::ensure!(GetCursorPos(&mut cursor) != 0, "GetCursorPos failed");
+            anyhow::ensure!(ScreenToClient(hwnd, &mut cursor) != 0, "ScreenToClient failed");
+
+            let mut rect = RECT::default();
+            anyhow::ensure!(GetClientRect(hwnd, &mut rect) != 0, "GetClientRect failed");
+
+            Ok(((cursor.x, cursor.y), (rect.right, rect.bottom)))
+        }
+    }
+
+    fn warp(&self, window: &dyn Window, position: (i32, i32)) -> anyhow::Result<()> {
+        use iced::window::raw_window_handle::RawWindowHandle;
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+
+        let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
+            anyhow::bail!("unsupported window system");
+        };
+
+        unsafe {
+            let mut origin = POINT::default();
+            anyhow::ensure!(
+                ClientToScreen(handle.hwnd.get() as _, &mut origin) != 0,
+                "ClientToScreen failed"
+            );
+            anyhow::ensure!(
+                SetCursorPos(origin.x + position.0, origin.y + position.1) != 0,
+                "SetCursorPos failed"
+            );
+        }
+
+        Ok(())
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 impl MouseCapture {
     fn confine(&mut self, _window: &dyn Window, _capture: bool) -> anyhow::Result<()> {
         anyhow::bail!("mouse confinement is unsupported on this window system")
+    }
+
+    fn cursor(&self, _window: &dyn Window) -> anyhow::Result<((i32, i32), (i32, i32))> {
+        anyhow::bail!("unsupported window system")
+    }
+
+    fn warp(&self, _window: &dyn Window, _position: (i32, i32)) -> anyhow::Result<()> {
+        anyhow::bail!("unsupported window system")
     }
 }
 

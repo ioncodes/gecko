@@ -1,19 +1,22 @@
 use crate::flipper::ai;
 use crate::mmio::traits::{MmioAccess, WriteMask};
 use crate::system::{System, SystemId};
-use chapa::BitEnum;
 
 // 0xCC006C00  4  R/W  AICR - Audio Interface Control Register
 
-#[derive(BitEnum, Debug, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Status {
     StopOrPause = 0,
+    #[fallback]
     Play = 1,
 }
 
-#[derive(BitEnum, Debug, PartialEq, Eq)]
+#[chapa::bitenum]
+#[derive(Debug, PartialEq, Eq)]
 pub enum SampleRate {
     Rate48KHz = 0,
+    #[fallback]
     Rate32KHz = 1,
 }
 

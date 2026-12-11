@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use backend_wgpu::capture;
+use gecko::ConsoleFiles;
 use iced::keyboard::key::Code;
 use iced::theme::Mode;
 use iced::widget::{Stack, button, column, container, row, scrollable, stack, text};
@@ -31,6 +32,7 @@ pub enum Message {
     Noop,
     MenuSetup,
     SetupClose,
+    SetupToggleAdvanced,
     SetupBack,
     SetupNext,
     SetupPick(Field),
@@ -43,6 +45,7 @@ pub enum Message {
     PlayerWindowOpened(window::Id, Box<Game>, Arc<PlayerState>),
     PlayerTick,
     PlayerCaptureMouse(window::Id, bool),
+    PlayerPointerMotion(window::Id, iced::Point, iced::Size),
     PlayerFocused(window::Id, bool),
     WindowClosed(window::Id),
     LibraryPicked(Platform, Option<PathBuf>),
@@ -52,6 +55,7 @@ pub enum Message {
     MenuChooseLibrary(Platform),
     MenuOpenGame,
     MenuOpenDol(Platform),
+    MenuBootSystemMenu,
     GameFilePicked(Option<PathBuf>),
     DolFilePicked(Platform, Option<PathBuf>),
     GameFileLoaded(Result<Box<Game>, String>),
@@ -60,6 +64,7 @@ pub enum Message {
     MenuToggleCpu(CpuMode),
     MenuToggleSkipIpl,
     MenuToggleIplHle,
+    MenuToggleStarletLle,
     MenuToggleMemoryCard,
     MenuToggleSram,
     MenuSetTheme(ThemePreference),
@@ -135,7 +140,6 @@ pub struct PlayerWindow {
     pub(crate) state: Arc<PlayerState>,
     pub(crate) fullscreen: bool,
     pub(crate) mouse_capture: Arc<Mutex<player::MouseCapture>>,
-    pub(crate) capture_intent: bool,
     pub(crate) captured: bool,
     pub(crate) overlay: bool,
     pub(crate) toast: Option<Toast>,
@@ -146,6 +150,7 @@ pub struct App {
     config: Config,
     cli_gcn_override: Option<PathBuf>,
     cli_wii_override: Option<PathBuf>,
+    starlet_lle: Option<ConsoleFiles>,
     games: Vec<Game>,
     search: String,
     search_lc: String,
@@ -169,7 +174,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn boot(cli_gcn: Option<PathBuf>, cli_wii: Option<PathBuf>) -> (Self, Task<Message>) {
+    pub fn boot(
+        cli_gcn: Option<PathBuf>,
+        cli_wii: Option<PathBuf>,
+        starlet_lle: Option<ConsoleFiles>,
+    ) -> (Self, Task<Message>) {
         let config_path = config::config_path();
         let config = config::load(&config_path);
         let setup = Setup::new(&config, cli_gcn.clone(), cli_wii.clone());
@@ -189,6 +198,7 @@ impl App {
             config,
             cli_gcn_override: cli_gcn,
             cli_wii_override: cli_wii,
+            starlet_lle,
             games,
             search: String::new(),
             search_lc: String::new(),
@@ -280,9 +290,15 @@ impl App {
                 }
                 Task::none()
             }
+            Message::SetupToggleAdvanced => {
+                if let Some(setup) = self.idle_setup() {
+                    setup.toggle_advanced();
+                }
+                Task::none()
+            }
             Message::SetupBack => {
                 if let Some(setup) = self.idle_setup() {
-                    setup.step = setup.step.prev();
+                    setup.step = setup.step.prev(setup.advanced);
                     setup.error = None;
                 }
                 Task::none()
@@ -305,8 +321,8 @@ impl App {
             Message::SetupPicked(field, path) => {
                 if let Some(setup) = &mut self.setup {
                     setup.busy = false;
-                    if path.is_some() {
-                        *setup.sources.path_mut(field) = path;
+                    if let Some(path) = path {
+                        setup.sources.select(field, path);
                         setup.error = None;
                     }
                 }
@@ -336,7 +352,7 @@ impl App {
                 if let Some(setup) = &mut self.setup {
                     setup.busy = false;
                     match result {
-                        Ok(()) => setup.step = setup.step.next(),
+                        Ok(()) => setup.step = setup.step.next(setup.advanced),
                         Err(error) => setup.error = Some(error),
                     }
                 }
@@ -349,7 +365,7 @@ impl App {
 
                 setup.busy = true;
                 setup.error = None;
-                let sources = setup.sources.clone();
+                let sources = setup.install_sources();
                 Task::perform(setup::run_install(sources, self.config.clone()), |result| {
                     Message::SetupInstalled(result.map(Box::new))
                 })
@@ -386,7 +402,6 @@ impl App {
                         state,
                         fullscreen: false,
                         mouse_capture: Arc::new(Mutex::new(player::MouseCapture::default())),
-                        capture_intent: false,
                         captured: false,
                         overlay: false,
                         toast: None,
@@ -394,25 +409,44 @@ impl App {
                 );
                 Task::none()
             }
-            Message::PlayerCaptureMouse(id, capture) => {
-                let Some(player) = self.players.get_mut(&id) else {
+            Message::PlayerCaptureMouse(id, capture) => self.apply_mouse_capture(id, capture),
+            Message::PlayerPointerMotion(id, cursor, picture) => {
+                let Some(player) = self.players.get(&id) else {
                     return Task::none();
                 };
 
-                player.capture_intent = capture;
-                self.apply_mouse_capture(id, capture)
+                let mouse_capture = player.mouse_capture.clone();
+                let state = player.state.clone();
+
+                window::scale_factor(id)
+                    .then(move |scale| {
+                        let mouse_capture = mouse_capture.clone();
+                        let state = state.clone();
+
+                        window::run(id, move |window| {
+                            match mouse_capture.lock().unwrap().take_motion(window) {
+                                Ok((dx, dy)) => state.move_ir_pointer((
+                                    dx as f32 / scale / picture.width,
+                                    dy as f32 / scale / picture.height,
+                                )),
+                                Err(_) => state.drag_ir_pointer(cursor, picture),
+                            }
+                            Message::Noop
+                        })
+                    })
+                    .discard()
             }
             Message::PlayerFocused(id, focused) => {
                 let Some(player) = self.players.get(&id) else {
                     return Task::none();
                 };
 
-                if !focused {
-                    player.state.clear_input();
+                if focused {
+                    return Task::none();
                 }
 
-                let capture = focused && player.capture_intent;
-                self.apply_mouse_capture(id, capture)
+                player.state.clear_input();
+                self.apply_mouse_capture(id, false)
             }
             Message::PlayerTick => {
                 let now = Instant::now();
@@ -527,6 +561,7 @@ impl App {
                     move |opt| Message::DolFilePicked(platform, opt),
                 )
             }
+            Message::MenuBootSystemMenu => self.launch_game(Game::system_menu()),
             Message::GameFilePicked(None) => Task::none(),
             Message::GameFilePicked(Some(path)) => {
                 let Some(format) = Format::from_path(&path) else {
@@ -575,6 +610,11 @@ impl App {
             }
             Message::MenuToggleIplHle => {
                 self.config.ipl_hle = !self.config.ipl_hle;
+                self.persist_config();
+                Task::none()
+            }
+            Message::MenuToggleStarletLle => {
+                self.config.starlet_lle = !self.config.starlet_lle;
                 self.persist_config();
                 Task::none()
             }
@@ -955,6 +995,7 @@ impl App {
                 self.config.theme,
                 self.config.ipl_hle,
                 self.config.skip_ipl,
+                self.config.starlet_lle,
                 self.config.upscale,
                 self.config.texture_packs,
                 self.config.aspect,
@@ -1143,7 +1184,7 @@ impl App {
     }
 
     fn launch_game(&self, game: Game) -> Task<Message> {
-        let state = PlayerState::new(&game, &self.config);
+        let state = PlayerState::new(&game, &self.config, self.starlet_lle.as_ref());
         let (_, open) = window::open(window::Settings {
             size: iced::Size::new(960.0, 720.0),
             ..window::Settings::default()

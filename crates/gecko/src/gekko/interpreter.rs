@@ -5,7 +5,7 @@ mod cr_ops;
 mod fp_ops;
 mod ps_ops;
 pub(crate) mod psq;
-mod rotate;
+pub(crate) mod rotate;
 mod store_load;
 mod system;
 
@@ -18,6 +18,7 @@ pub use ps_ops::ps_ops;
 pub use psq::store_load_psq;
 pub use rotate::rotate;
 pub use store_load::{eciwx, ecowx, lswi, lswx, lwarx, store_load, store_load_fp, stswi, stswx, stwcx_dot};
+pub(crate) use system::RFI_MSR_MASK;
 pub use system::{dcbz, mfsrin, mftb, msr, mtsrin, nop, sc, segment, spr, tw, twi};
 
 pub const FRC_KEEP_MASK: u64 = 0xFFFF_FFFF_F800_0000;

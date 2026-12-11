@@ -6,11 +6,10 @@ pub enum IdleClass {
     BranchToSelf,
     PollingLoop,
     PointerIterLoop { gpr: u8, stride: i32 },
+    CacheRangeLoop { gpr: u8, flush: bool },
 }
 
-pub fn classify<const SYSTEM: crate::system::SystemId>(spec: &BlockSpec, gprs: &[u32; 32]) -> IdleClass {
-    let _ = gprs;
-
+pub fn classify(spec: &BlockSpec) -> IdleClass {
     if let Some(class) = classify_branch_to_self(spec) {
         return class;
     }
@@ -34,10 +33,6 @@ fn classify_pointer_iter_loop(spec: &BlockSpec) -> Option<IdleClass> {
     let i0 = crate::gekko::instruction::Instruction(spec.instrs[0]);
     let i1 = crate::gekko::instruction::Instruction(spec.instrs[1]);
     let i2 = crate::gekko::instruction::Instruction(spec.instrs[2]);
-
-    if !self::is_cache_op_no_side_effect(i0) {
-        return None;
-    }
 
     if i1.primary_opcode() != 14 {
         return None;
@@ -69,13 +64,25 @@ fn classify_pointer_iter_loop(spec: &BlockSpec) -> Option<IdleClass> {
     let target = if i2.aa() {
         i2.bd() as u32
     } else {
-        branch_pc.wrapping_add_signed(i2.bd())
+        branch_pc.wrapping_add_signed(i2.bd() as i32)
     };
     if target != spec.start_pc {
         return None;
     }
 
-    Some(IdleClass::PointerIterLoop {
+    use crate::gekko::instruction::opcode;
+    if matches!(i0.opcode(), opcode::DCBI | opcode::DCBF | opcode::DCBST)
+        && stride == crate::mmio::CODE_LINE_BYTES as i32
+        && i0.ra() == 0
+        && i0.rb() == addi_ra
+    {
+        return Some(IdleClass::CacheRangeLoop {
+            gpr: addi_ra,
+            flush: i0.opcode() != opcode::DCBI,
+        });
+    }
+
+    self::is_cache_op_no_side_effect(i0).then_some(IdleClass::PointerIterLoop {
         gpr: addi_ra,
         stride: stride as i32,
     })
@@ -86,7 +93,7 @@ fn is_cache_op_no_side_effect(instr: crate::gekko::instruction::Instruction) -> 
         return false;
     }
 
-    matches!(instr.xo10(), 86 | 470 | 54 | 278 | 246 | 982 | 758)
+    matches!(instr.xo10(), 278 | 246 | 758)
 }
 
 fn classify_branch_to_self(spec: &BlockSpec) -> Option<IdleClass> {
@@ -99,7 +106,7 @@ fn classify_branch_to_self(spec: &BlockSpec) -> Option<IdleClass> {
         return None;
     }
 
-    let li = instr.li();
+    let li = instr.li() as i32;
     let target = if instr.aa() {
         li as u32
     } else {
@@ -155,7 +162,7 @@ fn is_idle_loop_terminator(instr: crate::gekko::instruction::Instruction, branch
     let target = if instr.aa() {
         instr.bd() as u32
     } else {
-        branch_pc.wrapping_add_signed(instr.bd())
+        branch_pc.wrapping_add_signed(instr.bd() as i32)
     };
 
     target == block_start_pc
