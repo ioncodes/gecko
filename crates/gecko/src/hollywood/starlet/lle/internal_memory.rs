@@ -8,6 +8,7 @@ const BANK_A_SIZE: usize = 0x1_0000;
 const BANK_B_SIZE: usize = 0x8000;
 const SRAM_SIZE: usize = BANK_A_SIZE + BANK_B_SIZE;
 const BOOT_ROM_SIZE: usize = 0x2000;
+const BOOT_ROM_LAST_WORD: u32 = 0xABAB_0101;
 const WINDOW_SIZE: usize = 0x2_0000;
 
 pub(super) const LOW_WINDOW_BASE: u32 = 0x0D40_0000;
@@ -105,8 +106,19 @@ pub(super) struct InternalMemory {
 }
 
 impl InternalMemory {
-    pub(super) fn new(boot_rom: Vec<u8>) -> Self {
-        assert_eq!(boot_rom.len(), BOOT_ROM_SIZE, "boot0 must be {BOOT_ROM_SIZE} bytes");
+    pub(super) fn new(mut boot_rom: Vec<u8>) -> Self {
+        if boot_rom.len() != BOOT_ROM_SIZE {
+            tracing::warn!(
+                "boot0 appears to be an incomplete dump. It is {} bytes, resizing it to {BOOT_ROM_SIZE} bytes",
+                boot_rom.len()
+            );
+
+            let fill_last_word = boot_rom.len() <= BOOT_ROM_SIZE - 4;
+            boot_rom.resize(BOOT_ROM_SIZE, 0);
+            if fill_last_word {
+                boot_rom[BOOT_ROM_SIZE - 4..].copy_from_slice(&BOOT_ROM_LAST_WORD.to_be_bytes());
+            }
+        }
 
         #[cfg(feature = "jit")]
         let sram = Memory::new(SRAM_SIZE);

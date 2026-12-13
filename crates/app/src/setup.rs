@@ -13,7 +13,6 @@ use crate::config::{
 use crate::theme::Palette;
 use crate::widgets::overlay;
 
-const BOOT0_SIZE: usize = 0x2000;
 const OTP_SIZE: usize = 0x80;
 const SEEPROM_SIZE: usize = 0x100;
 
@@ -705,7 +704,8 @@ fn console_files(sources: &Sources) -> anyhow::Result<Vec<(&'static str, Vec<u8>
         None => keys.map(|keys| keys.seeprom),
     };
 
-    let mut files = vec![(BOOT0_FILE, self::read_rom(boot0, BOOT0_SIZE)?), (OTP_FILE, otp)];
+    let boot0 = fs::read(boot0).with_context(|| format!("Cannot read {}", boot0.display()))?;
+    let mut files = vec![(BOOT0_FILE, boot0), (OTP_FILE, otp)];
     if let Some(seeprom) = seeprom {
         files.push((SEEPROM_FILE, seeprom));
     }
