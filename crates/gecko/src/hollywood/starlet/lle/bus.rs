@@ -47,7 +47,7 @@ pub(super) struct Hardware {
     sha: Sha,
     memory_controller: MemoryController,
     usb: [Usb; 2],
-    ehci: Ehci,
+    pub(super) ehci: Ehci,
     pub(super) usb_reset_pending: bool,
     pub(super) sdio: Sdio,
     pub(super) sd_card: SdCard,
@@ -274,7 +274,7 @@ impl Hardware {
         match offset {
             HW_USB_RESET if value == USB_RESET_ALL => {
                 self.usb = Default::default();
-                self.ehci = Ehci::default();
+                self.ehci.reset();
                 self.usb_reset_pending = true;
             }
             HW_RESETS => {
@@ -409,12 +409,26 @@ pub(super) struct Bus<'a, const SYSTEM: SystemId> {
 }
 
 impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
-    fn memory_access(&mut self) -> Memory<'_, SYSTEM> {
-        Memory {
+    pub(super) fn tick_ehci(&mut self) {
+        if !self.hw.ehci.attached() {
+            return;
+        }
+        let now = self.hw.scheduler.now();
+        let (mut memory, ehci) = self.memory_access();
+        ehci.tick(now, &mut memory);
+        if ehci.irq_pending() {
+            self.hw.interrupt_status.set_ehci(true);
+        }
+    }
+
+    // Split the borrow so the controller can perform DMA through the same memory view.
+    fn memory_access(&mut self) -> (Memory<'_, SYSTEM>, &mut Ehci) {
+        let memory = Memory {
             mapping: self.hw.mapping(),
             internal_memory: &mut self.hw.internal_memory,
             mmio: &mut *self.mmio,
-        }
+        };
+        (memory, &mut self.hw.ehci)
     }
 
     #[inline]
@@ -437,7 +451,8 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
     }
 
     fn write<const N: usize>(&mut self, address: u32, value: [u8; N]) {
-        if self.memory_access().store(address, &value) {
+        let (mut memory, _) = self.memory_access();
+        if memory.store(address, &value) {
             return;
         }
 
@@ -554,7 +569,12 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
                 let offset = (address - EXI_BOOT_BASE) as usize;
                 self.hw.boot_code[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
             }
-            EHCI_BASE..=EHCI_END => ehci.write(address - EHCI_BASE, value),
+            EHCI_BASE..=EHCI_END => {
+                ehci.write(address - EHCI_BASE, value);
+                if ehci.irq_pending() {
+                    interrupt_status.set_ehci(true);
+                }
+            }
             USB0_BASE..=USB0_END => usb[0].write(address - USB0_BASE, value),
             USB1_BASE..=USB1_END => usb[1].write(address - USB1_BASE, value),
             SDIO_BASE..=SDIO_END => {

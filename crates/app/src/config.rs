@@ -237,6 +237,9 @@ impl Config {
             seeprom: resolve(&self.seeprom, SEEPROM_FILE),
             nand: resolve(&self.nand_image, NAND_IMAGE_FILE)?,
             nand_read_only: false,
+            // USB images are intentionally a tinyapp-only testing option.
+            usb_drive: None,
+            usb_drive_read_only: false,
         })
     }
 

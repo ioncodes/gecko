@@ -110,6 +110,8 @@ pub(super) struct ArmInterrupts {
     pub aes: bool,
     #[bits(3)]
     pub sha: bool,
+    #[bits(4)]
+    pub ehci: bool,
     #[bits(7)]
     pub sd_card: bool,
     #[bits(8)]
