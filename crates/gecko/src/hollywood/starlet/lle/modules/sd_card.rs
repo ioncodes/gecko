@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::hollywood::starlet::lle::bus::Memory;
+use crate::sdcard::{SDHC_SIZE_UNIT, SECTOR_SIZE};
 use crate::system::SystemId;
 
 const DMA_ADDRESS: u32 = 0x00;
@@ -21,6 +22,7 @@ const SLOT_STATUS_VERSION: u32 = 0xFC;
 const CMD_GO_IDLE: u8 = 0;
 const CMD_ALL_SEND_CID: u8 = 2;
 const CMD_SEND_RELATIVE_ADDRESS: u8 = 3;
+const CMD_SWITCH_FUNCTION: u8 = 6;
 const CMD_SELECT_CARD: u8 = 7;
 const CMD_SEND_IF_COND: u8 = 8;
 const CMD_SEND_CSD: u8 = 9;
@@ -35,15 +37,16 @@ const ACMD_SEND_OP_COND: u8 = 41;
 const CMD_APP_COMMAND: u8 = 55;
 
 const CLOCK_MHZ: u8 = 48;
-const SECTOR_SIZE: usize = 512;
 const RELATIVE_ADDRESS: u16 = 1;
 const BUS_WIDTH_4_BIT: u32 = 2;
-
-const CAPACITY_UNIT: usize = 256 * 1024;
+const CHECK_DEFAULT_SPEED: u32 = 0x00FF_FFF0;
+const FUNCTION_STATUS_SIZE: u16 = 64;
 
 const BLOCK_LENGTH_SHIFT: u8 = 9;
 const CSD_SIZE_MULTIPLIER: u8 = 7;
 const CSD_ACCESS_TIME: u8 = 0x26;
+const CSD_HIGH_CAPACITY_ACCESS_TIME: u8 = 0x0E;
+const CSD_HIGH_CAPACITY_STRUCTURE: u8 = 1;
 const CSD_TRANSFER_SPEED: u8 = 0x32;
 const CSD_COMMAND_CLASSES: u16 = 0x5B5;
 const CSD_CRC_BITS: u32 = 8;
@@ -94,6 +97,8 @@ struct OperatingConditions {
     pub voltage_3v2_3v3: bool,
     #[bits(21)]
     pub voltage_3v3_3v4: bool,
+    #[bits(30)]
+    pub high_capacity: bool,
     #[bits(31)]
     pub ready: bool,
 }
@@ -101,6 +106,8 @@ struct OperatingConditions {
 #[chapa::bitfield(u128, order = lsb0)]
 #[derive(Copy, Clone)]
 struct CardSpecificData {
+    #[bits(126..=127)]
+    pub structure: u8,
     #[bits(112..=119)]
     pub access_time: u8,
     #[bits(96..=103)]
@@ -109,10 +116,12 @@ struct CardSpecificData {
     pub command_classes: u16,
     #[bits(80..=83)]
     pub read_block_length: u8,
-    #[bits(62..=73)]
+    #[bits(62..=73, overlay = "v1")]
     pub size: u16,
-    #[bits(47..=49)]
+    #[bits(47..=49, overlay = "v1")]
     pub size_multiplier: u8,
+    #[bits(48..=69, overlay = "v2")]
+    pub high_capacity_size: u32,
     #[bits(46)]
     pub erase_block: bool,
     #[bits(22..=25)]
@@ -305,6 +314,7 @@ impl SdCard {
             "SD card command"
         );
         let app_command = std::mem::take(&mut self.app_command);
+        let blocks = BlockSizeCount::from_raw(self.registers.block_size_count);
         let card_status = self.card_status();
         let mut status = InterruptStatus::zeroed().with_command_complete(true);
 
@@ -316,6 +326,22 @@ impl SdCard {
             CMD_SEND_RELATIVE_ADDRESS => {
                 self.response[0] = card_status.with_relative_address(RELATIVE_ADDRESS).raw();
             }
+            CMD_SWITCH_FUNCTION
+                if !app_command
+                    && argument == CHECK_DEFAULT_SPEED
+                    && command.dma()
+                    && command.read()
+                    && blocks.count() == 1
+                    && blocks.size() == FUNCTION_STATUS_SIZE =>
+            {
+                // Function group 1 supports only the default bus speed.
+                let mut functions = [0; FUNCTION_STATUS_SIZE as usize];
+                functions[13] = 1;
+                memory.write(self.registers.dma_address, &functions);
+
+                status.set_transfer_complete(true);
+                self.response[0] = card_status.raw();
+            }
             CMD_SELECT_CARD => {
                 self.selected = argument == CardStatus::zeroed().with_relative_address(RELATIVE_ADDRESS).raw();
                 self.response[0] = self.card_status().raw();
@@ -326,29 +352,23 @@ impl SdCard {
                 assert_eq!(argument, SECTOR_SIZE as u32, "SD card block length");
                 self.response[0] = card_status.raw();
             }
-            CMD_READ_SINGLE_BLOCK | CMD_READ_MULTIPLE_BLOCK => {
-                assert!(command.dma() && command.read(), "SD card read requires DMA");
-
-                let blocks = BlockSizeCount::from_raw(self.registers.block_size_count);
+            CMD_READ_SINGLE_BLOCK | CMD_READ_MULTIPLE_BLOCK | CMD_WRITE_SINGLE_BLOCK | CMD_WRITE_MULTIPLE_BLOCK => {
+                let read = matches!(command.index(), CMD_READ_SINGLE_BLOCK | CMD_READ_MULTIPLE_BLOCK);
+                assert!(command.dma() && command.read() == read, "invalid SD card DMA mode");
                 assert_eq!(blocks.size() as usize, SECTOR_SIZE, "SD card DMA block size");
 
-                let start = argument as usize;
-                let length = blocks.count() as usize * SECTOR_SIZE;
-                memory.write(self.registers.dma_address, &card.image()[start..start + length]);
+                let offset = if card.is_sdhc() {
+                    argument as u64 * SECTOR_SIZE as u64
+                } else {
+                    argument as u64
+                };
+                let len = blocks.count() as usize * SECTOR_SIZE;
 
-                status.set_transfer_complete(true);
-                self.response[0] = card_status.raw();
-            }
-            CMD_WRITE_SINGLE_BLOCK | CMD_WRITE_MULTIPLE_BLOCK => {
-                assert!(command.dma() && !command.read(), "SD card write requires DMA");
-
-                let blocks = BlockSizeCount::from_raw(self.registers.block_size_count);
-                assert_eq!(blocks.size() as usize, SECTOR_SIZE, "SD card DMA block size");
-
-                let start = argument as usize;
-                let length = blocks.count() as usize * SECTOR_SIZE;
-                let data = memory.read(self.registers.dma_address, length);
-                card.image_mut()[start..start + length].copy_from_slice(&data);
+                if read {
+                    memory.write(self.registers.dma_address, &card.read_blocks(offset, len));
+                } else {
+                    card.write_blocks(offset, &memory.read(self.registers.dma_address, len));
+                }
 
                 status.set_transfer_complete(true);
                 self.response[0] = card_status.raw();
@@ -357,8 +377,11 @@ impl SdCard {
                 self.response[0] = card_status.raw();
             }
             ACMD_SEND_OP_COND if app_command => {
+                let high_capacity = card.is_sdhc() && OperatingConditions::from_raw(argument).high_capacity();
+
                 self.response[0] = OperatingConditions::zeroed()
-                    .with_ready(true)
+                    .with_ready(!card.is_sdhc() || high_capacity)
+                    .with_high_capacity(high_capacity)
                     .with_voltage_3v2_3v3(true)
                     .with_voltage_3v3_3v4(true)
                     .raw();
@@ -381,18 +404,24 @@ impl SdCard {
     }
 
     fn card_specific_data(&self, card: &crate::sdcard::SdCard) -> [u32; 4] {
-        let size = card.image().len() / CAPACITY_UNIT - 1;
         let csd = CardSpecificData::zeroed()
-            .with_access_time(CSD_ACCESS_TIME)
             .with_transfer_speed(CSD_TRANSFER_SPEED)
             .with_command_classes(CSD_COMMAND_CLASSES)
             .with_read_block_length(BLOCK_LENGTH_SHIFT)
             .with_write_block_length(BLOCK_LENGTH_SHIFT)
-            .with_size(size as u16)
-            .with_size_multiplier(CSD_SIZE_MULTIPLIER)
-            .with_erase_block(true)
-            .raw()
-            >> CSD_CRC_BITS;
+            .with_erase_block(true);
+
+        let csd = if card.is_sdhc() {
+            csd.with_structure(CSD_HIGH_CAPACITY_STRUCTURE)
+                .with_access_time(CSD_HIGH_CAPACITY_ACCESS_TIME)
+                .with_high_capacity_size(card.sectors() / SDHC_SIZE_UNIT - 1)
+        } else {
+            csd.with_access_time(CSD_ACCESS_TIME)
+                .with_size((card.sectors() / (4 << CSD_SIZE_MULTIPLIER) - 1) as u16)
+                .with_size_multiplier(CSD_SIZE_MULTIPLIER)
+        };
+
+        let csd = csd.raw() >> CSD_CRC_BITS;
 
         std::array::from_fn(|word| (csd >> (word as u32 * u32::BITS)) as u32)
     }

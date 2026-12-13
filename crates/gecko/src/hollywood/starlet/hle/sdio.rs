@@ -34,7 +34,7 @@ impl IosDevice for SdCard {
                     .with_sd_card_not_inserted(!inserted)
                     .with_sd_card_write_unprotected(false)
                     .with_sd_card_initialized(false)
-                    .with_sd_card_is_sdhc(false);
+                    .with_sd_card_is_sdhc(ctx.sd_card.is_sdhc());
                 ctx.mmio.phys_write_u32(out_ptr, status.raw());
                 0
             }

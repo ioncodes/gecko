@@ -144,7 +144,9 @@ tinyapp --starlet-lle --wii --dol homebrew.dol --boot0 boot0.bin --otp otp.bin -
 
 `--system-menu` selects LLE automatically and is available in `tinyapp`. Add `--dvd YourGame.rvz` to start with a disc inserted. The direct disc and DOL examples also work with `debugger`.
 
-`--sd-card <folder>` imports a folder into an in-memory FAT32 SD card. SD files are written back when the frontend closes.
+`--sdcard <folder>` mounts a folder as a 1 GiB FAT32 SD card. Add `--sdhc` for the maximum SDHC capacity of 32 GiB.
+
+Gecko reads files from the folder on demand. It stores guest writes in a temporary file and saves changed files to the folder when the frontend closes. Leave the folder unchanged while Gecko is running!
 
 #### Are we fully LLE yet?
 

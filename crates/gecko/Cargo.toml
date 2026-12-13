@@ -67,6 +67,7 @@ fatfs = { git = "https://github.com/rafalh/rust-fatfs", rev = "38b3a7950bf0e765e
 chrono = { version = "0.4.44", features = ["serde"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
+tempfile = "3.27.0"
 pcap-file = { version = "2.0.0", optional = true }
 ieee80211 = { version = "0.5.9", default-features = false }
 smoltcp = { version = "0.13.1", default-features = false, features = ["std", "medium-ethernet", "medium-ip", "proto-ipv4", "proto-dhcpv4", "proto-dns", "socket-udp", "socket-tcp"] }
@@ -83,13 +84,11 @@ memfs = { path = "../memfs" }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
-    "Win32_System_Threading",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Kernel",
     "Win32_System_Memory",
     "Win32_System_LibraryLoader",
     "Win32_System_SystemServices",
-    "Win32_Security",
 ], optional = true }
 
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]

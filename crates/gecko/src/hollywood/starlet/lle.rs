@@ -1,5 +1,4 @@
 mod aes;
-mod bootmii;
 mod bus;
 mod internal_memory;
 mod memory_controller;
@@ -128,7 +127,6 @@ pub struct StarletLle {
     pub(super) bluetooth: modules::Bluetooth,
     hw: Hardware,
     pending_cycles: u64,
-    bootmii: Option<bootmii::BootMii>,
     counter_bias: u32,
     #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
     jit: Option<(internal_memory::Mapping, super::arm::jit::StarletJit)>,
@@ -152,17 +150,10 @@ impl StarletLle {
             bluetooth: modules::Bluetooth::new(wiimote_address, sensor_bar),
             hw,
             pending_cycles: 0,
-            bootmii: None,
             counter_bias: super::hle::sysconf::counter_bias(&sysconf).unwrap_or(0),
             #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
             jit: None,
         }
-    }
-
-    pub(crate) fn with_bootmii(files: &ConsoleFiles, armboot: Vec<u8>) -> Self {
-        let mut lle = Self::new(files);
-        lle.bootmii = Some(bootmii::BootMii::new(armboot));
-        lle
     }
 
     pub(crate) fn initialize(&mut self) {
@@ -237,16 +228,10 @@ impl StarletLle {
         while remaining != 0 {
             self.cpu.update_irq(bus.hw.irq_pending());
 
-            self.bootmii.take_if(|bootmii| bootmii.entering_boot2(&self.cpu, &bus));
-
-            if let Some(bootmii) = &mut self.bootmii {
-                bootmii.dispatch(&mut self.cpu, &mut bus);
-            } else {
-                let skipped = skip::firmware_loop(&mut self.cpu, &mut bus, remaining);
-                if skipped != 0 {
-                    remaining -= skipped;
-                    continue;
-                }
+            let skipped = skip::firmware_loop(&mut self.cpu, &mut bus, remaining);
+            if skipped != 0 {
+                remaining -= skipped;
+                continue;
             }
 
             if let [Some((address, word)), _] = self.cpu.pipeline.pending() {
@@ -260,18 +245,16 @@ impl StarletLle {
                 );
             }
 
-            if self.bootmii.is_none() {
-                self.bluetooth.dispatch(&mut self.cpu, bus.mmio);
+            self.bluetooth.dispatch(&mut self.cpu, bus.mmio);
 
-                if let Some(entry) = bus.hw.disc_interface.entry(&self.cpu) {
-                    let request = self.cpu.translate(&mut bus, self.cpu.registers[0]);
-                    bus.hw
-                        .disc_interface
-                        .dispatch(&mut self.cpu, bus.mmio, di, entry, request);
-                }
-
-                bus.hw.sdio.dispatch(&mut self.cpu);
+            if let Some(entry) = bus.hw.disc_interface.entry(&self.cpu) {
+                let request = self.cpu.translate(&mut bus, self.cpu.registers[0]);
+                bus.hw
+                    .disc_interface
+                    .dispatch(&mut self.cpu, bus.mmio, di, entry, request);
             }
+
+            bus.hw.sdio.dispatch(&mut self.cpu);
 
             #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
             let executed = {

@@ -62,18 +62,13 @@ pub enum UserEvent {
     after_help = "Repository: https://github.com/ioncodes/gecko"
 )]
 struct Args {
-    /// Boot BootMii's armboot.bin with an SD card folder.
-    #[arg(
-        long,
-        requires = "sd_card",
-        requires = "console_files",
-        conflicts_with_all = ["system_menu", "dol", "ipl", "dvd"]
-    )]
-    bootmii: Option<String>,
-
-    /// Folder to import into an in-memory FAT SD card.
+    /// Folder to mount as a FAT32 SD card.
     #[arg(long, value_name = "FOLDER")]
-    sd_card: Option<std::path::PathBuf>,
+    sdcard: Option<std::path::PathBuf>,
+
+    /// Use the maximum SDHC capacity (32 GiB).
+    #[arg(long, requires = "sdcard")]
+    sdhc: bool,
 
     /// Boot the Wii System Menu from NAND using Starlet LLE. Allows --dvd.
     #[arg(long, requires = "console_files", conflicts_with_all = ["dol", "ipl"])]
@@ -246,20 +241,14 @@ fn main() {
     //   --dvd <path>    : autodetect Wii vs GC, HLE boot via apploader
     //   --system-menu [+ --dvd] or no boot input: Wii System Menu from NAND
     let sd_card = args
-        .sd_card
+        .sdcard
         .as_ref()
         .map_or_else(gecko::sdcard::SdCard::default, |path| {
-            gecko::sdcard::SdCard::from_folder(path)
+            gecko::sdcard::SdCard::from_folder(path, args.sdhc)
                 .unwrap_or_else(|err| panic!("failed to create SD card from {}: {err}", path.display()))
         });
 
-    if let Some(armboot) = &args.bootmii {
-        let armboot = std::fs::read(armboot).expect("failed to read BootMii ARM image");
-
-        let mut emulator = Wii::boot_bootmii(args.required_console(), armboot, sd_card);
-        configure(&mut emulator, &args);
-        run(emulator, present_mode, &args, Some("BootMii".to_string()));
-    } else if args.system_menu || (args.dol.is_none() && args.ipl.is_none() && args.dvd.is_none()) {
+    if args.system_menu || (args.dol.is_none() && args.ipl.is_none() && args.dvd.is_none()) {
         let mut emulator = Wii::boot_system_menu(args.required_console(), sd_card);
         if let Some(ref dvd_path) = args.dvd {
             emulator.insert_dvd(load_dvd(dvd_path));

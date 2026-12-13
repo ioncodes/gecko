@@ -44,14 +44,6 @@ const IOS_BOOT_SLICE_CYCLES: u64 = 4096;
 const IOS_BOOT_TIMEOUT_CYCLES: u64 = crate::scheduler::cpu_clock(WII) * 10;
 
 impl Wii {
-    pub fn boot_bootmii(files: &ConsoleFiles, armboot: Vec<u8>, sd_card: SdCard) -> Self {
-        let lle = StarletLle::with_bootmii(files, armboot);
-        let mut emu = Self::with_starlet(IPL_RESET_VECTOR, Some(lle), sd_card);
-        Self::release_broadway(&mut emu, "BootMii did not release Broadway");
-
-        emu
-    }
-
     pub fn boot_system_menu(files: &ConsoleFiles, sd_card: SdCard) -> Self {
         let mut emu = Self::with_starlet(IPL_RESET_VECTOR, Some(StarletLle::new(files)), sd_card);
         Self::release_broadway(&mut emu, "IOS did not release Broadway for NAND boot");
