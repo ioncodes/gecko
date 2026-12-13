@@ -42,7 +42,7 @@ wiimmfi = []
 aes = "0.8.4"
 cbc = "0.1.2"
 chapa = "0.11.0"
-chipi-macros = "1.1.0"
+chipi-macros = "1.3.0"
 dff = { path = "../dff" }
 tracing = "0.1.44"
 image = { path = "../image", default-features = false }
