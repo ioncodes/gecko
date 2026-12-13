@@ -166,7 +166,7 @@ impl StarletLle {
     pub(crate) fn initialize_exi(&self, exi: &mut ExternalInterface) {
         use crate::flipper::exi::macronix::ExiMacronix;
 
-        let mut rtc = ExiMacronix::new(Vec::new());
+        let mut rtc = ExiMacronix::new(crate::ipl::hle_rom());
         rtc.set_counter_bias(self.counter_bias);
         exi.attach_device(ExiMacronix::CHANNEL, ExiMacronix::DEVICE, Box::new(rtc));
     }
