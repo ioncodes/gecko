@@ -406,7 +406,7 @@ pub(crate) fn yuyv_to_rgb(word: u32) -> [u32; 2] {
 /// Convert a pair of adjacent RGB8 pixels into one big-endian YUYV 4:2:2
 /// macropixel `[Y0, Cb, Y1, Cr]` using BT.601 studio-swing coefficients.
 #[inline]
-pub fn rgb_pair_to_yuyv(p0: [u8; 3], p1: [u8; 3]) -> [u8; 4] {
+pub(crate) fn rgb_pair_to_yuyv(p0: [u8; 3], p1: [u8; 3]) -> [u8; 4] {
     let [r0, g0, b0] = [p0[0] as i32, p0[1] as i32, p0[2] as i32];
     let [r1, g1, b1] = [p1[0] as i32, p1[1] as i32, p1[2] as i32];
 
@@ -424,7 +424,8 @@ pub fn rgb_pair_to_yuyv(p0: [u8; 3], p1: [u8; 3]) -> [u8; 4] {
 }
 
 /// Encode a linear RGBA8 image into packed big-endian YUYV 4:2:2 rows for XFB
-/// writeback. Each row emits `(width / 2) * 4` bytes.
+/// writeback. Because 4:2:2 packs two pixels per 4-byte macropixel, each row
+/// emits `(width / 2) * 4` bytes and an odd `width` drops the trailing pixel.
 pub fn encode_rgba_to_yuyv(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
     let pairs = width / 2;
     let row_bytes = pairs * 4;

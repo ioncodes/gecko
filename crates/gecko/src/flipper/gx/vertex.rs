@@ -143,6 +143,7 @@ impl GraphicsProcessor {
 
             if self.dirty_texture_overlaps_efb_writeback(mmio, renderer) {
                 renderer.flush_efb_copies(&mut mmio.ram_view_mut());
+                self.refresh_flushed_xfb_hashes(mmio);
                 mmio.clear_deferred_efb_writebacks();
             }
 
