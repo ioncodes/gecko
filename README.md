@@ -140,6 +140,9 @@ tinyapp --starlet-lle --dvd YourGame.rvz --boot0 boot0.bin --otp otp.bin --seepr
 
 # Launch a Wii homebrew DOL with Starlet LLE
 tinyapp --starlet-lle --wii --dol homebrew.dol --boot0 boot0.bin --otp otp.bin --seeprom seeprom.bin --nand nand.bin --nand-read-only
+
+# The same, with a disc in the drive for the DOL to read (a disc loader, for example)
+tinyapp --starlet-lle --wii --dol loader.dol --dvd YourGame.rvz --boot0 boot0.bin --otp otp.bin --seeprom seeprom.bin --nand nand.bin --nand-read-only
 ```
 
 `--system-menu` selects LLE automatically and is available in `tinyapp`. Add `--dvd YourGame.rvz` to start with a disc inserted. The direct disc and DOL examples also work with `debugger`.

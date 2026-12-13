@@ -100,8 +100,10 @@ struct Args {
     #[arg(long)]
     skip_ipl: bool,
 
-    /// Path to a disc image (.iso or .rvz). System (GameCube vs Wii) is
-    /// autodetected from the disc magic; Wii discs require .rvz format.
+    /// Path to a disc image (.iso or .rvz). On its own, the system (GameCube
+    /// vs Wii) is autodetected from the disc magic; Wii discs require .rvz
+    /// format. With --dol the disc is only inserted in the drive: the DOL
+    /// boots, --wii selects the console, and the disc must match it.
     #[arg(long)]
     dvd: Option<String>,
 
@@ -236,7 +238,7 @@ fn main() {
     }
 
     // Boot dispatch:
-    //   --dol           : GameCube homebrew (with_image), or Wii if --wii
+    //   --dol [+ --dvd] : GameCube homebrew (with_image), or Wii if --wii
     //   --ipl [+ --dvd] : GameCube real IPL boot (with_ipl)
     //   --dvd <path>    : autodetect Wii vs GC, HLE boot via apploader
     //   --system-menu [+ --dvd] or no boot input: Wii System Menu from NAND
@@ -259,12 +261,20 @@ fn main() {
         let data = std::fs::read(dol).expect("failed to read DOL");
         let game_id = gecko::jit::cache::dol_cache_id(&data);
         let dol = Dol::parse(data);
+        // Homebrew such as a disc loader reads the disc in the drive itself.
+        let dvd = args.dvd_for_dol();
         if args.wii {
             let mut emulator = Wii::with_image_and_starlet_lle(&dol, args.starlet_lle_console(), sd_card);
+            if let Some(dvd) = dvd {
+                emulator.insert_dvd(dvd);
+            }
             configure(&mut emulator, &args);
             run(emulator, present_mode, &args, Some(game_id));
         } else {
             let mut emulator = GameCube::with_image(&dol);
+            if let Some(dvd) = dvd {
+                emulator.insert_dvd(dvd);
+            }
             configure(&mut emulator, &args);
             run(emulator, present_mode, &args, Some(game_id));
         }
@@ -322,6 +332,22 @@ impl Args {
 
     fn starlet_lle_console(&self) -> Option<&ConsoleFiles> {
         self.console.as_ref().filter(|_| self.starlet_lle)
+    }
+
+    /// Load --dvd for a --dol boot. The console comes from --wii there, so a
+    /// disc for the other console is refused here instead of failing later
+    /// inside the emulated drive.
+    fn dvd_for_dol(&self) -> Option<Box<dyn image::Dvd>> {
+        let dvd = load_dvd(self.dvd.as_deref()?);
+        if dvd.header().is_wii() != self.wii {
+            let message = if self.wii {
+                "--dvd is a GameCube disc, but --wii boots the DOL on a Wii"
+            } else {
+                "--dvd is a Wii disc; add --wii to boot the DOL on a Wii"
+            };
+            Self::command().error(ErrorKind::ArgumentConflict, message).exit()
+        }
+        Some(dvd)
     }
 }
 
