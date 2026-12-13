@@ -403,6 +403,49 @@ pub(crate) fn yuyv_to_rgb(word: u32) -> [u32; 2] {
     [to_rgb(y0), to_rgb(y1)]
 }
 
+/// Convert a pair of adjacent RGB8 pixels into one big-endian YUYV 4:2:2
+/// macropixel `[Y0, Cb, Y1, Cr]` using BT.601 studio-swing coefficients.
+#[inline]
+pub fn rgb_pair_to_yuyv(p0: [u8; 3], p1: [u8; 3]) -> [u8; 4] {
+    let [r0, g0, b0] = [p0[0] as i32, p0[1] as i32, p0[2] as i32];
+    let [r1, g1, b1] = [p1[0] as i32, p1[1] as i32, p1[2] as i32];
+
+    let y0 = (((66 * r0 + 129 * g0 + 25 * b0 + 128) >> 8) + 16).clamp(0, 255) as u8;
+    let y1 = (((66 * r1 + 129 * g1 + 25 * b1 + 128) >> 8) + 16).clamp(0, 255) as u8;
+
+    // Average the two pixels' chroma components before scaling by 256 (>> 9 = / 512).
+    let r_sum = r0 + r1;
+    let g_sum = g0 + g1;
+    let b_sum = b0 + b1;
+    let cb = (((-38 * r_sum - 74 * g_sum + 112 * b_sum + 256) >> 9) + 128).clamp(0, 255) as u8;
+    let cr = (((112 * r_sum - 94 * g_sum - 18 * b_sum + 256) >> 9) + 128).clamp(0, 255) as u8;
+
+    [y0, cb, y1, cr]
+}
+
+/// Encode a linear RGBA8 image into packed big-endian YUYV 4:2:2 rows for XFB
+/// writeback. Each row emits `(width / 2) * 4` bytes.
+pub fn encode_rgba_to_yuyv(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let pairs = width / 2;
+    let row_bytes = pairs * 4;
+    let mut out = vec![0u8; row_bytes * height];
+
+    if pairs == 0 || height == 0 || rgba.len() < width * height * 4 {
+        return out;
+    }
+
+    for y in 0..height {
+        let src_row = &rgba[y * width * 4..][..pairs * 8];
+        let dst_row = &mut out[y * row_bytes..][..row_bytes];
+        for (pair, dst) in src_row.chunks_exact(8).zip(dst_row.chunks_exact_mut(4)) {
+            let yuyv = rgb_pair_to_yuyv([pair[0], pair[1], pair[2]], [pair[4], pair[5], pair[6]]);
+            dst.copy_from_slice(&yuyv);
+        }
+    }
+
+    out
+}
+
 impl<const SYSTEM: SystemId> System<SYSTEM> {
     #[rustfmt::skip]
     pub fn render_xfb(&self) -> Vec<u32> {
@@ -419,5 +462,87 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             pixels[i * 2 + 1] = p1;
         }
         pixels
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unpack_rgb(pixel: u32) -> [u8; 3] {
+        [
+            ((pixel >> 16) & 0xFF) as u8,
+            ((pixel >> 8) & 0xFF) as u8,
+            (pixel & 0xFF) as u8,
+        ]
+    }
+
+    #[test]
+    fn rgb_pair_to_yuyv_known_colors_and_roundtrip() {
+        // Black and white are exact in studio-swing BT.601.
+        assert_eq!(rgb_pair_to_yuyv([0, 0, 0], [0, 0, 0]), [16, 128, 16, 128]);
+        assert_eq!(rgb_pair_to_yuyv([255, 255, 255], [255, 255, 255]), [235, 128, 235, 128]);
+
+        // Solid colors should round-trip through yuyv_to_rgb within 2 LSBs.
+        let samples = [
+            [0, 0, 0],
+            [255, 255, 255],
+            [255, 0, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+            [255, 255, 0],
+            [0, 255, 255],
+            [255, 0, 255],
+            [128, 64, 192],
+        ];
+        for rgb in samples {
+            let bytes = rgb_pair_to_yuyv(rgb, rgb);
+            let [p0, p1] = yuyv_to_rgb(u32::from_be_bytes(bytes));
+            assert_eq!(p0, p1);
+            let decoded = unpack_rgb(p0);
+            for c in 0..3 {
+                assert!(
+                    rgb[c].abs_diff(decoded[c]) <= 2,
+                    "color {rgb:?} channel {c}: decoded {decoded:?} from {bytes:?}"
+                );
+            }
+        }
+
+        // Distinct luma values in a single macropixel preserve Y0/Y1 order.
+        let bw = rgb_pair_to_yuyv([0, 0, 0], [255, 255, 255]);
+        assert_eq!(bw, [16, 128, 235, 128]);
+        let [p0, p1] = yuyv_to_rgb(u32::from_be_bytes(bw));
+        assert_eq!(unpack_rgb(p0), [0, 0, 0]);
+        assert!(unpack_rgb(p1).iter().all(|&c| c >= 254));
+    }
+
+    #[test]
+    fn encode_rgba_to_yuyv_multi_row_and_odd_width() {
+        // 4x2 image: row 0 = [black, white, red, red], row 1 = [green, green, blue, blue].
+        let rgba: Vec<u8> = [
+            [0, 0, 0, 255],
+            [255, 255, 255, 255],
+            [255, 0, 0, 255],
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [0, 0, 255, 255],
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+
+        let encoded = encode_rgba_to_yuyv(&rgba, 4, 2);
+        assert_eq!(encoded.len(), 16);
+        assert_eq!(&encoded[0..4], &rgb_pair_to_yuyv([0, 0, 0], [255, 255, 255]));
+        assert_eq!(&encoded[4..8], &rgb_pair_to_yuyv([255, 0, 0], [255, 0, 0]));
+        assert_eq!(&encoded[8..12], &rgb_pair_to_yuyv([0, 255, 0], [0, 255, 0]));
+        assert_eq!(&encoded[12..16], &rgb_pair_to_yuyv([0, 0, 255], [0, 0, 255]));
+
+        // Odd width (3x1) emits one complete pair (4 bytes) and ignores the trailing pixel.
+        let odd_rgba = [0, 0, 0, 255, 255, 255, 255, 255, 128, 128, 128, 255];
+        let odd_encoded = encode_rgba_to_yuyv(&odd_rgba, 3, 1);
+        assert_eq!(odd_encoded, rgb_pair_to_yuyv([0, 0, 0], [255, 255, 255]));
     }
 }
