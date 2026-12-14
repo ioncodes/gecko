@@ -1,4 +1,4 @@
-use crate::dvd::{DRIVE_INFO, DvdInterface};
+use crate::dvd::{DRIVE_INFO, DvdInterface, drive_error_response};
 use crate::hollywood::starlet::hle::{DeviceContext, IPC_EINVAL, IosDevice};
 use crate::mmio::Mmio;
 use crate::system::{SystemId, WII};
@@ -361,7 +361,9 @@ impl DiskInterface {
         out_ptr: u32,
         _out_len: u32,
     ) -> i32 {
-        ctx.mmio.phys_write_u32(out_ptr, self.last_error);
+        let response = drive_error_response(ctx.di.cover.cover_status(), ctx.di.dvd.is_some(), self.last_error);
+        ctx.mmio.phys_write_u32(out_ptr, response);
+        self.last_error = DI_ERROR_OK;
         DI_RET_OK
     }
 
