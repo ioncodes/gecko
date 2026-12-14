@@ -132,7 +132,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "arm64"
 version = "0.1.0"
-source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
+source = "git+https://github.com/ioncodes/jitastic?rev=2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e#2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e"
 dependencies = [
  "dynasmrt",
  "jit-backend",
@@ -447,9 +447,9 @@ dependencies = [
 
 [[package]]
 name = "chipi-backend-rust"
-version = "1.1.0"
+version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20afa9f5c947485c877dfad90d6100ce02b3210ba8740d68b8360f7a457cde23"
+checksum = "7269949f314b6d5ad85a9cc107fdec44e2ed84fd113e4e82d901d9fe5fd57413"
 dependencies = [
  "chipi-core",
  "chipi-syntax",
@@ -457,18 +457,18 @@ dependencies = [
 
 [[package]]
 name = "chipi-core"
-version = "1.1.0"
+version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f532de9fd10cb322c4b46a788f5302f7d015ec682ef9ca7e1d6f9ddd51d6f5e"
+checksum = "21fff6e6e51d44b9427d328b378594354c7e797b92318b47b207fb5f491ee349"
 dependencies = [
  "chipi-syntax",
 ]
 
 [[package]]
 name = "chipi-macros"
-version = "1.1.0"
+version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b14f61e1866bd4b10c4a6447fea221683a6cfc439b67c94e9f5ecc462e3a1169"
+checksum = "debdb819a8f2e13aeb005596627ac91c18b4062cb527731d9adf886aac7ad0df"
 dependencies = [
  "chipi-backend-rust",
  "chipi-core",
@@ -476,9 +476,9 @@ dependencies = [
 
 [[package]]
 name = "chipi-syntax"
-version = "1.1.0"
+version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "318050203cce732fe4f0b5cf2124956e48ad6982ccba7d9486572d4d757bb342"
+checksum = "d7b19f8c0de234fe403fb57f2b83cfa405fe0a0b3c710aaf0a509ab2641d8b03"
 
 [[package]]
 name = "chrono"
@@ -1090,6 +1090,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
 name = "fatfs"
 version = "0.4.0"
 source = "git+https://github.com/rafalh/rust-fatfs?rev=38b3a7950bf0e765e34286d1dfe76c519ee347e2#38b3a7950bf0e765e34286d1dfe76c519ee347e2"
@@ -1265,6 +1271,7 @@ dependencies = [
  "sha1",
  "smallvec",
  "smoltcp",
+ "tempfile",
  "tracing",
  "twox-hash",
  "wasm",
@@ -1684,7 +1691,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "jit-backend"
 version = "0.1.0"
-source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
+source = "git+https://github.com/ioncodes/jitastic?rev=2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e#2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e"
 dependencies = [
  "jit-gir",
  "jit-mir",
@@ -1694,7 +1701,7 @@ dependencies = [
 [[package]]
 name = "jit-gir"
 version = "0.1.0"
-source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
+source = "git+https://github.com/ioncodes/jitastic?rev=2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e#2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e"
 dependencies = [
  "rustc-hash 2.1.2",
 ]
@@ -1702,12 +1709,12 @@ dependencies = [
 [[package]]
 name = "jit-mir"
 version = "0.1.0"
-source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
+source = "git+https://github.com/ioncodes/jitastic?rev=2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e#2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e"
 
 [[package]]
 name = "jit-rt"
 version = "0.1.0"
-source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
+source = "git+https://github.com/ioncodes/jitastic?rev=2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e#2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -1716,7 +1723,7 @@ dependencies = [
 [[package]]
 name = "jitastic"
 version = "0.1.0"
-source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
+source = "git+https://github.com/ioncodes/jitastic?rev=2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e#2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e"
 dependencies = [
  "arm64",
  "jit-gir",
@@ -3421,6 +3428,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
+name = "tempfile"
+version = "3.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+dependencies = [
+ "fastrand",
+ "getrandom",
+ "once_cell",
+ "rustix 1.1.4",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "term"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3738,7 +3758,7 @@ dependencies = [
 [[package]]
 name = "wasm"
 version = "0.1.0"
-source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
+source = "git+https://github.com/ioncodes/jitastic?rev=2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e#2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e"
 dependencies = [
  "jit-gir",
  "jit-rt",
@@ -4563,7 +4583,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 [[package]]
 name = "x64"
 version = "0.1.0"
-source = "git+https://github.com/ioncodes/jitastic?rev=54aeba4f750c99132d5864c9c87af541b93f410a#54aeba4f750c99132d5864c9c87af541b93f410a"
+source = "git+https://github.com/ioncodes/jitastic?rev=2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e#2eccec8f44bbd389ae8d3a1d978ece1eee4a1d5e"
 dependencies = [
  "iced-x86",
  "jit-backend",
