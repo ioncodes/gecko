@@ -390,6 +390,7 @@ fn index_folder(
             file.set_created(created.into());
             file.set_modified(modified.into());
             file.set_accessed(accessed.date().into());
+            file.set_attributes(fatfs::FileAttributes::ARCHIVE);
 
             if metadata.len() != 0 {
                 let start =

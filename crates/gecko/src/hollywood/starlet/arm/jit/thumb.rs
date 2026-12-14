@@ -1,6 +1,6 @@
 use jit_gir::{FunctionBuilder, Opcode, Type, Value};
 
-use super::arm::{ArmCondition, load, store};
+use super::arm::ArmCondition;
 use super::shift::ShiftKind;
 use super::{CodeLocation, Instruction, LR, PC, SP, StarletFrontend};
 use crate::hollywood::starlet::arm::decoder::{base_written_back, thumb};
@@ -271,9 +271,9 @@ impl StarletFrontend {
 
         if matches!(instruction.mnemonic(), M::Str | M::Strb | M::Strh) {
             let value = builder.get_state(self.registers[rd]);
-            store(builder, address, size, value);
+            self.store(builder, address, size, value, Instruction::Thumb(instruction), at);
         } else {
-            let value = load(builder, address, size, signed);
+            let value = self.load(builder, address, size, signed, Instruction::Thumb(instruction), at);
             builder.set_state(self.registers[rd], value);
         }
     }
@@ -300,7 +300,7 @@ impl StarletFrontend {
         } else {
             (base, builder.iadd(base, size))
         };
-        let target = self.transfer_block(builder, start, list, load, false, at);
+        let target = self.transfer_block(builder, start, list, load, false, Instruction::Thumb(instruction), at);
 
         if !load || base_written_back(list, rn) {
             builder.set_state(self.registers[rn], updated);

@@ -19,6 +19,7 @@ pub use pipeline::Pipeline;
 pub(super) const UNDEFINED_VECTOR: u32 = 0x04;
 pub(super) const SOFTWARE_INTERRUPT_VECTOR: u32 = 0x08;
 pub(super) const DATA_ABORT_VECTOR: u32 = 0x10;
+pub(super) const DATA_ABORT_RETURN_OFFSET: u32 = 8;
 pub(super) const IRQ_VECTOR: u32 = 0x18;
 
 pub struct Cpu {

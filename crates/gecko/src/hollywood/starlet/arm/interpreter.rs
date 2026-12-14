@@ -2,9 +2,9 @@ use super::cp15::FaultStatus;
 use super::decoder::{arm, base_written_back, registers, thumb};
 use super::semihosting::{ARM_SEMIHOSTING, THUMB_SEMIHOSTING};
 use super::shift::Shift;
-use super::{Bus, Cpu, DATA_ABORT_VECTOR, Mode, Psr, SOFTWARE_INTERRUPT_VECTOR, UNDEFINED_VECTOR, cp15};
-
-const DATA_ABORT_RETURN_OFFSET: u32 = 8;
+use super::{
+    Bus, Cpu, DATA_ABORT_RETURN_OFFSET, DATA_ABORT_VECTOR, Mode, Psr, SOFTWARE_INTERRUPT_VECTOR, UNDEFINED_VECTOR, cp15,
+};
 
 impl Cpu {
     pub(super) fn execute(&mut self, mmio: &mut impl Bus, addr: u32, instruction: u32) {

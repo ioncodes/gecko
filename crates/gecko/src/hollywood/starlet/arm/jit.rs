@@ -15,7 +15,10 @@ use jit_gir::{
 use jit_rt::{DataMemory, Direct, Fastmem, MemoryAccess, MemoryAccessCallbacks};
 
 use self::arm::ArmCondition;
-use super::{Bus, Cpu, Mode, Psr, SOFTWARE_INTERRUPT_VECTOR, cp15, decoder};
+use super::cp15::FaultStatus;
+use super::{
+    Bus, Cpu, DATA_ABORT_RETURN_OFFSET, DATA_ABORT_VECTOR, Mode, Psr, SOFTWARE_INTERRUPT_VECTOR, cp15, decoder,
+};
 use crate::mmio::fastmem::{AddressSpace, RESERVATION_BYTES};
 
 const REGISTER_NAMES: [&str; 16] = [
@@ -45,15 +48,17 @@ const MODE_SHIFT: u32 = u32::BITS;
 enum Exit {
     Budget,
     Coprocessor,
+    DataAbort,
     Dispatch,
     Semihosting,
     Unsupported,
 }
 
 impl Exit {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Budget,
         Self::Coprocessor,
+        Self::DataAbort,
         Self::Dispatch,
         Self::Semihosting,
         Self::Unsupported,
@@ -77,6 +82,7 @@ struct Context {
     instruction: u32,
     vector_base: u32,
     dispatched: u32,
+    data_abort: u32,
     spsr: [Psr; BANKS],
     banks: [[u32; 16]; BANKS],
     user_bank: [u32; 16],
@@ -211,6 +217,7 @@ struct StarletFrontend {
     instruction: Slot,
     vector_base: Slot,
     dispatched: Slot,
+    data_abort: Slot,
     spsr: [Slot; BANKS],
     banks: [BankSlots; BANKS],
     user: BankSlots,
@@ -237,6 +244,7 @@ impl StarletFrontend {
         let instruction = layout.add_slot("instruction", Type::I32, offset_of!(Context, instruction));
         let vector_base = layout.add_slot("vector_base", Type::I32, offset_of!(Context, vector_base));
         let dispatched = layout.add_slot("dispatched", Type::I32, offset_of!(Context, dispatched));
+        let data_abort = layout.add_slot("data_abort", Type::I32, offset_of!(Context, data_abort));
         let spsr = std::array::from_fn(|index| {
             layout.add_slot(
                 SPSR_NAMES[index],
@@ -280,6 +288,7 @@ impl StarletFrontend {
             instruction,
             vector_base,
             dispatched,
+            data_abort,
             spsr,
             banks,
             user,
@@ -328,6 +337,14 @@ impl StarletFrontend {
 
         self.record_exit(builder, instruction, at, exit);
         builder.exit_if(condition);
+    }
+
+    fn leave_on_data_abort(&self, builder: &mut FunctionBuilder, instruction: Instruction, at: CodeLocation) {
+        let aborted = builder.get_state_after_memory(self.data_abort);
+        let zero = builder.iconst(Type::I32, 0);
+        let aborted = builder.icmp(Condition::Ne, aborted, zero);
+
+        self.leave_if(builder, aborted, instruction, at, Exit::DataAbort);
     }
 }
 
@@ -521,12 +538,13 @@ impl<B: Bus> GuestMem for Memory<B> {
     }
 }
 
-type BusRead = unsafe fn(*mut Cpu, *mut u8, u64, u32) -> u64;
-type BusWrite = unsafe fn(*mut Cpu, *mut u8, u64, u32, u64);
+type BusRead = unsafe fn(&BusContext, u64, u32) -> u64;
+type BusWrite = unsafe fn(&BusContext, u64, u32, u64);
 
 struct BusContext {
     cpu: *mut Cpu,
     bus: *mut u8,
+    data_abort: *mut u32,
     read: Option<BusRead>,
     write: Option<BusWrite>,
 }
@@ -534,18 +552,31 @@ struct BusContext {
 unsafe extern "C" fn read(context: *mut u8, address: u64, size: u32) -> u64 {
     let context = unsafe { &*context.cast::<BusContext>() };
     let read = context.read.expect("the Starlet JIT has no bus attached");
-    unsafe { read(context.cpu, context.bus, address, size) }
+    unsafe { read(context, address, size) }
 }
 
 unsafe extern "C" fn write(context: *mut u8, address: u64, size: u32, value: u64) {
     let context = unsafe { &*context.cast::<BusContext>() };
     let write = context.write.expect("the Starlet JIT has no bus attached");
-    unsafe { write(context.cpu, context.bus, address, size, value) }
+    unsafe { write(context, address, size, value) }
 }
 
-unsafe fn read_bus<B: Bus>(cpu: *mut Cpu, bus: *mut u8, address: u64, size: u32) -> u64 {
-    let (cpu, bus) = unsafe { (&mut *cpu, &mut *bus.cast::<B>()) };
-    let address = cpu.translate(bus, address as u32);
+#[cold]
+#[inline(never)]
+unsafe fn data_abort(context: &BusContext, cpu: &mut Cpu, status: FaultStatus, address: u32) {
+    cpu.cp15.data_fault(status, address);
+    unsafe { *context.data_abort = 1 };
+}
+
+unsafe fn read_bus<B: Bus>(context: &BusContext, address: u64, size: u32) -> u64 {
+    let (cpu, bus) = unsafe { (&mut *context.cpu, &mut *context.bus.cast::<B>()) };
+    let address = match cpu.try_translate(bus, address as u32) {
+        Ok(address) => address,
+        Err(status) => {
+            unsafe { data_abort(context, cpu, status, address as u32) };
+            return 0;
+        }
+    };
     let aligned = address & !(size - 1);
     let rotation = (address & (size - 1)) * u8::BITS;
 
@@ -557,9 +588,15 @@ unsafe fn read_bus<B: Bus>(cpu: *mut Cpu, bus: *mut u8, address: u64, size: u32)
     }
 }
 
-unsafe fn write_bus<B: Bus>(cpu: *mut Cpu, bus: *mut u8, address: u64, size: u32, value: u64) {
-    let (cpu, bus) = unsafe { (&mut *cpu, &mut *bus.cast::<B>()) };
-    let address = cpu.translate(bus, address as u32);
+unsafe fn write_bus<B: Bus>(context: &BusContext, address: u64, size: u32, value: u64) {
+    let (cpu, bus) = unsafe { (&mut *context.cpu, &mut *context.bus.cast::<B>()) };
+    let address = match cpu.try_translate(bus, address as u32) {
+        Ok(address) => address,
+        Err(status) => {
+            unsafe { data_abort(context, cpu, status, address as u32) };
+            return;
+        }
+    };
 
     match size {
         1 => bus.write8(address, value as u8),
@@ -616,6 +653,7 @@ impl StarletJit {
         let mut bus = Box::new(BusContext {
             cpu: ptr::null_mut(),
             bus: ptr::null_mut(),
+            data_abort: ptr::null_mut(),
             read: None,
             write: None,
         });
@@ -712,6 +750,7 @@ impl StarletJit {
         self.context.exit = Exit::Budget as u32;
         self.context.vector_base = cpu.cp15.vector_base();
         self.context.dispatched = (self.dispatched.take() == Some(at)) as u32;
+        self.context.data_abort = 0;
         self.context.spsr = cpu.spsr;
         self.context.banks = cpu.banks;
         self.context.user_bank = cpu.user_bank;
@@ -730,6 +769,7 @@ impl StarletJit {
         };
         self.bus.cpu = ptr::from_mut(cpu);
         self.bus.bus = ptr::from_mut(bus).cast();
+        self.bus.data_abort = ptr::from_mut(&mut self.context.data_abort);
         self.bus.read = Some(read_bus::<B>);
         self.bus.write = Some(write_bus::<B>);
 
@@ -758,6 +798,10 @@ impl StarletJit {
                         .clear()
                         .unwrap_or_else(|error| panic!("cannot clear the Starlet JIT: {error}"));
                 }
+            }
+            Exit::DataAbort => {
+                let return_address = cpu.pc().wrapping_add(DATA_ABORT_RETURN_OFFSET);
+                cpu.enter_exception(Mode::Abort, DATA_ABORT_VECTOR, return_address);
             }
             Exit::Dispatch => {
                 cpu.fill_pipeline(bus);

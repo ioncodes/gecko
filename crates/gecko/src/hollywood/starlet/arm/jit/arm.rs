@@ -24,22 +24,6 @@ fn operand_pc_offset(form: arm::Form) -> u32 {
     }
 }
 
-pub(super) fn load(builder: &mut FunctionBuilder, address: Value, size: u32, signed: bool) -> Value {
-    if !signed {
-        return builder.load(Type::I32, size, address);
-    }
-
-    let address = builder.align_down(address, size as u64);
-    let value = builder.load(Type::I32, size, address);
-
-    builder.sign_extend_inreg(value, size * 8)
-}
-
-pub(super) fn store(builder: &mut FunctionBuilder, address: Value, size: u32, value: Value) {
-    let address = builder.align_down(address, size as u64);
-    builder.store(size, address, value);
-}
-
 fn flag_tests(builder: &mut FunctionBuilder, flags: Value) -> FlagUpdate {
     let negative = builder.test_flags(flags, FlagCondition::Negative);
     let zero = builder.test_flags(flags, FlagCondition::Zero);
@@ -104,6 +88,41 @@ impl ArmCondition {
 }
 
 impl StarletFrontend {
+    pub(super) fn load(
+        &self,
+        builder: &mut FunctionBuilder,
+        address: Value,
+        size: u32,
+        signed: bool,
+        instruction: Instruction,
+        at: CodeLocation,
+    ) -> Value {
+        let value = if signed {
+            let address = builder.align_down(address, size as u64);
+            let value = builder.load(Type::I32, size, address);
+            builder.sign_extend_inreg(value, size * 8)
+        } else {
+            builder.load(Type::I32, size, address)
+        };
+
+        self.leave_on_data_abort(builder, instruction, at);
+        value
+    }
+
+    pub(super) fn store(
+        &self,
+        builder: &mut FunctionBuilder,
+        address: Value,
+        size: u32,
+        value: Value,
+        instruction: Instruction,
+        at: CodeLocation,
+    ) {
+        let address = builder.align_down(address, size as u64);
+        builder.store(size, address, value);
+        self.leave_on_data_abort(builder, instruction, at);
+    }
+
     pub(super) fn arm(&mut self, builder: &mut FunctionBuilder, instruction: arm::Instruction, at: CodeLocation) {
         use arm::Mnemonic as M;
 
@@ -571,6 +590,7 @@ impl StarletFrontend {
         list: u16,
         load: bool,
         user_bank: bool,
+        instruction: Instruction,
         at: CodeLocation,
     ) -> Option<Value> {
         let start = builder.align_down(start, 4);
@@ -586,10 +606,13 @@ impl StarletFrontend {
                     _ => builder.get_state(self.transfer_slot(register, user_bank)),
                 };
                 builder.store(4, address, value);
+                self.leave_on_data_abort(builder, instruction, at);
                 continue;
             }
 
             let value = builder.load(Type::I32, 4, address);
+            self.leave_on_data_abort(builder, instruction, at);
+
             if register == PC {
                 target = Some(value);
             } else {
@@ -639,7 +662,7 @@ impl StarletFrontend {
         } else {
             start
         };
-        let target = self.transfer_block(builder, start, list, load, user_bank, at);
+        let target = self.transfer_block(builder, start, list, load, user_bank, Instruction::Arm(instruction), at);
 
         if instruction.write() && (!load || decoder::base_written_back(list, rn)) {
             builder.set_state(self.registers[rn], updated);
@@ -693,11 +716,11 @@ impl StarletFrontend {
 
         let loaded = if matches!(instruction.mnemonic(), M::Str | M::Strh) {
             let value = self.register_value(builder, rd, at, ARM_STORE_PC_OFFSET);
-            store(builder, address, size, value);
+            self.store(builder, address, size, value, Instruction::Arm(instruction), at);
 
             None
         } else {
-            Some(load(builder, address, size, signed))
+            Some(self.load(builder, address, size, signed, Instruction::Arm(instruction), at))
         };
 
         if !instruction.pre() || instruction.write() {
