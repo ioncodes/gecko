@@ -6,7 +6,7 @@ use crate::system::{System, SystemId};
 pub(crate) const DRIVE_INFO: [u8; 0x20] = [0x69; 0x20]; // TODO: Drive Info?
 
 const ERROR_NONE: u32 = 0;
-const ERROR_MEDIUM_NOT_PRESENT: u32 = 0x023A00;
+pub(crate) const ERROR_MEDIUM_NOT_PRESENT: u32 = 0x023A00;
 const DRIVE_READY: u32 = 0;
 const DRIVE_COVER_OPEN: u32 = 1;
 const DRIVE_NO_MEDIUM: u32 = 3;
@@ -20,11 +20,26 @@ struct DriveErrorResponse {
     state: u32,
 }
 
+pub(crate) fn drive_error_response(cover_open: bool, medium_present: bool, error: u32) -> u32 {
+    let state = if cover_open {
+        DRIVE_COVER_OPEN
+    } else if medium_present {
+        DRIVE_READY
+    } else {
+        DRIVE_NO_MEDIUM
+    };
+    DriveErrorResponse::from_raw(0)
+        .with_state(state)
+        .with_error(error)
+        .raw()
+}
+
 pub enum Command {
     DriveInfo,
     ReadDiskId,
     ReadSectorData,
     AudioToggle(bool),
+    StopMotor,
     RequestError,
 }
 
@@ -91,6 +106,7 @@ pub(crate) fn resolve_command([cmdbuf0, cmdbuf1, cmdbuf2]: [u32; 3]) -> Option<C
         (0xE4, 0x00, _) => Some(Command::AudioToggle(false)),
         (0xE4, 0x01, _) => Some(Command::AudioToggle(true)),
         (0xE0, 0x00, 0x0000) => Some(Command::RequestError),
+        (0xE3, 0x00, 0x0000) => Some(Command::StopMotor),
         _ => {
             tracing::error!(
                 cmd = format!("{cmd:02X}"),
@@ -220,18 +236,9 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
             tracing::warn!(enable, "AudioToggle stubbed");
             sys.di.immbuf = 0;
         }
+        Command::StopMotor => tracing::debug!("StopMotor command"),
         Command::RequestError => {
-            let state = if sys.di.cover.cover_status() {
-                DRIVE_COVER_OPEN
-            } else if dvd.is_none() {
-                DRIVE_NO_MEDIUM
-            } else {
-                DRIVE_READY
-            };
-            sys.di.immbuf = DriveErrorResponse::from_raw(0)
-                .with_state(state)
-                .with_error(sys.di.drive_error)
-                .raw();
+            sys.di.immbuf = drive_error_response(sys.di.cover.cover_status(), dvd.is_some(), sys.di.drive_error);
             sys.di.drive_error = ERROR_NONE;
             tracing::debug!(response = format!("{:08X}", sys.di.immbuf), "RequestError command");
         }

@@ -67,8 +67,11 @@ pub(super) const HW_DIFLAGS: u32 = 0x180;
 pub(super) const HW_SPARE0: u32 = 0x188;
 pub(super) const HW_BOOT0: u32 = 0x18C;
 pub(super) const HW_RESETS: u32 = 0x194;
+pub(super) const HW_PLLSYS: u32 = 0x1B0;
+pub(super) const HW_PLLSYSEXT: u32 = 0x1B4;
 pub(super) const HW_EFUSEADDR: u32 = 0x1EC;
 pub(super) const HW_EFUSEDATA: u32 = 0x1F0;
+pub(super) const HW_VERSION: u32 = 0x214;
 
 pub(super) const USB_RESET_ALL: u32 = 0xFE;
 

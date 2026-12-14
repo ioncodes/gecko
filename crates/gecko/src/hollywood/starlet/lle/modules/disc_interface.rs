@@ -1,5 +1,5 @@
 use crate::dvd::regs::{AccessMode, DiControlRegister, DiCoverRegister, DiStatusRegister, TransferMode};
-use crate::dvd::{Command, DvdInterface, resolve_command};
+use crate::dvd::{Command, DRIVE_INFO, DvdInterface, ERROR_MEDIUM_NOT_PRESENT, drive_error_response, resolve_command};
 use crate::hollywood::starlet::arm::Cpu;
 use crate::hollywood::starlet::hle::di::{self, DiscContext, DiskInterface as DiscDevice};
 use crate::hollywood::starlet::hle::vec_data;
@@ -8,9 +8,11 @@ use crate::system::SystemId;
 use zerocopy::byteorder::big_endian::U32;
 use zerocopy::{FromBytes, Immutable, KnownLayout};
 
-const IOCTL_ENTRIES: [u32; 2] = [0x2020_0400, 0x2020_03B8];
-const IOCTLV_ENTRIES: [u32; 2] = [0x2020_0284, 0x2020_0254];
+const IOCTL_ENTRIES: [u32; 5] = [0x2020_0400, 0x2020_03B8, 0x2020_0690, 0x2020_06E0, 0x2020_0284];
+const IOCTLV_ENTRIES: [u32; 3] = [0x2020_0284, 0x2020_0254, 0x2020_010C];
 const ENTRY_INSTRUCTION: u32 = 0xB5F0;
+const IOCTL_SECOND_INSTRUCTION: u32 = 0x4657;
+const IOCTLV_SECOND_INSTRUCTIONS: [u32; 2] = [0x68C2, 0x68C4];
 
 const BRIDGED_IOCTLS: [u32; 7] = [
     di::IOCTL_DVD_INQUIRY,
@@ -67,6 +69,7 @@ pub(crate) struct DiscInterface {
     dma_address: u32,
     dma_length: u32,
     control: DiControlRegister,
+    immediate: u32,
     partition_open: Option<PartitionOpen>,
 }
 
@@ -80,6 +83,7 @@ impl Default for DiscInterface {
             dma_address: 0,
             dma_length: 0,
             control: DiControlRegister::zeroed(),
+            immediate: 0,
             partition_open: None,
         }
     }
@@ -128,7 +132,9 @@ impl DiscInterface {
     }
 
     pub(crate) fn entry(&mut self, cpu: &Cpu) -> Option<Entry> {
-        let (address, instruction) = cpu.pipeline.pending()[0]?;
+        let [Some((address, instruction)), next] = cpu.pipeline.pending() else {
+            return None;
+        };
         if let Some(open) = self
             .partition_open
             .take_if(|open| address == open.return_address && cpu.sp() == open.stack)
@@ -141,9 +147,10 @@ impl DiscInterface {
             return None;
         }
 
-        if IOCTL_ENTRIES.contains(&address) {
+        let (_, second) = next?;
+        if IOCTL_ENTRIES.contains(&address) && second == IOCTL_SECOND_INSTRUCTION {
             Some(Entry::Ioctl)
-        } else if IOCTLV_ENTRIES.contains(&address) {
+        } else if IOCTLV_ENTRIES.contains(&address) && IOCTLV_SECOND_INSTRUCTIONS.contains(&second) {
             Some(Entry::Ioctlv)
         } else {
             None
@@ -229,7 +236,7 @@ impl DiscInterface {
             DMA_ADDRESS => self.dma_address,
             DMA_LENGTH => self.dma_length,
             CONTROL => self.control.raw(),
-            IMMEDIATE => 0,
+            IMMEDIATE => self.immediate,
             _ => unreachable!(),
         }
     }
@@ -251,45 +258,69 @@ impl DiscInterface {
             return;
         }
 
-        let command = resolve_command(self.commands);
-        assert!(
-            matches!(command, Some(Command::ReadSectorData | Command::ReadDiskId))
-                && self.control.dma() == TransferMode::Dma
-                && self.control.access_mode() == AccessMode::Read,
-            "unsupported DIP transfer: {:08X?}, control={:08X}",
-            self.commands,
-            self.control.raw()
-        );
-        assert_eq!(self.dma_length, self.commands[2]);
-
-        if let Some(disc) = &dvd.dvd {
-            let position = match command {
-                Some(Command::ReadSectorData) => (self.commands[1] as usize) << 2,
-                _ => 0,
-            };
-            if position as u64 + u64::from(self.dma_length) > disc.disc_size() {
-                tracing::debug!(position, length = self.dma_length, "DIP read past end of disc");
-                self.device.last_error = di::DI_ERROR_LBA_OUT_OF_RANGE;
-                self.status.set_device_error(true);
-                self.control.set_tstart(false);
-                return;
-            }
-
-            disc.read_raw_disc(
-                position,
-                mmio.phys_slice_mut(self.dma_address, self.dma_length as usize),
-            );
-
-            #[cfg(feature = "jit")]
-            mmio.queue_icbi_for_range(self.dma_address, self.dma_length);
-
-            self.dma_address += self.dma_length;
-            self.dma_length = 0;
-            self.status.set_transfer_complete(true);
-        } else {
-            self.status.set_device_error(true);
+        let dma_read = self.control.dma() == TransferMode::Dma && self.control.access_mode() == AccessMode::Read;
+        let immediate_transfer = self.control.dma() == TransferMode::Immediate;
+        match resolve_command(self.commands) {
+            Some(Command::DriveInfo) if dma_read => self.write_drive_info(mmio),
+            Some(Command::RequestError) if immediate_transfer => self.request_error(dvd),
+            Some(Command::StopMotor) if immediate_transfer => self.status.set_transfer_complete(true),
+            Some(Command::ReadSectorData) if dma_read => self.read_disc(mmio, dvd, (self.commands[1] as usize) << 2),
+            Some(Command::ReadDiskId) if dma_read => self.read_disc(mmio, dvd, 0),
+            _ => panic!(
+                "unsupported DIP transfer: {:08X?}, control={:08X}",
+                self.commands,
+                self.control.raw()
+            ),
         }
 
         self.control.set_tstart(false);
+    }
+
+    fn write_drive_info<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>) {
+        assert_eq!(self.dma_length as usize, DRIVE_INFO.len());
+        mmio.phys_slice_mut(self.dma_address, DRIVE_INFO.len())
+            .copy_from_slice(&DRIVE_INFO);
+        self.complete_dma(mmio);
+    }
+
+    fn request_error(&mut self, dvd: &DvdInterface) {
+        self.immediate = drive_error_response(self.cover.cover_status(), dvd.dvd.is_some(), self.device.last_error);
+        self.device.last_error = di::DI_ERROR_OK;
+        self.status.set_transfer_complete(true);
+    }
+
+    fn read_disc<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>, dvd: &DvdInterface, position: usize) {
+        assert_eq!(self.dma_length, self.commands[2]);
+
+        let Some(disc) = &dvd.dvd else {
+            self.device.last_error = ERROR_MEDIUM_NOT_PRESENT;
+            self.status.set_device_error(true);
+            return;
+        };
+
+        if position as u64 + u64::from(self.dma_length) > disc.disc_size() {
+            tracing::debug!(position, length = self.dma_length, "DIP read past end of disc");
+            self.device.last_error = di::DI_ERROR_LBA_OUT_OF_RANGE;
+            self.status.set_device_error(true);
+            return;
+        }
+
+        disc.read_raw_disc(
+            position,
+            mmio.phys_slice_mut(self.dma_address, self.dma_length as usize),
+        );
+        self.complete_dma(mmio);
+    }
+
+    fn complete_dma<const SYSTEM: SystemId>(
+        &mut self,
+        #[cfg_attr(not(feature = "jit"), allow(unused_variables))] mmio: &mut Mmio<SYSTEM>,
+    ) {
+        #[cfg(feature = "jit")]
+        mmio.queue_icbi_for_range(self.dma_address, self.dma_length);
+
+        self.dma_address += self.dma_length;
+        self.dma_length = 0;
+        self.status.set_transfer_complete(true);
     }
 }

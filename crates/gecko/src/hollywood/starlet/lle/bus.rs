@@ -10,9 +10,10 @@ use super::regs::{
     EHCI_BASE, EHCI_END, EXI_BOOT_BASE, EXI_BOOT_END, EXI_BOOT_SIZE, EfuseAddr, ExiControl, Gpio1In, Gpio1Out,
     HW_AHBPROT, HW_ALARM, HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE, HW_BOOT0, HW_DIFLAGS, HW_EFUSEADDR, HW_EFUSEDATA,
     HW_END, HW_EXICTRL, HW_GPIO1BINTFLAG, HW_GPIO1IN, HW_GPIO1INTFLAG, HW_GPIO1OUT, HW_IPC_ARMCTRL, HW_IPC_ARMMSG,
-    HW_IPC_PPCCTRL, HW_IPC_PPCMSG, HW_PPCIRQFLAG, HW_PPCIRQMASK, HW_RESETS, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER,
-    HW_USB_RESET, NAND_BASE, NAND_END, Resets, SD_CARD_BASE, SD_CARD_END, SDIO_BASE, SDIO_END, SHA_BASE, SHA_END,
-    Spare0, SramProtection, USB_RESET_ALL, USB0_BASE, USB0_END, USB1_BASE, USB1_END,
+    HW_IPC_PPCCTRL, HW_IPC_PPCMSG, HW_PLLSYS, HW_PLLSYSEXT, HW_PPCIRQFLAG, HW_PPCIRQMASK, HW_RESETS, HW_SIZE,
+    HW_SPARE0, HW_SRNPROT, HW_TIMER, HW_USB_RESET, HW_VERSION, NAND_BASE, NAND_END, Resets, SD_CARD_BASE, SD_CARD_END,
+    SDIO_BASE, SDIO_END, SHA_BASE, SHA_END, Spare0, SramProtection, USB_RESET_ALL, USB0_BASE, USB0_END, USB1_BASE,
+    USB1_END,
 };
 use super::scheduler::{Event, Scheduler};
 use super::seeprom::Seeprom;
@@ -89,6 +90,9 @@ impl Hardware {
         };
 
         hardware.regs[HW_AHBPROT as usize / 4] = u32::MAX;
+        hardware.regs[HW_PLLSYS as usize / 4] = 0x0040_11C0;
+        hardware.regs[HW_PLLSYSEXT as usize / 4] = 0x1800_0018;
+        hardware.regs[HW_VERSION as usize / 4] = 0x0000_0011;
         hardware.schedule_alarm(0);
         hardware.scheduler.schedule_in(0, Event::Beacon);
         hardware.scheduler.schedule_in(0, Event::NetworkPoll);
