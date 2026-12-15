@@ -151,10 +151,11 @@ impl Wii {
         Self::setup_msr_hid(&mut emu);
         // No disc / TMD available: default to IOS56, TODO
         Self::setup_low_memory_common(&mut emu, ios::ios56());
-        // libogc's SYS_Time() is the time base plus the u64 at 0x30D8. The 0xFFFFFFFF written there for
-        // disc boots starts it 2^32 ticks (~70 s) below zero, and libogc's SI alarms for gaps longer than
-        // ~2.1 s never fire (the gap goes through a 32-bit tv_nsec), so a homebrew that shuts down early
-        // hangs in SYS_ResetSystem. Start the clock at zero for a homebrew boot instead.
+        // libogc's SYS_Time() is the time base plus the u64 at 0x30D8. The 0xFFFFFFFF that
+        // setup_low_memory_common writes there (kept for disc boots) starts it 2^32 ticks (~70 s) below
+        // zero, and libogc's SI alarms for gaps longer than ~2.1 s never fire (the gap goes through a
+        // 32-bit tv_nsec), so a homebrew that shuts down early hangs in SYS_ResetSystem. Start the clock
+        // at zero for an executable boot instead.
         emu.mmio.phys_write_u32(0x0000_30D8, 0);
         Self::setup_post_ios_handoff(&mut emu);
         emu.load_image(exe);
