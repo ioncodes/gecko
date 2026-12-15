@@ -153,6 +153,7 @@ pub enum GxAction {
         src_w: u32,
         src_h: u32,
         dst_h: u32,
+        stride: u32,
         gamma: f32,
         clear: bool,
         clear_color: [f32; 4],
@@ -161,6 +162,7 @@ pub enum GxAction {
         alpha_update: bool,
         z_update: bool,
         alpha_supported: bool,
+        writeback: bool,
     },
 
     /// Composite the scanned buffer's XFB regions into the output

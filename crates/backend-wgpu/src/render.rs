@@ -224,6 +224,7 @@ impl GxRenderer {
         self.current_encoder = Some(encoder);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn execute_copy_xfb(
         &mut self,
         device: &wgpu::Device,
@@ -234,6 +235,7 @@ impl GxRenderer {
         src_w: u32,
         src_h: u32,
         dst_h: u32,
+        stride: u32,
         gamma: f32,
         clear: bool,
         clear_color: [f32; 4],
@@ -242,6 +244,7 @@ impl GxRenderer {
         alpha_update: bool,
         z_update: bool,
         alpha_supported: bool,
+        writeback: bool,
     ) {
         let width = src_w.min(crate::EFB_WIDTH.saturating_sub(src_x));
         let height = src_h.min(crate::EFB_HEIGHT.saturating_sub(src_y));
@@ -395,6 +398,15 @@ impl GxRenderer {
 
         self.current_encoder = Some(encoder);
 
+        if writeback {
+            // YUYV 4:2:2 packs two pixels per 4-byte macropixel; round down to
+            // match bp's XfbRegion width/length.
+            let wb_width = width & !1;
+            if wb_width >= 2 {
+                self.enqueue_xfb_writeback(device, filter, id, [src_x, src_y, wb_width, height], dst_h, stride, gamma);
+            }
+        }
+
         // Region-scoped EFB clear after copy (if requested).
         if clear {
             self.clear_efb_region(
@@ -410,6 +422,155 @@ impl GxRenderer {
                 z_update,
             );
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_xfb_writeback(
+        &mut self,
+        device: &wgpu::Device,
+        filter: CopyFilter,
+        dest_addr: Address,
+        [src_x, src_y, width, height]: [u32; 4],
+        dst_h: u32,
+        stride: u32,
+        gamma: f32,
+    ) {
+        self.discard_superseded_writebacks(dest_addr, width, dst_h, crate::WritebackFormat::XfbYuyv, stride);
+
+        let bytes_per_row = align_up(width as u64 * 4, 256);
+        let staging_size = bytes_per_row * dst_h as u64;
+        let (staging, staging_capacity) = self.acquire_readback_staging(device, staging_size);
+
+        // At 1x scale, `xfb_copies[dest_addr]` already holds the exact native-sized
+        // filtered/scaled/gamma-adjusted image. When upscaled, downsample through
+        // `efb_color_readback_target` at native `width x dst_h`.
+        let downsampled = self.efb_scale > 1;
+        if downsampled {
+            let uniforms = XfbCopyUniforms {
+                gamma,
+                ..self.copy_uniforms(
+                    [src_x, src_y, width, height],
+                    [width, dst_h],
+                    filter,
+                    CopySampleMode::Linear,
+                )
+            };
+            self.prepare_color_readback_target(device, width, dst_h, &uniforms);
+        }
+
+        let mut encoder = self.take_or_create_encoder(device);
+        encoder.push_debug_group(&format!(
+            "XfbWriteback addr={dest_addr:#010x} dst={width}x{dst_h} stride={stride}"
+        ));
+
+        let src_texture = if downsampled {
+            self.render_color_readback_pass(&mut encoder, "xfb_writeback_downsample", width, dst_h)
+        } else {
+            &self.xfb_copies[&dest_addr].0
+        };
+
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: src_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row as u32),
+                    rows_per_image: Some(dst_h),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height: dst_h,
+                depth_or_array_layers: 1,
+            },
+        );
+        encoder.pop_debug_group();
+        self.current_encoder = Some(encoder);
+
+        self.pending_writebacks.push(PendingWriteback {
+            dest_addr,
+            staging,
+            staging_capacity,
+            bytes_per_row,
+            staging_size,
+            width,
+            height: dst_h,
+            format: crate::WritebackFormat::XfbYuyv,
+            stride,
+            swap_bgra: self.surface_is_bgra(),
+            force_opaque: false,
+        });
+    }
+
+    fn surface_is_bgra(&self) -> bool {
+        matches!(
+            self.surface_format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        )
+    }
+
+    fn prepare_color_readback_target(
+        &mut self,
+        device: &wgpu::Device,
+        dst_w: u32,
+        dst_h: u32,
+        uniforms: &XfbCopyUniforms,
+    ) {
+        Self::ensure_writeback_target(
+            device,
+            &mut self.efb_color_readback_target,
+            dst_w,
+            dst_h,
+            self.surface_format,
+            "efb_color_readback_target",
+        );
+        let mut encoder = self.take_or_create_encoder(device);
+        crate::stage_buffer_write(
+            &mut self.upload_belt,
+            &mut encoder,
+            &self.efb_color_readback_uniform_buffer,
+            0,
+            bytemuck::bytes_of(uniforms),
+        );
+        self.current_encoder = Some(encoder);
+    }
+
+    fn render_color_readback_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        label: &str,
+        dst_w: u32,
+        dst_h: u32,
+    ) -> &wgpu::Texture {
+        let (readback_tex, readback_view) = self.efb_color_readback_target.as_ref().unwrap();
+        let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: readback_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+        rpass.set_viewport(0.0, 0.0, dst_w as f32, dst_h as f32, 0.0, 1.0);
+        rpass.set_scissor_rect(0, 0, dst_w, dst_h);
+        rpass.set_pipeline(&self.xfb_copy_pipeline);
+        rpass.set_bind_group(0, &self.efb_color_readback_bind_group, &[]);
+        rpass.draw(0..3, 0..1);
+        readback_tex
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -851,7 +1012,13 @@ impl GxRenderer {
             return;
         }
 
-        self.discard_superseded_writebacks(dest_addr, readback_width, readback_height, copy_format_enum, stride);
+        self.discard_superseded_writebacks(
+            dest_addr,
+            readback_width,
+            readback_height,
+            crate::WritebackFormat::Texture(copy_format_enum),
+            stride,
+        );
 
         let bytes_per_row = align_up(readback_width as u64 * 4, 256);
         let staging_size = bytes_per_row * readback_height as u64;
@@ -863,15 +1030,6 @@ impl GxRenderer {
 
         let shader_readback = self.efb_scale > 1 || mipmap || !filter.is_identity();
         if shader_readback {
-            Self::ensure_writeback_target(
-                device,
-                &mut self.efb_color_readback_target,
-                readback_width,
-                readback_height,
-                self.surface_format,
-                "efb_color_readback_target",
-            );
-
             let mode = if mipmap {
                 CopySampleMode::Half
             } else {
@@ -884,16 +1042,7 @@ impl GxRenderer {
                 filter,
                 mode,
             );
-
-            let mut encoder = self.take_or_create_encoder(device);
-            crate::stage_buffer_write(
-                &mut self.upload_belt,
-                &mut encoder,
-                &self.efb_color_readback_uniform_buffer,
-                0,
-                bytemuck::bytes_of(&uniforms),
-            );
-            self.current_encoder = Some(encoder);
+            self.prepare_color_readback_target(device, readback_width, readback_height, &uniforms);
         }
 
         let mut encoder = self.take_or_create_encoder(device);
@@ -909,33 +1058,15 @@ impl GxRenderer {
                 },
             )
         } else {
-            let (readback_tex, readback_view) = self.efb_color_readback_target.as_ref().unwrap();
-
-            {
-                let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("efb_color_readback_downsample"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: readback_view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    occlusion_query_set: None,
-                    timestamp_writes: None,
-                    multiview_mask: None,
-                });
-                rpass.set_viewport(0.0, 0.0, readback_width as f32, readback_height as f32, 0.0, 1.0);
-                rpass.set_scissor_rect(0, 0, readback_width, readback_height);
-                rpass.set_pipeline(&self.xfb_copy_pipeline);
-                rpass.set_bind_group(0, &self.efb_color_readback_bind_group, &[]);
-                rpass.draw(0..3, 0..1);
-            }
-
-            (readback_tex, wgpu::Origin3d::ZERO)
+            (
+                self.render_color_readback_pass(
+                    &mut encoder,
+                    "efb_color_readback_downsample",
+                    readback_width,
+                    readback_height,
+                ),
+                wgpu::Origin3d::ZERO,
+            )
         };
 
         let src = wgpu::TexelCopyTextureInfo {
@@ -974,10 +1105,6 @@ impl GxRenderer {
         encoder.pop_debug_group();
         self.current_encoder = Some(encoder);
 
-        let swap_bgra = matches!(
-            self.surface_format,
-            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
-        );
         self.pending_writebacks.push(PendingWriteback {
             dest_addr,
             staging,
@@ -986,9 +1113,9 @@ impl GxRenderer {
             staging_size,
             width: readback_width,
             height: readback_height,
-            copy_format: copy_format_enum,
+            format: crate::WritebackFormat::Texture(copy_format_enum),
             stride,
-            swap_bgra,
+            swap_bgra: self.surface_is_bgra(),
             force_opaque: !alpha_supported,
         });
 
@@ -1026,7 +1153,13 @@ impl GxRenderer {
         let divisor = if mipmap { 2 } else { 1 };
         let encode_w = (width / divisor).max(1);
         let encode_h = (height / divisor).max(1);
-        self.discard_superseded_writebacks(dest_addr, encode_w, encode_h, copy_format_enum, stride);
+        self.discard_superseded_writebacks(
+            dest_addr,
+            encode_w,
+            encode_h,
+            crate::WritebackFormat::Texture(copy_format_enum),
+            stride,
+        );
 
         let (staging, staging_capacity, bytes_per_row) =
             self.encode_depth_readback(device, filter, [src_x, src_y, width, height], [encode_w, encode_h]);
@@ -1040,7 +1173,7 @@ impl GxRenderer {
             staging_size,
             width: encode_w,
             height: encode_h,
-            copy_format: copy_format_enum,
+            format: crate::WritebackFormat::Texture(copy_format_enum),
             stride,
             swap_bgra: false,
             force_opaque: false,
@@ -1293,7 +1426,7 @@ impl GxRenderer {
         dest_addr: Address,
         width: u32,
         height: u32,
-        copy_format: texture::CopyFormat,
+        format: crate::WritebackFormat,
         stride: u32,
     ) {
         let mut i = 0;
@@ -1304,7 +1437,7 @@ impl GxRenderer {
             if pending.dest_addr == dest_addr
                 && pending.width == width
                 && pending.height == height
-                && pending.copy_format == copy_format
+                && pending.format == format
                 && pending.stride == stride
             {
                 let old = self.pending_writebacks.remove(i);
@@ -1388,12 +1521,35 @@ impl GxRenderer {
                 }
             }
 
-            let encoded = texture::encode_from_rgba(&rgba, w.width as usize, w.height as usize, w.copy_format);
-            let row_bytes = texture::encoded_row_bytes(w.width, w.copy_format);
-            let row_count = texture::encoded_row_count(w.height, w.copy_format);
             let dest_stride_bytes = w.stride as usize;
-
-            texture::write_strided_copy_to_ram(ram, w.dest_addr, &encoded, row_bytes, row_count, dest_stride_bytes);
+            match w.format {
+                crate::WritebackFormat::Texture(copy_format) => {
+                    let encoded = texture::encode_from_rgba(&rgba, w.width as usize, w.height as usize, copy_format);
+                    let row_bytes = texture::encoded_row_bytes(w.width, copy_format);
+                    let row_count = texture::encoded_row_count(w.height, copy_format);
+                    texture::write_strided_copy_to_ram(
+                        ram,
+                        w.dest_addr,
+                        &encoded,
+                        row_bytes,
+                        row_count,
+                        dest_stride_bytes,
+                    );
+                }
+                crate::WritebackFormat::XfbYuyv => {
+                    debug_assert!(w.width.is_multiple_of(2));
+                    let encoded = gecko::flipper::vi::encode_rgba_to_yuyv(&rgba, w.width as usize, w.height as usize);
+                    let row_bytes = w.width as usize * 2;
+                    texture::write_strided_copy_to_ram(
+                        ram,
+                        w.dest_addr,
+                        &encoded,
+                        row_bytes,
+                        w.height as usize,
+                        dest_stride_bytes,
+                    );
+                }
+            }
 
             self.return_readback_staging(w.staging, w.staging_capacity);
         }

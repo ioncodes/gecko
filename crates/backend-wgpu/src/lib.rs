@@ -433,6 +433,12 @@ pub(crate) fn packed_vertex_stride(active_texcoords: u8) -> u32 {
     68 + 12 * active_texcoords as u32
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WritebackFormat {
+    Texture(gecko::flipper::gx::texture::CopyFormat),
+    XfbYuyv,
+}
+
 pub(crate) struct PendingWriteback {
     pub dest_addr: Address,
     pub staging: wgpu::Buffer,
@@ -441,7 +447,7 @@ pub(crate) struct PendingWriteback {
     pub staging_size: u64,
     pub width: u32,
     pub height: u32,
-    pub copy_format: gecko::flipper::gx::texture::CopyFormat,
+    pub format: WritebackFormat,
     pub stride: u32,
     pub swap_bgra: bool,
     pub force_opaque: bool,

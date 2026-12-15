@@ -235,6 +235,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         self.gx.execution_mode = mode;
     }
 
+    /// Enable or disable writing EFB-to-XFB copies back to emulated RAM as YUYV 4:2:2.
+    pub fn set_xfb_to_ram(&mut self, enabled: bool) {
+        self.gx.xfb_to_ram = enabled;
+    }
+
     /// Attach a GameCube memory card on the given EXI channel (0 = slot A,
     /// 1 = slot B), device slot 0. `total_blocks` sets the card size
     /// (256 blocks = "Memory Card 251" / 2 MB card).
