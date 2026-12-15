@@ -1,6 +1,7 @@
 use backend_wgpu::capture::CaptureRequest;
 use backend_wgpu::sink::TargetAspect;
-use clap::Parser;
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::event::{MouseButton, WindowEvent};
@@ -419,8 +420,10 @@ struct Args {
     #[arg(long)]
     skip_ipl: bool,
 
-    /// Path to a disc image (.iso or .rvz). System (GameCube vs Wii) is
-    /// autodetected from the disc magic; Wii discs require .rvz format.
+    /// Path to a disc image (.iso or .rvz). On its own, the system (GameCube
+    /// vs Wii) is autodetected from the disc magic; Wii discs require .rvz
+    /// format. With --dol the disc is only inserted in the drive: the DOL
+    /// boots, --wii selects the console, and the disc must match it.
     #[arg(long)]
     dvd: Option<String>,
 
@@ -502,14 +505,23 @@ fn main() {
         let data = std::fs::read(dol).expect("failed to read DOL");
         game_id = Some(gecko::jit::cache::dol_cache_id(&data));
         let dol = Dol::parse(data);
+        let dvd = dvd_for_dol(&args);
         if args.wii {
-            EmulatorVariant::Wii(Wii::with_image_and_starlet_lle(
+            let mut wii = Wii::with_image_and_starlet_lle(
                 &dol,
                 args.console.as_ref().filter(|_| args.starlet_lle),
                 gecko::sdcard::SdCard::default(),
-            ))
+            );
+            if let Some(dvd) = dvd {
+                wii.insert_dvd(dvd);
+            }
+            EmulatorVariant::Wii(wii)
         } else {
-            EmulatorVariant::Gc(GameCube::with_image(&dol))
+            let mut gc = GameCube::with_image(&dol);
+            if let Some(dvd) = dvd {
+                gc.insert_dvd(dvd);
+            }
+            EmulatorVariant::Gc(gc)
         }
     } else if let Some(ref ipl) = args.ipl {
         let mut gc = GameCube::with_ipl(&std::fs::read(ipl).expect("failed to read IPL"), args.skip_ipl);
@@ -757,4 +769,21 @@ fn update_nunchuk_keys(buttons: &mut u8, stick_x: &mut u8, stick_y: &mut u8, key
         KeyCode::KeyE => set_bit(buttons, wiimote::NUNCHUK_BTN_C, pressed),
         _ => {}
     }
+}
+
+/// Load --dvd for a --dol boot. As in tinyapp, the DOL boots and --wii picks
+/// the console, so a disc for the other console is refused here instead of
+/// failing later inside the emulated drive.
+fn dvd_for_dol(args: &Args) -> Option<Box<dyn image::Dvd>> {
+    let path = args.dvd.as_ref()?;
+    let dvd = image::load_dvd(std::fs::read(path).expect("failed to read DVD"));
+    if dvd.header().is_wii() != args.wii {
+        let message = if args.wii {
+            "--dvd is a GameCube disc, but --wii boots the DOL on a Wii"
+        } else {
+            "--dvd is a Wii disc; add --wii to boot the DOL on a Wii"
+        };
+        Args::command().error(ErrorKind::ArgumentConflict, message).exit()
+    }
+    Some(dvd)
 }
