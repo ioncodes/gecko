@@ -50,6 +50,7 @@ pub(super) struct Cp15 {
     data_fault_status: u32,
     instruction_fault_status: u32,
     fault_address: u32,
+    domain_access_control: u32,
 }
 
 impl Cp15 {
@@ -61,6 +62,7 @@ impl Cp15 {
             data_fault_status: 0,
             instruction_fault_status: 0,
             fault_address: 0,
+            domain_access_control: 0,
         }
     }
 
@@ -81,6 +83,7 @@ impl Cp15 {
         match (opc1, crn, crm, opc2) {
             (0, 1, 0, 0) => Some(self.control.raw()),
             (0, 2, 0, 0) => Some(self.translation_table_base.raw()),
+            (0, 3, 0, 0) => Some(self.domain_access_control),
             (0, 5, 0, 0) => Some(self.data_fault_status),
             (0, 5, 0, 1) => Some(self.instruction_fault_status),
             (0, 6, 0, 0) => Some(self.fault_address),
@@ -112,7 +115,7 @@ impl Cp15 {
                 self.translation_table_base = TranslationTableBase::from_raw(value);
                 self.translations.clear();
             }
-            (0, 3, 0, 0) => {}
+            (0, 3, 0, 0) => self.domain_access_control = value,
             (0, 5, 0, 0) => self.data_fault_status = value & FAULT_STATUS_MASK,
             (0, 5, 0, 1) => self.instruction_fault_status = value & FAULT_STATUS_MASK,
             (0, 6, 0, 0) => self.fault_address = value,
