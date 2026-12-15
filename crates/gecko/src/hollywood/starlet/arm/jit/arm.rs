@@ -401,6 +401,16 @@ impl StarletFrontend {
     }
 
     pub(super) fn indirect_jump(&self, builder: &mut FunctionBuilder, target: Value) {
+        // An ARM-state target (bit 0 clear) runs from the word it falls in:
+        // the ARM9 ignores bit 1, as the interpreter does. A Thumb `bx pc` at
+        // an address that is 2 past a word boundary jumps to pc = address + 4,
+        // which has bit 1 set; d2x's IOS kernel hooks do exactly that.
+        let one = builder.iconst(Type::I32, 1);
+        let zero = builder.iconst(Type::I32, 0);
+        let state = builder.band(target, one);
+        let thumb = builder.icmp(Condition::Ne, state, zero);
+        let word = builder.align_down(target, 4);
+        let target = builder.select(thumb, target, word);
         let mode = builder.iconst(Type::I32, (self.mode as u32).into());
         self.jump_to(builder, target, mode);
     }
