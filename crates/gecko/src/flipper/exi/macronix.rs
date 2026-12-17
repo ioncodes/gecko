@@ -75,7 +75,7 @@ impl ExiMacronix {
         self.command & 0x8000_0000 != 0
     }
 
-    fn rtc_seconds() -> u32 {
+    pub(crate) fn rtc_seconds() -> u32 {
         let epoch = chrono::NaiveDate::from_ymd_opt(2000, 1, 1)
             .unwrap()
             .and_hms_opt(0, 0, 0)
