@@ -33,6 +33,11 @@ pub trait Dvd: Send {
     fn header(&self) -> &Header;
     fn apploader(&self) -> &Apploader;
     fn disc_size(&self) -> u64;
+    /// Number of bytes readable through the partition-relative path
+    /// (`read_disc_into`/`read_partition_into`).
+    fn data_partition_size(&self) -> u64 {
+        self.disc_size()
+    }
     fn read_disc_into(&self, offset: usize, buf: &mut [u8]);
     fn data_partition_offset(&self) -> u64;
 
@@ -95,6 +100,10 @@ pub trait Dvd: Send {
 impl<T: Dvd + ?Sized> Dvd for Box<T> {
     fn disc_size(&self) -> u64 {
         (**self).disc_size()
+    }
+
+    fn data_partition_size(&self) -> u64 {
+        (**self).data_partition_size()
     }
 
     fn has_partition(&self, partition_offset: u64) -> bool {
