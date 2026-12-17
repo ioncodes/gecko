@@ -272,7 +272,17 @@ impl Scheduler<{ crate::system::GC }> {
 
 impl Scheduler<{ crate::system::WII }> {
     pub fn new_wii() -> Self {
-        Self::with_default_events()
+        let mut scheduler = Self::with_default_events();
+        // Dolphin starts the Wii's time base at the console RTC (seconds since
+        // 2000 times the 60.75 MHz timebase clock). libogc's SYS_Time() adds
+        // the 64-bit value at 0x800030D8, which setup_low_memory_common fills
+        // from Dolphin with 0xFFFFFFFF in the high word: with a zero time base
+        // SYS_Time() reads 2^32 ticks (70.7 s) below zero, and libogc's SI
+        // driver schedules its first pad probes behind alarms that far away.
+        let ticks_per_second = self::cpu_clock(crate::system::WII) / TIMEBASE_DIVISOR;
+        let rtc_ticks = u64::from(crate::flipper::exi::macronix::ExiMacronix::rtc_seconds()) * ticks_per_second;
+        scheduler.timebase_offset = rtc_ticks as i64;
+        scheduler
     }
 }
 
