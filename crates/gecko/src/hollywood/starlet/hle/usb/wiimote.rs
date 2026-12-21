@@ -134,7 +134,8 @@ const NUNCHUK_CALIBRATION: [u8; 16] = [
 
 const NUNCHUK_KEY_REG_BASE: u8 = 0x40;
 const NUNCHUK_KEY_LEN: usize = 16;
-const NUNCHUK_INIT_ADDRESS: u32 = 0xA400F0;
+const NUNCHUK_REGISTER_BASE: u32 = 0xA40000;
+const NUNCHUK_INIT_ADDRESS: u32 = NUNCHUK_REGISTER_BASE + 0xF0;
 const NUNCHUK_INIT_VALUE: u8 = 0x55;
 
 const WIIMOTE_ACCEL_ZERO_G: i32 = WIIMOTE_EEPROM_CALIBRATION[0x16] as i32;
@@ -557,12 +558,11 @@ impl WiimoteState {
     }
 
     fn read_register_response(&self, address: u32, size: usize) -> Vec<Vec<u8>> {
-        let canonical = address & 0x00FFFFFF;
-
-        if !self.nunchuk_attached {
+        let base = address.wrapping_sub(NUNCHUK_REGISTER_BASE) as usize;
+        if !self.nunchuk_attached || base >= 0x100 {
             tracing::debug!(
                 addr = format!("{address:#08x}"),
-                "register read with no extension; returning no-peripheral error"
+                "Wiimote register read with no peripheral"
             );
 
             return vec![self.read_chunk_report(address as u16, &[], 0x07)];
@@ -571,8 +571,6 @@ impl WiimoteState {
         let mut backing = [0u8; 0x100];
         backing[0x20..0x30].copy_from_slice(&self.nunchuk_calibration);
         backing[0xFA..0x100].copy_from_slice(&NUNCHUK_ID);
-
-        let base = (canonical & 0xFF) as usize;
 
         let mut out = Vec::new();
         let mut offset = 0usize;
