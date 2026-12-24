@@ -72,7 +72,7 @@ impl StarletFrontend {
                     builder.set_state(self.registers[LR], link);
                 }
 
-                self.indirect_jump(builder, target);
+                self.branch_exchange(builder, target);
             }
             (M::Swi, _) => {
                 let semihosting = instruction.comment() == THUMB_SEMIHOSTING;
@@ -307,7 +307,7 @@ impl StarletFrontend {
         }
 
         if let Some(target) = target {
-            self.indirect_jump(builder, target);
+            self.branch_exchange(builder, target);
         }
     }
 

@@ -381,7 +381,11 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         };
         let address = if inst.pre() { updated_base } else { base };
 
-        let width = if inst.mnemonic() == arm::Mnemonic::Ldrsb { 1 } else { 2 };
+        let width = match inst.mnemonic() {
+            arm::Mnemonic::Ldrsb => 1,
+            arm::Mnemonic::Strd => 8,
+            _ => 2,
+        };
         if self.alignment_abort(address, width) {
             return;
         }
@@ -397,6 +401,12 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
                     self.cpu.registers[rd]
                 };
                 self.write16(address & !0b1, value as u16);
+                None
+            }
+            arm::Mnemonic::Strd => {
+                let address = address & !0b11;
+                self.write32(address, self.cpu.registers[rd]);
+                self.write32(address.wrapping_add(4), self.cpu.registers[rd + 1]);
                 None
             }
             _ => unreachable!(),

@@ -127,7 +127,9 @@ impl StarletFrontend {
         use arm::Mnemonic as M;
 
         match instruction.mnemonic() {
-            M::Ldr | M::Str | M::Ldrh | M::Strh | M::Ldrsb | M::Ldrsh => self.single_transfer(builder, instruction, at),
+            M::Ldr | M::Str | M::Ldrh | M::Strh | M::Strd | M::Ldrsb | M::Ldrsh => {
+                self.single_transfer(builder, instruction, at)
+            }
             M::Ldm | M::Stm => self.block_transfer(builder, instruction, at),
             M::Add | M::Sub | M::Rsb | M::Cmp | M::Cmn => self.add_subtract(builder, instruction, at),
             M::Adc | M::Sbc | M::Rsc => self.add_subtract_carry(builder, instruction, at),
@@ -405,6 +407,15 @@ impl StarletFrontend {
         self.jump_to(builder, target, mode);
     }
 
+    pub(super) fn branch_exchange(&self, builder: &mut FunctionBuilder, target: Value) {
+        let one = builder.iconst(Type::I32, 1);
+        let thumb = builder.shl(target, one);
+        let halfword = builder.band(target, thumb);
+        let target = builder.insert_bits(target, halfword, 0b10);
+
+        self.indirect_jump(builder, target);
+    }
+
     fn banked_slot(&self, mode: Mode, register: usize) -> Slot {
         let bank = mode.index().map_or(self.user, |bank| self.banks[bank]);
 
@@ -670,7 +681,7 @@ impl StarletFrontend {
 
         match target {
             Some(target) if restore => self.return_from_exception(builder, target, at),
-            Some(target) => self.indirect_jump(builder, target),
+            Some(target) => self.branch_exchange(builder, target),
             None => {}
         }
     }
@@ -714,7 +725,10 @@ impl StarletFrontend {
             _ => (4, false),
         };
 
-        let loaded = if matches!(instruction.mnemonic(), M::Str | M::Strh) {
+        let loaded = if instruction.mnemonic() == M::Strd {
+            let list = 0b11 << rd;
+            self.transfer_block(builder, address, list, false, false, Instruction::Arm(instruction), at)
+        } else if matches!(instruction.mnemonic(), M::Str | M::Strh) {
             let value = self.register_value(builder, rd, at, ARM_STORE_PC_OFFSET);
             self.store(builder, address, size, value, Instruction::Arm(instruction), at);
 
@@ -728,7 +742,7 @@ impl StarletFrontend {
         }
 
         match loaded {
-            Some(value) if rd == PC && instruction.mnemonic() == M::Ldr => self.indirect_jump(builder, value),
+            Some(value) if rd == PC && instruction.mnemonic() == M::Ldr => self.branch_exchange(builder, value),
             Some(value) => self.write_register(builder, rd, value),
             None => {}
         }
@@ -1005,7 +1019,7 @@ impl StarletFrontend {
             assert_ne!(rm, PC, "BX PC at {:08X}", at.address);
 
             let target = builder.get_state(self.registers[rm]);
-            self.indirect_jump(builder, target);
+            self.branch_exchange(builder, target);
 
             return;
         }
