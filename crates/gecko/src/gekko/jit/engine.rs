@@ -2,7 +2,7 @@ use std::ptr;
 #[cfg(feature = "jit-stats")]
 use std::sync::atomic::Ordering;
 
-use crate::jit_backend::{Config, Jit};
+use crate::jit_backend::{Config, Jit, JitError};
 use jit_gir::{CodeDependency, GuestMem};
 use jit_rt::{DataMemory, Direct, Fastmem, MemoryAccess, MemoryAccessCallbacks, PageTable};
 use rustc_hash::FxHashMap;
@@ -182,10 +182,20 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
     }
 
     fn compile(&mut self, mmio: &mut Mmio<SYSTEM>, location: CodeLocation) {
-        let compilation = self
-            .jit
-            .precompile(mmio, location)
-            .unwrap_or_else(|error| panic!("PowerPC JIT block {location:?}: {error}"));
+        let mut compilation = self.jit.precompile(mmio, location);
+
+        // Code of dropped blocks is not reused, so a guest that keeps writing
+        // new code (an emulator with its own recompiler) fills the arena.
+        // Start over with an empty one: what still runs is compiled again.
+        if matches!(compilation, Err(JitError::Arena(_))) {
+            tracing::info!("PowerPC JIT code arena is full: starting over with an empty one");
+            self.jit.clear().expect("PowerPC JIT cache reset");
+            self.blocks.clear();
+            mmio.clear_code_refcount();
+            compilation = self.jit.precompile(mmio, location);
+        }
+
+        let compilation = compilation.unwrap_or_else(|error| panic!("PowerPC JIT block {location:?}: {error}"));
 
         if !compilation.compiled {
             return;
