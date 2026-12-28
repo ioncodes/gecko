@@ -231,11 +231,15 @@ pub fn gather_pipe_bursted<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
             ),
         }
 
-        let advanced = wptr.wrapping_add(GP_BURST);
-        let next_wptr = if sys.pi.fifo_end != 0 && advanced >= sys.pi.fifo_end {
+        // The pointer goes back to the base only after the burst at the end
+        // address, not from any address past it: libogc's
+        // GX_RedirectWriteGatherPipe points it at a buffer in MEM2 with an end
+        // of 0x04000000.
+        let last_burst = sys.pi.fifo_end & !(GP_BURST - 1);
+        let next_wptr = if sys.pi.fifo_end != 0 && wptr == last_burst {
             sys.pi.fifo_base
         } else {
-            advanced
+            wptr.wrapping_add(GP_BURST)
         };
 
         sys.pi.fifo_wptr = next_wptr;
