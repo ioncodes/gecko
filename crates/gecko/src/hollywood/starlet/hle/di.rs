@@ -427,6 +427,13 @@ impl DiskInterface {
             return DI_RET_ERROR;
         };
 
+        // Past the end of the disc is a drive error (e.g. the Error #001
+        // check, which expects the out-of-range read to fail).
+        if pos_bytes.saturating_add(u64::from(size)) > dvd.data_partition_size() {
+            self.last_error = DI_ERROR_LBA_OUT_OF_RANGE;
+            return DI_RET_ERROR;
+        }
+
         let dst = ctx.mmio.phys_slice_mut(out_ptr, size as usize);
         match self.partition_offset {
             Some(partition_offset) => dvd.read_partition_into(partition_offset, pos_bytes as usize, dst),

@@ -770,13 +770,18 @@ impl crate::Dvd for Rvz {
         &self.apploader
     }
 
+    fn data_partition_size(&self) -> u64 {
+        self.data_partition
+            .map_or(self.iso_size, |idx| self::partition_user_size(&self.partitions[idx]))
+    }
+
     fn read_disc_into(&self, offset: usize, buf: &mut [u8]) {
-        let read_size = self
-            .data_partition
-            .map_or(self.iso_size, |idx| self::partition_user_size(&self.partitions[idx]));
+        let read_size = self.data_partition_size();
         assert!(
             (offset as u64) + (buf.len() as u64) <= read_size,
-            "read past end of disc image"
+            "read past end of disc image: offset={offset:#X}, length={:#X}, read size={:#X}",
+            buf.len(),
+            read_size,
         );
 
         match self.data_partition {
