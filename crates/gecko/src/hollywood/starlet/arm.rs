@@ -31,6 +31,7 @@ pub struct Cpu {
     pub user_bank: [u32; 16],
     pub pipeline: Pipeline,
     waiting_for_interrupt: bool,
+    irq_pending: bool,
 }
 
 impl Cpu {
@@ -39,6 +40,7 @@ impl Cpu {
             cp15: cp15::Cp15::new(),
             pipeline: Pipeline::default(),
             waiting_for_interrupt: false,
+            irq_pending: false,
             registers: [0; 16],
             cpsr: Psr::default(),
             spsr: [Psr::zeroed(); 5],
@@ -84,6 +86,7 @@ impl Cpu {
     }
 
     pub(crate) fn update_irq(&mut self, pending: bool) {
+        self.irq_pending = pending;
         if !pending {
             return;
         }

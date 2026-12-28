@@ -521,6 +521,7 @@ impl StarletFrontend {
         let state = builder.select(thumb, one, zero);
         let target = builder.bor(address, state);
 
+        self.leave_on_unmasked_irq(builder, address);
         self.jump_to(builder, target, mode);
     }
 
@@ -954,6 +955,9 @@ impl StarletFrontend {
             let mode = Mode::from_raw(bits as u8);
             self.switch_mode(builder, at.mode, mode);
             builder.set_state(self.cpsr, cpsr);
+
+            let target = builder.iconst(Type::I32, next.address.into());
+            self.leave_on_unmasked_irq(builder, target);
             builder.jump(CodeLocation { mode, ..next });
             return;
         }
@@ -973,6 +977,7 @@ impl StarletFrontend {
         builder.set_state(self.cpsr, cpsr);
 
         let target = builder.iconst(Type::I32, next.address.into());
+        self.leave_on_unmasked_irq(builder, target);
         self.jump_to(builder, target, mode);
     }
 

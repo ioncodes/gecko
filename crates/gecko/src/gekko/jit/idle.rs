@@ -229,6 +229,8 @@ fn xform_dataflow(instr: crate::gekko::instruction::Instruction) -> Option<(u32,
         0 | 32 => (bit(ra) | bit(rb), 0),
         23 | 87 | 279 | 343 | 534 | 790 => (read_a_or_zero | bit(rb), bit(rd_or_s)),
         55 | 119 | 311 | 375 => (bit(ra) | bit(rb), bit(rd_or_s) | bit(ra)),
+        // sync
+        598 => (0, 0),
         _ => return None,
     })
 }

@@ -83,6 +83,7 @@ struct Context {
     vector_base: u32,
     dispatched: u32,
     data_abort: u32,
+    pending_irq: Psr,
     spsr: [Psr; BANKS],
     banks: [[u32; 16]; BANKS],
     user_bank: [u32; 16],
@@ -218,6 +219,7 @@ struct StarletFrontend {
     vector_base: Slot,
     dispatched: Slot,
     data_abort: Slot,
+    pending_irq: Slot,
     spsr: [Slot; BANKS],
     banks: [BankSlots; BANKS],
     user: BankSlots,
@@ -245,6 +247,7 @@ impl StarletFrontend {
         let vector_base = layout.add_slot("vector_base", Type::I32, offset_of!(Context, vector_base));
         let dispatched = layout.add_slot("dispatched", Type::I32, offset_of!(Context, dispatched));
         let data_abort = layout.add_slot("data_abort", Type::I32, offset_of!(Context, data_abort));
+        let pending_irq = layout.add_slot("pending_irq", Type::I32, offset_of!(Context, pending_irq));
         let spsr = std::array::from_fn(|index| {
             layout.add_slot(
                 SPSR_NAMES[index],
@@ -289,6 +292,7 @@ impl StarletFrontend {
             vector_base,
             dispatched,
             data_abort,
+            pending_irq,
             spsr,
             banks,
             user,
@@ -345,6 +349,18 @@ impl StarletFrontend {
         let aborted = builder.icmp(Condition::Ne, aborted, zero);
 
         self.leave_if(builder, aborted, instruction, at, Exit::DataAbort);
+    }
+
+    fn leave_on_unmasked_irq(&self, builder: &mut FunctionBuilder, target: Value) {
+        let cpsr = builder.get_state(self.cpsr);
+        let pending = builder.get_state(self.pending_irq);
+        let unmasked = builder.bnot(cpsr);
+        let deliverable = builder.band(unmasked, pending);
+        let zero = builder.iconst(Type::I32, 0);
+        let deliverable = builder.icmp(Condition::Ne, deliverable, zero);
+
+        builder.set_state(self.registers[PC], target);
+        builder.exit_if(deliverable);
     }
 }
 
@@ -751,6 +767,7 @@ impl StarletJit {
         self.context.vector_base = cpu.cp15.vector_base();
         self.context.dispatched = (self.dispatched.take() == Some(at)) as u32;
         self.context.data_abort = 0;
+        self.context.pending_irq = Psr::zeroed().with_i(cpu.irq_pending);
         self.context.spsr = cpu.spsr;
         self.context.banks = cpu.banks;
         self.context.user_bank = cpu.user_bank;
