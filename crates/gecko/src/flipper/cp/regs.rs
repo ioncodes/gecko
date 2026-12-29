@@ -64,6 +64,10 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for CpControl {
     }
 
     fn write(self, sys: &mut System<SYSTEM>, _: WriteMask) {
+        if sys.cp.control.gp_fifo_read_enable() && !self.gp_fifo_read_enable() {
+            cp::pump_fifo(sys);
+        }
+
         sys.cp.control = self;
         cp::refresh_interrupts(sys);
     }

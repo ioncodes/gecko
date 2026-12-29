@@ -1,5 +1,6 @@
 use gecko::flipper::gx::draw::TextureFormat;
-use gecko::flipper::gx::texture::{EncodedTexture, mip_dimensions, raw_data_size};
+use gecko::flipper::gx::regs::MinFilter;
+use gecko::flipper::gx::texture::{EncodedTexture, mip_dimensions, mip_level_count, raw_data_size};
 use image_codec::{ImageReader, RgbaImage};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, btree_map};
@@ -116,7 +117,7 @@ impl TexturePack {
         }
 
         let limit = device.limits().max_texture_dimension_2d;
-        let levels = match self::load_entry(&self.entries[&name], limit, data.mipmaps_enabled) {
+        let levels = match self::load_entry(&self.entries[&name], limit, data.mipmaps_enabled, (width, height)) {
             Ok(levels) => levels,
             Err(err) => {
                 tracing::warn!(name, %err, "texture replacement failed; using guest texture");
@@ -210,16 +211,18 @@ fn validate_size(width: u32, height: u32, limit: u32) -> Result<(), Error> {
     Ok(())
 }
 
-fn load_entry(entry: &Entry, limit: u32, mipmapped: bool) -> Result<Vec<RgbaImage>, Error> {
+fn load_entry(entry: &Entry, limit: u32, mipmapped: bool, guest_size: (u32, u32)) -> Result<Vec<RgbaImage>, Error> {
     let (mut levels, skipped) = self::load_image(&entry[&0], limit)?;
-    if !mipmapped {
-        levels.truncate(1);
-        return Ok(levels);
-    }
-
     let (width, height) = levels[0].dimensions();
-    let count = width.max(height).ilog2() + 1;
-    for (&source_level, path) in entry.range(1..) {
+    let count = if mipmapped {
+        width.max(height).ilog2() + 1
+    } else {
+        let offset = crate::replacement_lod_offset((width, height), guest_size);
+        mip_level_count(width, height, MinFilter::LinearMipmapLinear, offset)
+    };
+    levels.truncate(count as usize);
+
+    for (&source_level, path) in entry.range(1..).filter(|_| mipmapped) {
         let Some(level) = source_level.checked_sub(skipped) else {
             continue;
         };
@@ -254,11 +257,10 @@ fn load_entry(entry: &Entry, limit: u32, mipmapped: bool) -> Result<Vec<RgbaImag
 
 fn append_mip(levels: &mut Vec<RgbaImage>) {
     let last = levels.last().unwrap();
-    levels.push(image_codec::imageops::resize(
+    levels.push(image_codec::imageops::thumbnail(
         last,
         (last.width() / 2).max(1),
         (last.height() / 2).max(1),
-        image_codec::imageops::FilterType::Triangle,
     ));
 }
 

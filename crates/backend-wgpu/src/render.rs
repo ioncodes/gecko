@@ -263,6 +263,12 @@ impl GxRenderer {
         let scaled_h = self.scaled(height);
         let scaled_dst_h = self.scaled(dst_h);
 
+        let filter = if self.efb_scale > 1 {
+            filter.without_deflicker()
+        } else {
+            filter
+        };
+
         let needs_shader_copy = !filter.is_identity() || dst_h != height || (gamma - 1.0).abs() > f32::EPSILON;
         let uniforms = XfbCopyUniforms {
             gamma,

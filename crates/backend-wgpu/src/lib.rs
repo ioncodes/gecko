@@ -148,15 +148,48 @@ pub(crate) fn compute_draw_buffer_layout(
     }
 }
 
-type SamplerKey = (WrapMode, WrapMode, MagFilter, MinFilter, u8, u8);
-const DEFAULT_SAMPLER_KEY: SamplerKey = (
-    WrapMode::Clamp,
-    WrapMode::Clamp,
-    MagFilter::Linear,
-    MinFilter::Linear,
-    0,
-    0,
-);
+pub(crate) const LOD_STEPS: u8 = 16;
+
+pub(crate) fn replacement_lod_offset((width, height): (u32, u32), (guest_width, guest_height): (u32, u32)) -> u8 {
+    let scale = (width as f32 / guest_width as f32).max(height as f32 / guest_height as f32);
+    (scale.log2().max(0.0) * f32::from(LOD_STEPS)).round() as u8
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct SamplerKey {
+    wrap_s: WrapMode,
+    wrap_t: WrapMode,
+    mag_filter: MagFilter,
+    min_filter: MinFilter,
+    lod_min: u8,
+    lod_max: u8,
+}
+
+impl SamplerKey {
+    fn offset_lods(&mut self, offset: u8) {
+        if offset == 0 {
+            return;
+        }
+
+        if self.lod_min != 0 {
+            self.lod_min = self.lod_min.saturating_add(offset);
+        }
+        self.lod_max = self.lod_max.saturating_add(offset);
+
+        if self.min_filter == MinFilter::Linear {
+            self.min_filter = MinFilter::LinearMipmapLinear;
+        }
+    }
+}
+
+const DEFAULT_SAMPLER_KEY: SamplerKey = SamplerKey {
+    wrap_s: WrapMode::Clamp,
+    wrap_t: WrapMode::Clamp,
+    mag_filter: MagFilter::Linear,
+    min_filter: MinFilter::Linear,
+    lod_min: 0,
+    lod_max: 0,
+};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct BindGroupCacheKey {
@@ -249,6 +282,7 @@ pub(crate) struct CachedTexture {
     pub(crate) fmt: TextureFormat,
     pub(crate) native_w: u32,
     pub(crate) native_h: u32,
+    pub(crate) lod_offset: u8,
     pub(crate) texture: wgpu::Texture,
     pub(crate) view: wgpu::TextureView,
 }

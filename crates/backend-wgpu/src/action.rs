@@ -371,12 +371,14 @@ impl GxRenderer {
                 self.bind_group_cache
                     .retain(|key, _| !key.tex_keys.contains(&Some(tid)));
 
+                let lod_offset = crate::replacement_lod_offset((tex.width(), tex.height()), (*width, *height));
                 let prior = self.texture_cache.insert(
                     tid,
                     CachedTexture {
                         fmt: *fmt,
                         native_w: *width,
                         native_h: *height,
+                        lod_offset,
                         texture: tex,
                         view,
                     },
@@ -450,6 +452,7 @@ impl GxRenderer {
                         fmt: gecko::flipper::gx::draw::TextureFormat::CI8,
                         native_w: *width,
                         native_h: *height,
+                        lod_offset: 0,
                         texture,
                         view,
                     },
@@ -484,9 +487,14 @@ impl GxRenderer {
             } => {
                 self.current_texture_ids[*slot] = Some(*id);
                 self.current_lod_bias[*slot] = f32::from(lod.bias) / 32.0;
-                let sampler_key: SamplerKey = (*wrap_s, *wrap_t, *mag_filter, *min_filter, lod.min, lod.max);
-                self.current_sampler_keys[*slot] = Some(sampler_key);
-                self.ensure_sampler(device, &sampler_key);
+                self.current_sampler_keys[*slot] = Some(SamplerKey {
+                    wrap_s: *wrap_s,
+                    wrap_t: *wrap_t,
+                    mag_filter: *mag_filter,
+                    min_filter: *min_filter,
+                    lod_min: lod.min,
+                    lod_max: lod.max,
+                });
             }
             GxAction::SetCullMode(mode) => {
                 self.current_cull_mode = *mode;
@@ -596,6 +604,7 @@ impl GxRenderer {
                     };
 
                     let mut tex_dims = [UVec4::splat(1); 4];
+                    let mut bg_key = trim_bg_key(self.current_bind_group_key(), active);
 
                     for slot in 0..8 {
                         if (active >> slot) & 1 == 0 {
@@ -613,6 +622,10 @@ impl GxRenderer {
                         let c = (slot % 2) * 2;
                         tex_dims[slot / 2][c] = cached.native_w;
                         tex_dims[slot / 2][c + 1] = cached.native_h;
+
+                        if let Some(sampler_key) = &mut bg_key.sampler_keys[slot] {
+                            sampler_key.offset_lods(cached.lod_offset);
+                        }
                     }
 
                     let draw_uniform = DrawUniforms {
@@ -621,7 +634,6 @@ impl GxRenderer {
                         tex_lod_bias: self.current_lod_bias,
                     };
                     let draw_uniform_bytes = bytemuck::bytes_of(&draw_uniform);
-                    let bg_key = trim_bg_key(self.current_bind_group_key(), active);
                     let stride = crate::packed_vertex_stride(shader_key.active_texcoords);
 
                     let frame_bytes_len_before = self.frame_uniform_bytes.len();
@@ -886,11 +898,15 @@ impl GxRenderer {
         #[cfg(feature = "gx-stats")]
         let mut draws_encoded = num_draws as u64;
         for i in 0..num_draws {
-            let bg_key = &self.draw_bg_keys[i];
-            if self.bind_group_cache.contains_key(bg_key) {
+            if self.bind_group_cache.contains_key(&self.draw_bg_keys[i]) {
                 continue;
             }
 
+            for sampler_key in self.draw_bg_keys[i].sampler_keys.into_iter().flatten() {
+                self.ensure_sampler(device, sampler_key);
+            }
+
+            let bg_key = &self.draw_bg_keys[i];
             let new_bg = {
                 let mut tex_views: [&wgpu::TextureView; 8] = [&self.fallback_view; 8];
                 let mut tex_samplers: [&wgpu::Sampler; 8] = [&self.sampler_cache[&fallback_sampler_key]; 8];
@@ -1326,17 +1342,17 @@ impl GxRenderer {
         }
     }
 
-    fn ensure_sampler(&mut self, device: &wgpu::Device, key: &SamplerKey) {
-        self.sampler_cache.entry(*key).or_insert_with(|| {
+    fn ensure_sampler(&mut self, device: &wgpu::Device, key: SamplerKey) {
+        self.sampler_cache.entry(key).or_insert_with(|| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("gx_sampler"),
-                address_mode_u: helpers::map_wrap_mode(key.0),
-                address_mode_v: helpers::map_wrap_mode(key.1),
-                mag_filter: helpers::map_mag_filter(key.2),
-                min_filter: helpers::map_min_filter(key.3),
-                mipmap_filter: helpers::map_mipmap_filter(key.3),
-                lod_min_clamp: f32::from(key.4) / 16.0,
-                lod_max_clamp: f32::from(key.5) / 16.0,
+                address_mode_u: helpers::map_wrap_mode(key.wrap_s),
+                address_mode_v: helpers::map_wrap_mode(key.wrap_t),
+                mag_filter: helpers::map_mag_filter(key.mag_filter),
+                min_filter: helpers::map_min_filter(key.min_filter),
+                mipmap_filter: helpers::map_mipmap_filter(key.min_filter),
+                lod_min_clamp: f32::from(key.lod_min) / f32::from(crate::LOD_STEPS),
+                lod_max_clamp: f32::from(key.lod_max) / f32::from(crate::LOD_STEPS),
                 ..Default::default()
             })
         });

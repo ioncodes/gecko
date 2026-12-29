@@ -56,6 +56,13 @@ impl CopyFilter {
         }
     }
 
+    pub fn without_deflicker(self) -> Self {
+        Self {
+            rows: [0, self.rows.iter().sum(), 0],
+            ..self
+        }
+    }
+
     pub fn is_identity(self) -> bool {
         self.rows == Self::IDENTITY.rows
     }
