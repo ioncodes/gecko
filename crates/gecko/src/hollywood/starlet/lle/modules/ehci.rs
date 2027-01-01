@@ -22,6 +22,8 @@ const CONNECT_CHANGE: u32 = 2;
 const ENABLED: u32 = 4;
 const SUSPEND: u32 = 1 << 7;
 const RESET: u32 = 1 << 8;
+/// Line status J: a full-speed device.
+const LINE_J: u32 = 2 << 10;
 const POWER: u32 = 1 << 12;
 const OWNER: u32 = 1 << 13;
 const WAKE_ENABLES: u32 = 7 << 20;
@@ -228,6 +230,9 @@ impl Ehci {
         }
         if configured != 0 {
             self.registers.insert(PORT_START, POWER | CONNECTED | CONNECT_CHANGE);
+            // The third port has a built-in full-speed device on a real Wii. d2x's own EHCI
+            // driver waits until this port reads anything but a bare 0x1000 before it starts.
+            self.registers.insert(PORT_END, POWER | CONNECTED | LINE_J);
             self.events |= EVENT_PORT_CHANGE;
         }
     }
@@ -301,6 +306,8 @@ mod tests {
         assert_eq!(controller.read(PORT_START) & CONNECTED, 0);
         controller.write(CONFIGURATION, 1);
         assert_eq!(controller.read(PORT_START), POWER | CONNECTED | CONNECT_CHANGE);
+        assert_eq!(controller.read(PORT_START + 4), POWER);
+        assert_eq!(controller.read(PORT_END), POWER | CONNECTED | LINE_J);
         assert!(!controller.irq_pending());
         controller.write(INTERRUPT_ENABLE, EVENT_PORT_CHANGE | EVENT_ASYNC_ADVANCE);
         assert!(controller.irq_pending());
