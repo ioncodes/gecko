@@ -44,6 +44,7 @@ pub enum Message {
     LibraryWindowOpened(window::Id),
     PlayerWindowOpened(window::Id, Box<Game>, Arc<PlayerState>),
     PlayerTick,
+    PlayerFinished,
     PlayerCaptureMouse(window::Id, bool),
     PlayerPointerMotion(window::Id, iced::Point, iced::Size),
     PlayerFocused(window::Id, bool),
@@ -56,6 +57,7 @@ pub enum Message {
     MenuOpenGame,
     MenuOpenDol(Platform),
     MenuBootSystemMenu,
+    MenuBootIpl,
     GameFilePicked(Option<PathBuf>),
     DolFilePicked(Platform, Option<PathBuf>),
     GameFileLoaded(Result<Box<Game>, String>),
@@ -67,6 +69,9 @@ pub enum Message {
     MenuToggleStarletLle,
     MenuToggleMemoryCard,
     MenuToggleSram,
+    MenuToggleSdCard,
+    MenuToggleSdhc,
+    SdCardPicked(Option<PathBuf>),
     MenuSetTheme(ThemePreference),
     MenuSetUpscale(u32),
     MenuToggleTexturePacks,
@@ -170,6 +175,7 @@ pub struct App {
     last_click: Option<(usize, Instant)>,
     library_window: Option<window::Id>,
     players: HashMap<window::Id, PlayerWindow>,
+    sessions: Vec<Arc<PlayerState>>,
     update: UpdateState,
 }
 
@@ -218,6 +224,7 @@ impl App {
             last_click: None,
             library_window: None,
             players: HashMap::new(),
+            sessions: Vec::new(),
             update: UpdateState::Idle,
         };
 
@@ -463,14 +470,18 @@ impl App {
             Message::WindowClosed(id) => {
                 if Some(id) == self.library_window {
                     self.library_window = None;
-                    iced::exit()
+                    self.exit()
                 } else if let Some(player) = self.players.remove(&id) {
                     tracing::info!(window = ?id, "player window closed");
                     player.state.shutdown();
-                    Task::none()
+                    self::wait_finished(vec![player.state]).map(|_| Message::PlayerFinished)
                 } else {
                     Task::none()
                 }
+            }
+            Message::PlayerFinished => {
+                self.sessions.retain(|session| !session.is_finished());
+                Task::none()
             }
             Message::LibraryPicked(_, None) => Task::none(),
             Message::LibraryPicked(platform, Some(path)) => {
@@ -562,6 +573,7 @@ impl App {
                 )
             }
             Message::MenuBootSystemMenu => self.launch_game(Game::system_menu()),
+            Message::MenuBootIpl => self.launch_game(Game::gamecube_ipl()),
             Message::GameFilePicked(None) => Task::none(),
             Message::GameFilePicked(Some(path)) => {
                 let Some(format) = Format::from_path(&path) else {
@@ -602,7 +614,7 @@ impl App {
                     Task::done(Message::ScanRequested)
                 }
             }
-            Message::MenuQuit => iced::exit(),
+            Message::MenuQuit => self.exit(),
             Message::MenuToggleCpu(mode) => {
                 self.config.cpu_mode = mode;
                 self.persist_config();
@@ -630,6 +642,34 @@ impl App {
             }
             Message::MenuToggleSram => {
                 self.config.sram_enabled = !self.config.sram_enabled;
+                self.persist_config();
+                Task::none()
+            }
+            Message::MenuToggleSdCard => {
+                if self.config.sd_card_folder.take().is_some() {
+                    self.persist_config();
+                    return Task::none();
+                }
+
+                Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .set_title("Select SD card folder")
+                            .pick_folder()
+                            .await
+                            .map(|h| h.path().to_path_buf())
+                    },
+                    Message::SdCardPicked,
+                )
+            }
+            Message::MenuToggleSdhc => {
+                self.config.sdhc = !self.config.sdhc;
+                self.persist_config();
+                Task::none()
+            }
+            Message::SdCardPicked(None) => Task::none(),
+            Message::SdCardPicked(Some(path)) => {
+                self.config.sd_card_folder = Some(path);
                 self.persist_config();
                 Task::none()
             }
@@ -1001,6 +1041,8 @@ impl App {
                 self.config.aspect,
                 self.config.memcard_enabled,
                 self.config.sram_enabled,
+                self.config.sd_card_folder.as_deref(),
+                self.config.sdhc,
             ),
             search_bar::search_bar(palette, &self.search),
             body,
@@ -1183,8 +1225,18 @@ impl App {
         self.palette = self::resolve_palette(self.config.theme, self.system_mode);
     }
 
-    fn launch_game(&self, game: Game) -> Task<Message> {
-        let state = PlayerState::new(&game, &self.config, self.starlet_lle.as_ref());
+    fn exit(&self) -> Task<Message> {
+        for session in &self.sessions {
+            session.shutdown();
+        }
+
+        self::wait_finished(self.sessions.clone()).then(|_| iced::exit())
+    }
+
+    fn launch_game(&mut self, game: Game) -> Task<Message> {
+        let state = PlayerState::new(&game, &self.config, self.starlet_lle.as_ref(), &self.sessions);
+        self.sessions.push(state.clone());
+
         let (_, open) = window::open(window::Settings {
             size: iced::Size::new(960.0, 720.0),
             ..window::Settings::default()
@@ -1192,6 +1244,24 @@ impl App {
 
         open.map(move |id| Message::PlayerWindowOpened(id, Box::new(game.clone()), state.clone()))
     }
+}
+
+fn wait_finished(sessions: Vec<Arc<PlayerState>>) -> Task<()> {
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || {
+                for session in &sessions {
+                    session.wait_finished();
+                }
+            })
+            .await
+        },
+        |result| {
+            if let Err(err) = result {
+                tracing::error!(%err, "failed to wait for players");
+            }
+        },
+    )
 }
 
 fn version_label() -> String {

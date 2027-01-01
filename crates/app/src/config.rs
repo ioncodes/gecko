@@ -34,6 +34,8 @@ pub struct Config {
     pub memcard_enabled: bool,
     #[serde(default = "self::default_sram_enabled")]
     pub sram_enabled: bool,
+    pub sd_card_folder: Option<PathBuf>,
+    pub sdhc: bool,
     pub input: hostinput::InputConfig,
     pub keyboard: KeyboardConfig,
     #[serde(default)]
@@ -196,6 +198,8 @@ impl Default for Config {
             aspect: AspectMode::default(),
             memcard_enabled: self::default_memcard_enabled(),
             sram_enabled: self::default_sram_enabled(),
+            sd_card_folder: None,
+            sdhc: false,
             input: hostinput::InputConfig::default(),
             keyboard: KeyboardConfig::default(),
             wii_presets: Some(WiiPresets::default()),

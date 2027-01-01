@@ -27,6 +27,8 @@ impl From<image::banner::Banner> for BannerData {
 /// Game ID for System Menu boots, shared with tinyapp's JIT cache and savestate naming.
 pub const SYSTEM_MENU_ID: &str = "SystemMenu";
 
+pub const GAMECUBE_IPL_ID: &str = "GameCubeIPL";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Region {
     NtscU,
@@ -83,6 +85,7 @@ pub enum Format {
     Zip,
     Dol,
     Nand,
+    Ipl,
 }
 
 impl Format {
@@ -103,6 +106,7 @@ impl Format {
             Format::Zip => "ZIP",
             Format::Dol => "DOL",
             Format::Nand => "NAND",
+            Format::Ipl => "IPL",
         }
     }
 }
@@ -245,8 +249,16 @@ impl Game {
     }
 
     pub fn system_menu() -> Self {
-        let title = "Wii System Menu".to_owned();
-        let game_id = SYSTEM_MENU_ID.to_owned();
+        Self::without_game("Wii System Menu", SYSTEM_MENU_ID, Platform::Wii, Format::Nand)
+    }
+
+    pub fn gamecube_ipl() -> Self {
+        Self::without_game("GameCube IPL", GAMECUBE_IPL_ID, Platform::Gcn, Format::Ipl)
+    }
+
+    fn without_game(title: &str, game_id: &str, platform: Platform, format: Format) -> Self {
+        let title = title.to_owned();
+        let game_id = game_id.to_owned();
 
         Game {
             path: PathBuf::new(),
@@ -258,8 +270,8 @@ impl Game {
             disc_id: 0,
             title,
             region: Region::Unknown,
-            platform: Platform::Wii,
-            format: Format::Nand,
+            platform,
+            format,
             banner: None,
             file_name_lc: String::new(),
             banner_handle: Arc::new(OnceLock::new()),

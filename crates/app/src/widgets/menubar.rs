@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use iced::widget::{Space, button, container, row, text};
 use iced::{Background, Border, Color, Element, Length, Padding};
 use iced_aw::menu::{self, Item, Menu, MenuBar};
@@ -22,6 +24,8 @@ pub fn menubar(
     aspect: AspectMode,
     memcard_enabled: bool,
     sram_enabled: bool,
+    sd_card_folder: Option<&Path>,
+    sdhc: bool,
 ) -> Element<'static, Message> {
     let bar_bg = palette.bg_2;
     let border = palette.border;
@@ -43,6 +47,8 @@ pub fn menubar(
                 aspect,
                 memcard_enabled,
                 sram_enabled,
+                sd_card_folder,
+                sdhc,
             ),
         ),
         Item::with_menu(
@@ -187,7 +193,7 @@ fn separator(palette: &Palette) -> Element<'static, Message> {
         .into()
 }
 
-fn section_header(palette: &Palette, label: &'static str) -> Element<'static, Message> {
+fn section_header(palette: &Palette, label: impl text::IntoFragment<'static>) -> Element<'static, Message> {
     container(text(label).size(10).color(palette.text_mute))
         .width(Length::Fill)
         .padding(Padding {
@@ -212,6 +218,12 @@ fn file_menu(palette: &Palette) -> Menu<'static, Message, iced::Theme, iced::Ren
             palette,
             "Open Wii DOL",
             Message::MenuOpenDol(Platform::Wii),
+            None,
+        )),
+        Item::new(self::menu_item(
+            palette,
+            "Boot GameCube IPL",
+            Message::MenuBootIpl,
             None,
         )),
         Item::new(self::menu_item(
@@ -254,6 +266,8 @@ fn settings_menu(
     aspect: AspectMode,
     memcard_enabled: bool,
     sram_enabled: bool,
+    sd_card_folder: Option<&Path>,
+    sdhc: bool,
 ) -> Menu<'static, Message, iced::Theme, iced::Renderer> {
     let check = |label: &'static str, msg: Message, on: bool| Item::new(self::menu_item(palette, label, msg, Some(on)));
 
@@ -266,6 +280,19 @@ fn settings_menu(
         check("Memory Card (Slot A)", Message::MenuToggleMemoryCard, memcard_enabled),
         check("Persist SRAM", Message::MenuToggleSram, sram_enabled),
     ]);
+
+    let mut sd_card_items = vec![
+        check(
+            "Insert SD Card (restart game)",
+            Message::MenuToggleSdCard,
+            sd_card_folder.is_some(),
+        ),
+        check("SDHC (32 GiB)", Message::MenuToggleSdhc, sdhc),
+    ];
+    if let Some(folder) = sd_card_folder {
+        let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy();
+        sd_card_items.push(Item::new(self::section_header(palette, format!("Folder: {name}"))));
+    }
 
     Menu::new(vec![
         Item::new(self::menu_item(palette, "Guided Setup...", Message::MenuSetup, None)),
@@ -287,6 +314,7 @@ fn settings_menu(
             ],
         ),
         self::submenu(palette, "Boot", boot_items),
+        self::submenu(palette, "SD Card (Starlet LLE)", sd_card_items),
         self::submenu(
             palette,
             "Graphics",
