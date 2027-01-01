@@ -86,6 +86,14 @@ pub struct ConsoleFiles {
         )
     )]
     pub nand_read_only: bool,
+
+    /// Raw USB disk image (512-byte sectors), writable by default.
+    #[cfg_attr(feature = "clap", arg(long, requires = "boot0"))]
+    pub usb_drive: Option<PathBuf>,
+
+    /// Report the USB drive as write protected and reject guest writes.
+    #[cfg_attr(feature = "clap", arg(long, requires = "usb_drive"))]
+    pub usb_drive_read_only: bool,
 }
 
 impl ConsoleFiles {
@@ -136,6 +144,11 @@ impl StarletLle {
     pub fn new(files: &ConsoleFiles) -> Self {
         let otp = files.read_otp();
         let mut hw = Hardware::new(files.read_boot0(), &otp, files.read_seeprom(), files.open_nand());
+        if let Some(path) = &files.usb_drive {
+            hw.ehci
+                .attach(path, files.usb_drive_read_only)
+                .unwrap_or_else(|err| panic!("failed to open USB drive {}: {err}", path.display()));
+        }
 
         let nand_key = otp[NAND_KEY_OFFSET..].first_chunk::<NAND_KEY_SIZE>().unwrap();
         let sysconf = hw.nand.read_sysconf(nand_key);
@@ -215,6 +228,7 @@ impl StarletLle {
         };
 
         bus.hw.update_ipc_interrupt(bus.ipc);
+        bus.tick_ehci();
         if std::mem::take(&mut bus.hw.usb_reset_pending) {
             self.bluetooth.reset_driver();
         }

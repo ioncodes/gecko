@@ -334,6 +334,17 @@ fn initial_input<const SYSTEM: SystemId>(args: &Args) -> HostInput {
 }
 
 fn configure<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, args: &Args) {
+    if args.console.as_ref().is_some_and(|files| files.usb_drive.is_some())
+        && !matches!(emulator.starlet, gecko::hollywood::starlet::Starlet::Lle(_))
+    {
+        Args::command()
+            .error(
+                ErrorKind::ArgumentConflict,
+                "--usb-drive requires a Wii boot with Starlet LLE",
+            )
+            .exit();
+    }
+
     emulator.set_execution_mode(if args.interpreter {
         gecko::ExecutionMode::Interpreter
     } else {

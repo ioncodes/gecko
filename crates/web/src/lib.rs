@@ -1028,6 +1028,8 @@ fn console_files(
         seeprom: seeprom.map(|data| store("seeprom.bin", data)),
         nand: store("nand.bin", nand.expect("Wii LLE requires a NAND image")),
         nand_read_only: false,
+        usb_drive: None,
+        usb_drive_read_only: false,
     }
 }
 
