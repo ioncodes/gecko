@@ -198,6 +198,10 @@ struct Args {
 
     #[arg(long, help = "Disable loading and saving disk JIT caches")]
     no_jit_cache: bool,
+
+    /// Write EFB-to-XFB copies back into emulated RAM as YUYV 4:2:2
+    #[arg(long)]
+    xfb_to_ram: bool,
 }
 
 pub struct SavestateRequests {
@@ -339,6 +343,7 @@ fn configure<const SYSTEM: SystemId>(emulator: &mut System<SYSTEM>, args: &Args)
     } else {
         gecko::ExecutionMode::Jit
     });
+    emulator.set_xfb_to_ram(args.xfb_to_ram);
 
     if SYSTEM == system::WII {
         let widescreen = TargetAspect::from_arg(&args.aspect, true).is_widescreen();

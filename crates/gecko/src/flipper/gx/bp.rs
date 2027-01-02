@@ -3,11 +3,17 @@ use super::recorder::MemoryUpdateType;
 use super::regs::*;
 use super::{GraphicsProcessor, diagnostics, draw, texture};
 use crate::host::{CopyFilter, GxAction, RenderSink, TextureKey, TextureLod};
-use crate::mmio::{Mmio, RamView, RamViewMut};
+use crate::mmio::{Mmio, RamView};
+use crate::system::SystemId;
 
 impl GraphicsProcessor {
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
-    pub fn load_bp(&mut self, renderer: &mut dyn RenderSink, ram: &mut RamViewMut<'_>, data: &[u8]) {
+    pub fn load_bp<const SYSTEM: SystemId>(
+        &mut self,
+        renderer: &mut dyn RenderSink,
+        mmio: &mut Mmio<SYSTEM>,
+        data: &[u8],
+    ) {
         let idx = data[0] as usize;
         let raw_val = u32::from_be_bytes([0, data[1], data[2], data[3]]);
 
@@ -89,11 +95,11 @@ impl GraphicsProcessor {
         // texture already bound is now looking at fresh palette bytes.
         // Palettes and preloaded textures share TMEM, so invalidate both.
         if idx == BP_LOAD_TLUT1 {
-            self.load_tlut(&ram.as_view(), val);
+            self.load_tlut(&mmio.ram_view(), val);
             self.invalidate_tmem();
         }
         if idx == BP_PRELOAD_MODE {
-            self.preload_texture(&ram.as_view(), PreloadMode::from_raw(val));
+            self.preload_texture(&mmio.ram_view(), PreloadMode::from_raw(val));
         }
 
         if (BP_SU_SSIZE0..BP_SU_SIZE_END).contains(&idx) {
@@ -222,22 +228,14 @@ impl GraphicsProcessor {
         // PE finish
         if idx == BP_PE_DONE && (val & BP_PE_DONE_FINISH_BIT) != 0 {
             self.raise_interrupt = true;
-
-            if self.recorder.is_some() {
-                renderer.flush_efb_copies(ram);
-                self.sync_recorder_efb_shadow(ram);
-            }
+            self.flush_recorder_efb_writebacks(renderer, mmio);
         }
 
         // PE token (0x47): store token value only
         if idx == BP_PE_TOKEN {
             self.pending_token = (val & 0xFFFF) as u16;
             self.token_dirty = true;
-
-            if self.recorder.is_some() {
-                renderer.flush_efb_copies(ram);
-                self.sync_recorder_efb_shadow(ram);
-            }
+            self.flush_recorder_efb_writebacks(renderer, mmio);
         }
 
         // PE token interrupt (0x48): store token value + raise interrupt
@@ -246,11 +244,7 @@ impl GraphicsProcessor {
             self.pending_token = (val & 0xFFFF) as u16;
             self.token_dirty = true;
             self.raise_token_interrupt = true;
-
-            if self.recorder.is_some() {
-                renderer.flush_efb_copies(ram);
-                self.sync_recorder_efb_shadow(ram);
-            }
+            self.flush_recorder_efb_writebacks(renderer, mmio);
         }
 
         // Scissor registers (BP 0x20 = TL, 0x21 = BR, 0x59 = OFFSET).
@@ -269,7 +263,7 @@ impl GraphicsProcessor {
 
         // EFB copy trigger (BP 0x52)
         if idx == BP_PE_COPY_CMD {
-            self.efb_copy(renderer, &ram.as_view(), val);
+            self.efb_copy(renderer, &mmio.ram_view(), val);
         }
     }
 
@@ -679,6 +673,18 @@ impl GraphicsProcessor {
             let present_seq = self.xfb_present_seq;
             let first_seq = self.xfb_regions.get(&dest_addr).map_or(copy_seq, |r| r.first_seq);
 
+            // Mirror execute_copy_xfb's width/height clamp so we never register
+            // a deferred writeback range that the backend will skip. YUYV 4:2:2
+            // packs two pixels per 4-byte macropixel, so the written width is
+            // rounded down to an even number of pixels.
+            let copy_w = src_w.min(EFB_WIDTH.saturating_sub(src_x)) & !1;
+            let copy_h = src_h.min(EFB_HEIGHT.saturating_sub(src_y));
+            let writeback = self.xfb_to_ram && copy_w >= 2 && copy_h > 0 && dst_h > 0 && dest_stride > 0;
+
+            // With a writeback the region tracks exactly the bytes it writes,
+            // so its hash can be refreshed after the flush. Otherwise keep the
+            // copy's own width, as before --xfb-to-ram existed.
+            let region_w = if writeback { copy_w } else { src_w };
             self.xfb_regions.insert(
                 dest_addr,
                 super::XfbRegion {
@@ -686,8 +692,8 @@ impl GraphicsProcessor {
                     first_seq,
                     copy_seq,
                     seen_present_seq: present_seq,
-                    ram_hash: super::XfbRegion::hash_ram(ram, dest_addr, dest_stride, src_w, dst_h),
-                    width: src_w,
+                    ram_hash: super::XfbRegion::hash_ram(ram, dest_addr, dest_stride, region_w, dst_h),
+                    width: region_w,
                     height: dst_h,
                 },
             );
@@ -698,6 +704,11 @@ impl GraphicsProcessor {
                 rec.note_xfb_copy();
             }
 
+            if writeback {
+                let len = super::XfbRegion::ram_len(dest_stride, copy_w, dst_h);
+                self.pending_efb_writeback_ranges.push((dest_addr, len));
+            }
+
             renderer.exec(GxAction::CopyXfb {
                 filter,
                 id: dest_addr,
@@ -706,6 +717,7 @@ impl GraphicsProcessor {
                 src_w,
                 src_h,
                 dst_h,
+                stride: dest_stride,
                 gamma,
                 clear,
                 clear_color: [r, g, b, a],
@@ -714,6 +726,7 @@ impl GraphicsProcessor {
                 alpha_update: self.cur_blend_mode.alpha_update(),
                 z_update: self.cur_zmode.update_enable(),
                 alpha_supported: self.cur_pe_control.pixel_format().has_alpha(),
+                writeback,
             });
         } else {
             let copy_format = cmd.copy_format();
@@ -776,11 +789,34 @@ impl GraphicsProcessor {
         }
     }
 
-    fn sync_recorder_efb_shadow(&mut self, ram: &RamViewMut<'_>) {
+    fn flush_recorder_efb_writebacks<const SYSTEM: SystemId>(
+        &mut self,
+        renderer: &mut dyn RenderSink,
+        mmio: &mut Mmio<SYSTEM>,
+    ) {
+        if self.recorder.is_none() {
+            return;
+        }
+        if !self.xfb_to_ram {
+            renderer.flush_efb_copies(&mut mmio.ram_view_mut());
+            self.sync_recorder_efb_shadow(&mmio.ram_view());
+            return;
+        }
+        // With --xfb-to-ram, track which ranges this flush writes, so only
+        // those XFB regions are re-hashed and present_xfb does not mistake
+        // our writeback for a CPU overwrite.
+        self.defer_pending_efb_writebacks(mmio);
+        renderer.flush_efb_copies(&mut mmio.ram_view_mut());
+        self.refresh_flushed_xfb_hashes(mmio);
+        mmio.clear_deferred_efb_writebacks();
+        self.sync_recorder_efb_shadow(&mmio.ram_view());
+    }
+
+    fn sync_recorder_efb_shadow(&mut self, ram: &RamView<'_>) {
         if let Some(rec) = self.recorder.as_deref_mut()
             && rec.is_recording()
         {
-            rec.flush_efb_shadow(&ram.as_view());
+            rec.flush_efb_shadow(ram);
         }
     }
 

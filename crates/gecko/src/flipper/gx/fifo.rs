@@ -100,8 +100,7 @@ fn drain_buf<const SYSTEM: SystemId>(
 
                 pos += 5;
 
-                let mut view = mmio.ram_view_mut();
-                gp.load_bp(renderer, &mut view, &data);
+                gp.load_bp(renderer, mmio, &data);
 
                 if stop_on_token && gp.raise_token_interrupt {
                     if let Some(rec) = gp.recorder.as_deref_mut() {

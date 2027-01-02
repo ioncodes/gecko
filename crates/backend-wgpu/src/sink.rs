@@ -411,6 +411,8 @@ impl RenderSink for ThreadedSink {
                     });
                 }
             }
+        } else if let GxAction::CopyXfb { writeback: true, .. } = &action {
+            self.efb_writeback_pending = true;
         } else if matches!(&action, GxAction::InvalidateStateCaches | GxAction::InvalidateCaches) {
             self.pending_efb_textures.clear();
         }

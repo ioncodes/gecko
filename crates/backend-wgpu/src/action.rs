@@ -726,6 +726,7 @@ impl GxRenderer {
                 src_w,
                 src_h,
                 dst_h,
+                stride,
                 gamma,
                 clear,
                 clear_color,
@@ -734,6 +735,7 @@ impl GxRenderer {
                 alpha_update,
                 z_update,
                 alpha_supported,
+                writeback,
             } => {
                 self.flush_pending_draws(device);
                 self.execute_copy_xfb(
@@ -745,6 +747,7 @@ impl GxRenderer {
                     *src_w,
                     *src_h,
                     *dst_h,
+                    *stride,
                     *gamma,
                     *clear,
                     *clear_color,
@@ -753,6 +756,7 @@ impl GxRenderer {
                     *alpha_update,
                     *z_update,
                     *alpha_supported,
+                    *writeback,
                 );
             }
 

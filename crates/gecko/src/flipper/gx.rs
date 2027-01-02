@@ -146,6 +146,9 @@ pub struct GraphicsProcessor {
     pub(crate) stats: GxStats,
     pub texture_hashes: FxHashMap<TextureKey, texture::TextureHash>,
     pub execution_mode: ExecutionMode,
+    /// When enabled, EFB-to-XFB copies also queue a deferred YUYV writeback
+    /// into emulated RAM so CPU software reading its own XFB sees the frame.
+    pub xfb_to_ram: bool,
 }
 
 /// One known EFB-to-XFB copy destination. Compositing in `first_seq` order
@@ -227,6 +230,24 @@ impl GraphicsProcessor {
     ) {
         for (addr, len) in self.pending_efb_writeback_ranges.drain(..) {
             mmio.defer_efb_writeback(addr, len);
+        }
+    }
+
+    /// Called after a flush of deferred EFB writebacks, before the ranges are
+    /// cleared. Re-hashes each XFB region that the flush rewrote completely,
+    /// so `present_xfb` does not mistake our own writeback for a CPU
+    /// overwrite. A region only partly covered keeps its old hash: a CPU
+    /// write to the rest of it must still be noticed.
+    pub(crate) fn refresh_flushed_xfb_hashes<const SYSTEM: SystemId>(&mut self, mmio: &crate::mmio::Mmio<SYSTEM>) {
+        if !self.xfb_to_ram {
+            return;
+        }
+        let ram = mmio.ram_view();
+        for (&base, region) in &mut self.xfb_regions {
+            let len = XfbRegion::ram_len(region.stride, region.width, region.height);
+            if mmio.efb_writeback_covers(base, len) {
+                region.ram_hash = XfbRegion::hash_ram(&ram, base, region.stride, region.width, region.height);
+            }
         }
     }
 
@@ -324,6 +345,7 @@ impl GraphicsProcessor {
             stats: GxStats::default(),
             texture_hashes: FxHashMap::default(),
             execution_mode: ExecutionMode::default(),
+            xfb_to_ram: false,
         }
     }
 }

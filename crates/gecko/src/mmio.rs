@@ -320,6 +320,17 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         !self.efb_writeback_ranges.is_empty()
     }
 
+    /// Whether a single deferred writeback range covers all of
+    /// `phys..phys + len`, so a flush rewrites every byte of it.
+    pub(crate) fn efb_writeback_covers(&self, phys: u32, len: usize) -> bool {
+        let end = phys as u64 + len as u64;
+        len != 0
+            && self
+                .efb_writeback_ranges
+                .iter()
+                .any(|range| range.start <= phys && end <= range.end as u64)
+    }
+
     #[inline(always)]
     pub fn efb_writeback_needed(&self, phys: u32, len: usize) -> bool {
         if len == 0 || self.efb_writeback_ranges.is_empty() {
